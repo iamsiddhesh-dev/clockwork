@@ -101,7 +101,7 @@ PYTHONPATH=src uvicorn clockwork.api:app --port 8000
 cd apps/web && cp .env.example .env.local && npm install && npm run dev
 ```
 
-Full setup, tests (160, standard library only), Vercel deployment and code layout: **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)**.
+Full setup, tests, Vercel deployment and code layout: **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)**.
 
 ## Licence
 

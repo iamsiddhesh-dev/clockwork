@@ -8,20 +8,25 @@ Setup, deployment and code layout. The product overview is in the [README](../RE
 
 ### 1. Database
 
-Run these in the Supabase SQL editor, in order:
+Put your project's Session pooler connection string in `apps/agent/.env` as `DATABASE_URL` (percent-encode any `@`, `%`, `#` or `/` in the password), then:
 
+```bash
+cd apps/agent
+pip install -r requirements-dev.txt
+set -a && . ./.env && set +a
+python scripts/migrate.py            # applies db/*.sql once each
+python scripts/migrate.py --status   # what is pending
 ```
-apps/agent/db/001_schema.sql
-apps/agent/db/002_agent_runtime.sql
-apps/agent/db/003_grants.sql
-apps/agent/db/004_sourcing.sql
-apps/agent/db/005_money.sql
-apps/agent/db/006_accounts.sql
-apps/agent/db/007_profile_fields.sql
-apps/agent/db/008_link_verification.sql
-apps/agent/db/009_profile_links.sql
-apps/agent/db/010_account_identity.sql
+
+The runner records what it applied in `schema_migrations`. It is meant for a new database: one that was built by pasting the files into the SQL editor has no record, and the runner would try to apply them again.
+
+### Without a Supabase project
+
+```bash
+docker compose up --build
 ```
+
+This runs Postgres, the migrations, a PostgREST gateway standing in for Supabase, the API and the web app. `apps/agent/.env` must exist; only `GROQ_API_KEY` is read from it.
 
 ### 2. Backend
 
@@ -64,7 +69,7 @@ Creates a populated workspace without calling the job feeds or a model, and prin
 cd apps/agent && PYTHONPATH=src python -m unittest discover -s tests -t .
 ```
 
-160 tests, standard library only, no network or database. They cover:
+No network or database needed. CI also runs `ruff`, `mypy` (reported, not yet enforced), a fresh-database migration check, and the web typecheck, lint and build. The tests cover:
 - quote arithmetic, invoice numbering and payment-terms parsing
 - link classification, including not marking "applications close on 30 September" as closed
 - evidence verification and score caps

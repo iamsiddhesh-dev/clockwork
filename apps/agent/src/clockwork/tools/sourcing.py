@@ -18,10 +18,10 @@ from strands import tool
 from ..context import current_user_id
 from ..db import get_client
 from ..evidence import capped_score, evidence_index, render_index, strip_refs, verify_evidence
+from ..ids import clean_id
 from ..ledger import invoke_model
 from ..models import Role
 from ..schemas import FitScore
-from ..ids import clean_id
 
 # Postings run long (a full job description). The signal for "does this
 # suit me" -- role, stack, contract-vs-salaried -- is near the top, and

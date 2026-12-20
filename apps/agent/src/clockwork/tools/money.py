@@ -35,11 +35,11 @@ from ..clock import now as clock_now
 from ..context import current_user_id
 from ..db import get_client
 from ..greeting import apply_greeting, greeting_instruction, thread_greeting_source
+from ..ids import clean_id
 from ..ledger import invoke_model
 from ..models import Role
 from ..schemas import QuoteDraft
 from .approvals import create_approval
-from ..ids import clean_id
 
 # How long a quote stands before it goes stale. Long enough not to feel
 # like pressure, short enough that a price from two months ago isn't
