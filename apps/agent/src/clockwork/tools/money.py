@@ -33,11 +33,12 @@ from strands import tool
 
 from ..clock import now as clock_now
 from ..context import current_user_id
-from ..db import get_client
+from ..db import Conn, connection, get_client, transaction
 from ..greeting import apply_greeting, greeting_instruction, thread_greeting_source
 from ..ids import clean_id
 from ..ledger import invoke_model
 from ..models import Role
+from ..repo import NotFound, deals, invoices, quotes
 from ..schemas import QuoteDraft
 from .approvals import create_approval
 
@@ -213,12 +214,20 @@ def _next_invoice_number_from(rows: list[dict]) -> str:
     return f"INV-{highest + 1:04d}"
 
 
-def _next_invoice_number(user_id: str) -> str:
-    """Sequential per freelancer, e.g. INV-0007."""
-    rows = (
-        get_client().table("invoice").select("number").eq("user_id", user_id).execute()
-    ).data or []
-    return _next_invoice_number_from(rows)
+def _next_invoice_number(conn: Conn, user_id: str) -> str:
+    """Sequential per freelancer, e.g. INV-0007. Two invoices raised at the
+    same instant can read the same highest number; the unique constraint on
+    (user_id, number) then refuses the second."""
+    return _next_invoice_number_from(invoices.numbers(conn, user_id=user_id))
+
+
+def _refuse_second_quote(conn: Conn, deal_id: str, user_id: str) -> None:
+    existing = quotes.open_for_deal(conn, deal_id, user_id=user_id)
+    if existing:
+        raise ValueError(
+            f"deal {deal_id} already has a quote in status "
+            f"{existing['status']!r} -- decide on that one before writing another."
+        )
 
 
 def _load_deal(deal_id: str, user_id: str) -> dict:
@@ -243,7 +252,6 @@ def draft_quote_for(deal_id: str) -> dict:
     """Price one deal and queue the quote for approval. Nothing is sent."""
     deal_id = clean_id(deal_id)
     user_id = current_user_id()
-    client = get_client()
 
     deal = _load_deal(deal_id, user_id)
     profile = _load_profile(user_id)
@@ -253,18 +261,10 @@ def draft_quote_for(deal_id: str) -> dict:
             "nothing to base one on."
         )
 
-    existing = (
-        client.table("quote")
-        .select("id, status")
-        .eq("deal_id", deal_id)
-        .in_("status", ["draft", "sent"])
-        .execute()
-    ).data or []
-    if existing:
-        raise ValueError(
-            f"deal {deal_id} already has a quote in status "
-            f"{existing[0]['status']!r} -- decide on that one before writing another."
-        )
+    # Checked before paying for a model call, and again below once the deal is
+    # locked: two clicks can both get past this one.
+    with connection() as conn:
+        _refuse_second_quote(conn, deal_id, user_id)
 
     rates = profile.get("rates") or {}
     currency = rates.get("currency") or "USD"
@@ -311,53 +311,49 @@ def draft_quote_for(deal_id: str) -> dict:
     line_items, subtotal, total = _price(draft)
     valid_until = clock_now(user_id) + timedelta(days=QUOTE_VALID_DAYS)
 
-    quote_row = (
-        client.table("quote")
-        .insert(
-            {
-                "user_id": user_id,
-                "deal_id": deal_id,
-                "currency": currency,
-                "line_items": line_items,
-                "subtotal": subtotal,
-                "total": total,
-                "timeline": draft.timeline,
-                "assumptions": draft.assumptions,
-                "exclusions": draft.exclusions,
-                "payment_terms": payment_terms,
-                "valid_until": valid_until.isoformat(),
-                "status": "draft",
-            }
+    with transaction() as conn:
+        deals.lock(conn, deal_id, user_id=user_id)
+        _refuse_second_quote(conn, deal_id, user_id)
+        quote = quotes.create(
+            conn,
+            user_id=user_id,
+            deal_id=deal_id,
+            currency=currency,
+            line_items=line_items,
+            subtotal=subtotal,
+            total=total,
+            timeline=draft.timeline,
+            assumptions=draft.assumptions,
+            exclusions=draft.exclusions,
+            payment_terms=payment_terms,
+            valid_until=valid_until.isoformat(),
         )
-        .execute()
-    )
-    quote = quote_row.data[0]
+        body = render_quote({**quote, "covering_note": apply_greeting(draft.covering_note, contact)})
 
-    body = render_quote({**quote, "covering_note": apply_greeting(draft.covering_note, contact)})
-
-    approval_id = create_approval(
-        action_type="send_quote",
-        # High, not medium: a sent quote is a number the freelancer is
-        # then anchored to for the rest of the negotiation. Unlike a
-        # reply, you cannot really walk it back.
-        risk="high",
-        payload={
-            "quote_id": quote["id"],
-            "deal_id": deal_id,
-            "thread_id": deal["thread_id"],
-            "body": body,
-            "total": total,
-            "currency": currency,
-        },
-        rationale=draft.rationale,
-        citations=[deal["thread_id"]],
-        state_diff={
-            "quote_id": quote["id"],
-            "deal_stage": f"{deal['stage']} -> quoted",
-            "total": _money(total, currency),
-            "valid_until": valid_until.date().isoformat(),
-        },
-    )
+        approval_id = create_approval(
+            conn,
+            action_type="send_quote",
+            # High, not medium: a sent quote is a number the freelancer is
+            # then anchored to for the rest of the negotiation. Unlike a
+            # reply, you cannot really walk it back.
+            risk="high",
+            payload={
+                "quote_id": quote["id"],
+                "deal_id": deal_id,
+                "thread_id": deal["thread_id"],
+                "body": body,
+                "total": total,
+                "currency": currency,
+            },
+            rationale=draft.rationale,
+            citations=[deal["thread_id"]],
+            state_diff={
+                "quote_id": quote["id"],
+                "deal_stage": f"{deal['stage']} -> quoted",
+                "total": _money(total, currency),
+                "valid_until": valid_until.date().isoformat(),
+            },
+        )
 
     return {
         "approval_id": approval_id,
@@ -391,90 +387,69 @@ def draft_invoice_for(quote_id: str) -> dict:
     approval. Nothing is sent."""
     quote_id = clean_id(quote_id)
     user_id = current_user_id()
-    client = get_client()
-
-    quote_res = (
-        client.table("quote")
-        .select("*")
-        .eq("id", quote_id)
-        .eq("user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if not quote_res or not quote_res.data:
-        raise ValueError(f"quote {quote_id} not found")
-    quote = quote_res.data
-
-    # The hard guard. "The client sounded keen" is not acceptance, and an
-    # agent that infers it will eventually invoice someone who never
-    # agreed to anything.
-    if quote["status"] != "accepted":
-        raise ValueError(
-            f"quote {quote_id} is {quote['status']!r}, not 'accepted' -- an invoice can "
-            "only be raised once the client has actually accepted the quote, and that "
-            "acceptance has to be recorded by a human, not inferred from the thread."
-        )
-
-    existing = (
-        client.table("invoice")
-        .select("id, number, status")
-        .eq("quote_id", quote_id)
-        .not_.in_("status", ["void"])
-        .execute()
-    ).data or []
-    if existing:
-        raise ValueError(
-            f"quote {quote_id} was already invoiced as {existing[0]['number']} "
-            f"(status {existing[0]['status']!r})."
-        )
-
     profile = _load_profile(user_id)
-    terms = quote.get("payment_terms") or profile.get("payment_terms")
-    now = clock_now(user_id)
-    due_at = now + timedelta(days=_terms_days(terms))
 
-    invoice_row = (
-        client.table("invoice")
-        .insert(
-            {
-                "user_id": user_id,
-                "deal_id": quote["deal_id"],
-                "quote_id": quote_id,
-                "number": _next_invoice_number(user_id),
-                "currency": quote["currency"],
-                "amount": quote["total"],
-                "line_items": quote["line_items"],
-                "payment_terms": terms,
-                "status": "draft",
-                "due_at": due_at.isoformat(),
-            }
+    with transaction() as conn:
+        # Locked, so a second click waits and then finds the invoice below.
+        try:
+            quote = quotes.lock(conn, quote_id, user_id=user_id)
+        except NotFound as exc:
+            raise ValueError(str(exc)) from exc
+
+        # The hard guard. "The client sounded keen" is not acceptance, and an
+        # agent that infers it will eventually invoice someone who never
+        # agreed to anything.
+        if quote["status"] != "accepted":
+            raise ValueError(
+                f"quote {quote_id} is {quote['status']!r}, not 'accepted' -- an invoice can "
+                "only be raised once the client has actually accepted the quote, and that "
+                "acceptance has to be recorded by a human, not inferred from the thread."
+            )
+
+        existing = invoices.live_for_quote(conn, quote_id, user_id=user_id)
+        if existing:
+            raise ValueError(
+                f"quote {quote_id} was already invoiced as {existing['number']} "
+                f"(status {existing['status']!r})."
+            )
+
+        terms = quote.get("payment_terms") or profile.get("payment_terms")
+        due_at = clock_now(user_id, conn) + timedelta(days=_terms_days(terms))
+        deal = deals.lock(conn, quote["deal_id"], user_id=user_id)
+        invoice = invoices.create(
+            conn,
+            user_id=user_id,
+            deal_id=quote["deal_id"],
+            quote_id=quote_id,
+            number=_next_invoice_number(conn, user_id),
+            currency=quote["currency"],
+            amount=quote["total"],
+            line_items=quote["line_items"],
+            payment_terms=terms,
+            due_at=due_at.isoformat(),
         )
-        .execute()
-    )
-    invoice = invoice_row.data[0]
-    body = render_invoice(invoice)
-
-    deal = _load_deal(quote["deal_id"], user_id)
-    approval_id = create_approval(
-        action_type="send_invoice",
-        risk="high",
-        payload={
-            "invoice_id": invoice["id"],
-            "deal_id": quote["deal_id"],
-            "thread_id": deal["thread_id"],
-            "body": body,
-        },
-        rationale=(
-            f"The client accepted the quote for {_money(quote['total'], quote['currency'])}. "
-            f"Invoicing that amount, due {due_at.date().isoformat()} ({terms})."
-        ),
-        citations=[quote_id],
-        state_diff={
-            "invoice": invoice["number"],
-            "amount": _money(quote["total"], quote["currency"]),
-            "due_at": due_at.date().isoformat(),
-        },
-    )
+        body = render_invoice(invoice)
+        approval_id = create_approval(
+            conn,
+            action_type="send_invoice",
+            risk="high",
+            payload={
+                "invoice_id": invoice["id"],
+                "deal_id": quote["deal_id"],
+                "thread_id": deal["thread_id"],
+                "body": body,
+            },
+            rationale=(
+                f"The client accepted the quote for {_money(quote['total'], quote['currency'])}. "
+                f"Invoicing that amount, due {due_at.date().isoformat()} ({terms})."
+            ),
+            citations=[quote_id],
+            state_diff={
+                "invoice": invoice["number"],
+                "amount": _money(quote["total"], quote["currency"]),
+                "due_at": due_at.date().isoformat(),
+            },
+        )
 
     return {
         "approval_id": approval_id,
@@ -590,25 +565,27 @@ def chase_payment_for(invoice_id: str) -> dict:
     )
     body = apply_greeting(str(result), contact)
 
-    approval_id = create_approval(
-        action_type="send_payment_chase",
-        risk="medium",
-        payload={
-            "invoice_id": invoice_id,
-            "thread_id": deal["thread_id"],
-            "body": body,
-        },
-        rationale=(
-            f"Invoice {invoice['number']} ({_money(invoice['amount'], invoice['currency'])}) "
-            f"is {days_overdue} days overdue; {invoice['chase_count']} reminder(s) already sent."
-        ),
-        citations=[invoice_id],
-        state_diff={
-            "invoice": invoice["number"],
-            "chase_count": f"{invoice['chase_count']} -> {invoice['chase_count'] + 1}",
-            "days_overdue": days_overdue,
-        },
-    )
+    with connection() as conn:
+        approval_id = create_approval(
+            conn,
+            action_type="send_payment_chase",
+            risk="medium",
+            payload={
+                "invoice_id": invoice_id,
+                "thread_id": deal["thread_id"],
+                "body": body,
+            },
+            rationale=(
+                f"Invoice {invoice['number']} ({_money(invoice['amount'], invoice['currency'])}) "
+                f"is {days_overdue} days overdue; {invoice['chase_count']} reminder(s) already sent."
+            ),
+            citations=[invoice_id],
+            state_diff={
+                "invoice": invoice["number"],
+                "chase_count": f"{invoice['chase_count']} -> {invoice['chase_count'] + 1}",
+                "days_overdue": days_overdue,
+            },
+        )
 
     return {
         "action": "chase_drafted",

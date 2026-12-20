@@ -11,17 +11,7 @@ jobs:
     defaults:
       run:
         working-directory: apps/agent
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_PASSWORD: postgres
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
       PYTHONPATH: src
     steps:
       - uses: actions/checkout@v4
@@ -34,12 +24,17 @@ jobs:
       - run: ruff check src tests scripts
       - run: mypy src
         continue-on-error: true
-      - run: python -m unittest discover -s tests -t .
-      - name: apply migrations to a fresh database
+      - name: start postgres and postgrest, applying the migrations
         run: |
-          psql "$DATABASE_URL" -f ../../infra/init-roles.sql
-          python scripts/migrate.py
-          python scripts/migrate.py --status
+          touch .env
+          docker compose up -d --wait gateway
+      - run: python -m unittest discover -s tests -t .
+        env:
+          DB_TESTS: "1"
+      - name: every migration was applied
+        run: python scripts/migrate.py --status | tee /dev/stderr | grep -q 'pending 0'
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:54322/postgres
 
   web:
     runs-on: ubuntu-latest

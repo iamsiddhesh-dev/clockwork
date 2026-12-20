@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     supabase_url: str
     supabase_anon_key: str
     supabase_service_role_key: str
+    # Postgres connection string. On a deployment this is Supabase's pooler in
+    # transaction mode (port 6543); see db.py.
+    database_url: str
     groq_api_key: str | None = None
     # Fallback providers. Any one of the three keys is enough to run.
     gemini_api_key: str | None = None

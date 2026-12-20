@@ -1,4 +1,4 @@
-# local stack. postgrest behind nginx stands in for supabase until the api talks to postgres directly.
+# local stack. postgrest behind nginx stands in for supabase for the queries still sent over rest.
 # the keys below are throwaway dev values signed with the jwt secret; they protect nothing.
 x-jwt-secret: &jwt_secret clockwork-local-dev-secret-at-least-32-chars
 
@@ -7,7 +7,7 @@ services:
     image: postgres:16
     environment:
       POSTGRES_PASSWORD: postgres
-    ports: ["5432:5432"]
+    ports: ["54322:5432"] # not 5432, which a postgres installed on the host would take
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infra/init-roles.sql:/docker-entrypoint-initdb.d/00-roles.sql:ro
@@ -49,6 +49,7 @@ services:
     build: ./apps/agent
     env_file: ./apps/agent/.env
     environment:
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/postgres # over any value in .env
       SUPABASE_URL: http://gateway
       SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6ImxvY2FsIiwiZXhwIjo0MTAyNDQ0ODAwfQ.iE0oY1qCFYxSbHU0HTUMVLt_b1lOzGmEiL6Bq4yQCaU
       SUPABASE_SERVICE_ROLE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIiwiaXNzIjoibG9jYWwiLCJleHAiOjQxMDI0NDQ4MDB9.a8S6QxJ7SGwvGIvss1azLaCK86A7020V-XWROcLfavk

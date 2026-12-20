@@ -93,11 +93,12 @@ from .auth import (
     sign_in,
 )
 from .config import parse_origins, settings
-from .db import get_client
-from .executor import execute_approval
+from .db import Conn, close_pool, connection, get_client, transaction
+from .executor import NotPending, execute_approval
 from .importer import import_profile
 from .overview import overview as build_overview
 from .overview import summary as build_summary
+from .repo import NotFound, approvals, deals, invoices, quotes, tasks, threads
 from .runs import manual_run
 from .scheduler import tick, tick_all_due
 from .search import search as run_search
@@ -142,6 +143,7 @@ async def lifespan(_: FastAPI):
         yield
     finally:
         background_scheduler.shutdown(wait=False)
+        close_pool()
 
 
 app = FastAPI(title="Clockwork Agent API", lifespan=lifespan)
@@ -951,48 +953,24 @@ def list_quotes(user_id: str = Depends(get_current_user_id)) -> list[dict]:
     return res.data or []
 
 
-def _owned_quote(client, quote_id: str, user_id: str) -> dict:
-    res = (
-        client.table("quote")
-        .select("*")
-        .eq("id", quote_id)
-        .eq("user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if not res or not res.data:
-        raise HTTPException(404, "quote not found")
-    return res.data
-
-
 def _decide_quote(quote_id: str, user_id: str, status: str) -> dict:
-    client = get_client()
-    quote = _owned_quote(client, quote_id, user_id)
-    if quote["status"] not in ("sent", "expired"):
-        raise HTTPException(
-            409,
-            f"quote is {quote['status']!r} -- only a quote that has actually been sent "
-            "can be marked accepted or declined.",
-        )
-    updated = (
-        client.table("quote")
-        .update({"status": status, "decided_at": "now()", "updated_at": "now()"})
-        .eq("id", quote_id)
-        .eq("user_id", user_id)
-        .execute()
-    )
-    # A decided quote needs no further chasing. Cancel rather than delete,
-    # so the trace of what was scheduled and why survives.
-    client.table("task").update({"status": "cancelled"}).eq("subject_id", quote_id).eq(
-        "kind", "quote_chase"
-    ).eq("status", "pending").execute()
-
-    if status == "declined":
-        client.table("deal").update({"stage": "lost", "updated_at": "now()"}).eq(
-            "id", quote["deal_id"]
-        ).eq("user_id", user_id).execute()
-
-    return updated.data[0]
+    with transaction() as conn:
+        try:
+            quote = quotes.lock(conn, quote_id, user_id=user_id)
+        except NotFound as exc:
+            raise HTTPException(404, "quote not found") from exc
+        if quote["status"] not in ("sent", "expired"):
+            raise HTTPException(
+                409,
+                f"quote is {quote['status']!r} -- only a quote that has actually been sent "
+                "can be marked accepted or declined.",
+            )
+        updated = quotes.decide(conn, quote_id, user_id=user_id, status=status)
+        if status == "declined":
+            deals.set_stage(conn, quote["deal_id"], user_id=user_id, stage="lost")
+        # A decided quote needs no further chasing.
+        tasks.cancel_pending(conn, user_id=user_id, kind="quote_chase", subject_id=quote_id)
+    return updated
 
 
 @app.post("/quotes/{quote_id}/accepted")
@@ -1040,58 +1018,25 @@ def mark_invoice_paid(invoice_id: str, user_id: str = Depends(get_current_user_i
     and, critically, cancels the pending chase task -- an agent that keeps
     dunning a client who already paid is worse than one that never
     chased at all."""
-    client = get_client()
-    res = (
-        client.table("invoice")
-        .select("*")
-        .eq("id", invoice_id)
-        .eq("user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if not res or not res.data:
-        raise HTTPException(404, "invoice not found")
-    invoice = res.data
-    if invoice["status"] == "paid":
-        return invoice
-    if invoice["status"] != "sent":
-        raise HTTPException(409, f"invoice is {invoice['status']!r}, not 'sent'")
+    with transaction() as conn:
+        # Cancelling the scheduled task is not enough on its own: a reminder
+        # already drafted is a live card in the Approval Inbox, and approving
+        # it would dun a client who has paid. Done before the invoice is
+        # locked, because approving a card locks the two in that order.
+        approvals.reject_pending_chases(conn, user_id=user_id, invoice_id=invoice_id)
+        try:
+            invoice = invoices.lock(conn, invoice_id, user_id=user_id)
+        except NotFound as exc:
+            raise HTTPException(404, "invoice not found") from exc
+        if invoice["status"] == "paid":
+            return invoice
+        if invoice["status"] != "sent":
+            raise HTTPException(409, f"invoice is {invoice['status']!r}, not 'sent'")
 
-    updated = (
-        client.table("invoice")
-        .update({"status": "paid", "paid_at": "now()", "updated_at": "now()"})
-        .eq("id", invoice_id)
-        .eq("user_id", user_id)
-        .execute()
-    )
-    client.table("task").update({"status": "cancelled"}).eq("subject_id", invoice_id).eq(
-        "kind", "invoice_chase"
-    ).eq("status", "pending").execute()
-    client.table("deal").update({"stage": "won", "updated_at": "now()"}).eq(
-        "id", invoice["deal_id"]
-    ).eq("user_id", user_id).execute()
-
-    # Cancelling the scheduled task is not enough on its own: a reminder
-    # that was already drafted is sitting in the Approval Inbox as a live
-    # card, and approving it would send a dunning message for an invoice
-    # that has been paid. Found exactly that way -- a test run approved a
-    # stale card and logged the message. Reject them here so the card
-    # disappears the moment the money is recorded.
-    stale = (
-        client.table("approval")
-        .select("id, payload")
-        .eq("user_id", user_id)
-        .eq("action_type", "send_payment_chase")
-        .eq("status", "pending")
-        .execute()
-    ).data or []
-    for approval in stale:
-        if (approval.get("payload") or {}).get("invoice_id") == invoice_id:
-            client.table("approval").update(
-                {"status": "rejected", "decided_at": "now()"}
-            ).eq("id", approval["id"]).execute()
-
-    return updated.data[0]
+        updated = invoices.mark_paid(conn, invoice_id, user_id=user_id)
+        deals.set_stage(conn, invoice["deal_id"], user_id=user_id, stage="won")
+        tasks.cancel_pending(conn, user_id=user_id, kind="invoice_chase", subject_id=invoice_id)
+    return updated
 
 
 @app.post("/invoices/{invoice_id}/chase")
@@ -1140,20 +1085,15 @@ class EditApprovalRequest(BaseModel):
     payload: dict[str, Any]
 
 
-def _owned_pending_approval(client, approval_id: str, user_id: str) -> dict:
-    res = (
-        client.table("approval")
-        .select("*")
-        .eq("id", approval_id)
-        .eq("user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if not res or not res.data:
-        raise HTTPException(404, "approval not found")
-    if res.data["status"] != "pending":
-        raise HTTPException(409, f"approval is {res.data['status']}, not pending")
-    return res.data
+def _pending_approval(conn: Conn, approval_id: str, user_id: str, *, lock: bool) -> dict:
+    read = approvals.lock if lock else approvals.get
+    try:
+        approval = read(conn, approval_id, user_id=user_id)
+    except NotFound as exc:
+        raise HTTPException(404, "approval not found") from exc
+    if approval["status"] != "pending":
+        raise HTTPException(409, str(NotPending(approval["status"])))
+    return approval
 
 
 @app.patch("/approvals/{approval_id}")
@@ -1164,35 +1104,31 @@ def edit_approval(
     in the Approval Inbox's a/r/e. Only pending approvals can be edited;
     merges into the existing payload rather than replacing it wholesale,
     so callers can patch just e.g. {"body": "..."}."""
-    client = get_client()
-    approval = _owned_pending_approval(client, approval_id, user_id)
-
-    merged_payload = {**approval["payload"], **req.payload}
-    updated = (
-        client.table("approval")
-        .update({"payload": merged_payload})
-        .eq("id", approval_id)
-        .execute()
-    )
-    return updated.data[0]
+    with transaction() as conn:
+        _pending_approval(conn, approval_id, user_id, lock=True)
+        return approvals.merge_payload(
+            conn, approval_id, user_id=user_id, changes=req.payload
+        )
 
 
 @app.post("/approvals/{approval_id}/approve")
 def approve(approval_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
-    client = get_client()
-    approval = _owned_pending_approval(client, approval_id, user_id)
+    # Read once without a lock so an unknown or decided approval is refused
+    # before a run is opened for it. execute_approval checks again under a
+    # lock, which is the check that counts.
+    with connection() as conn:
+        approval = _pending_approval(conn, approval_id, user_id, lock=False)
     verb = ACTION_VERBS.get(approval["action_type"], approval["action_type"])
-
-    client.table("approval").update(
-        {"status": "approved", "decided_at": "now()"}
-    ).eq("id", approval_id).execute()
 
     # A run of its own, so the decision shows up in Runs and on the
     # Overview -- approving used to change the database and leave no trace
-    # anywhere a person would look.
+    # anywhere a person would look. Recorded outside the transaction, so a
+    # failed attempt is still visible after its writes are rolled back.
     with manual_run(user_id, label=f"You approved: {verb}", trigger_ref=approval_id) as run:
         try:
-            result = execute_approval(approval_id)
+            result = execute_approval(approval_id, user_id=user_id)
+        except NotPending as exc:
+            raise HTTPException(409, str(exc)) from exc
         except Exception as exc:
             raise HTTPException(500, str(exc)) from exc
         run.outcome = f"You approved: {verb} — {_executed_line(approval['action_type'], result)}"
@@ -1203,13 +1139,10 @@ def approve(approval_id: str, user_id: str = Depends(get_current_user_id)) -> di
 
 @app.post("/approvals/{approval_id}/reject")
 def reject(approval_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
-    client = get_client()
-    approval = _owned_pending_approval(client, approval_id, user_id)
+    with transaction() as conn:
+        approval = _pending_approval(conn, approval_id, user_id, lock=True)
+        approvals.mark_rejected(conn, approval_id, user_id=user_id)
     verb = ACTION_VERBS.get(approval["action_type"], approval["action_type"])
-
-    client.table("approval").update(
-        {"status": "rejected", "decided_at": "now()"}
-    ).eq("id", approval_id).execute()
 
     with manual_run(user_id, label=f"You rejected: {verb}", trigger_ref=approval_id) as run:
         run.outcome = f"You rejected: {verb} — nothing was sent"
@@ -1259,32 +1192,18 @@ def intake(user_id: str, req: IntakeRequest) -> dict:
     not exist.
     """
     resolve_account(user_id)
-    client = get_client()
-
-    thread = (
-        client.table("thread")
-        .insert(
-            {
-                "user_id": user_id,
-                "contact_name": req.contact_name,
-                "contact_email": req.contact_email,
-                "channel": "intake_form",
-            }
+    with transaction() as conn:
+        thread_id = threads.create(
+            conn,
+            user_id=user_id,
+            channel="intake_form",
+            contact_name=req.contact_name,
+            contact_email=req.contact_email,
         )
-        .execute()
-    )
-    thread_id = thread.data[0]["id"]
-
-    client.table("message").insert(
-        {"thread_id": thread_id, "user_id": user_id, "direction": "inbound", "body": req.message}
-    ).execute()
-
-    deal = (
-        client.table("deal")
-        .insert({"user_id": user_id, "thread_id": thread_id, "stage": "new", "source": "intake_form"})
-        .execute()
-    )
-    deal_id = deal.data[0]["id"]
+        threads.add_message(
+            conn, thread_id, user_id=user_id, direction="inbound", body=req.message
+        )
+        deal_id = deals.create(conn, user_id=user_id, thread_id=thread_id, source="intake_form")
 
     # The client's message is saved above, whatever happens next -- so the
     # person who filled in the form is told it arrived even if the agent's
@@ -1333,25 +1252,12 @@ def log_inbound(
     if not body:
         raise HTTPException(422, "Paste the client's message first")
 
-    client = get_client()
-    thread = (
-        client.table("thread")
-        .select("id")
-        .eq("id", thread_id)
-        .eq("user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if not thread or not thread.data:
-        raise HTTPException(404, "thread not found")
-
-    client.table("message").insert(
-        {"thread_id": thread_id, "user_id": user_id, "direction": "inbound", "body": body}
-    ).execute()
-    client.table("thread").update({"last_message_at": "now()"}).eq("id", thread_id).execute()
-
-    deal = client.table("deal").select("id").eq("thread_id", thread_id).limit(1).execute()
-    deal_id = deal.data[0]["id"] if deal.data else None
+    with transaction() as conn:
+        try:
+            threads.add_message(conn, thread_id, user_id=user_id, direction="inbound", body=body)
+        except NotFound as exc:
+            raise HTTPException(404, "thread not found") from exc
+        deal_id = deals.for_thread(conn, thread_id, user_id=user_id)
     deal_note = f" (deal {deal_id})" if deal_id else ""
 
     try:

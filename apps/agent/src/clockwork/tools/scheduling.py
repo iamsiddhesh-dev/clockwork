@@ -20,38 +20,31 @@ from strands import tool
 
 from ..clock import now as clock_now
 from ..context import current_user_id
-from ..db import get_client
+from ..db import Conn, transaction
 from ..ids import clean_id
+from ..repo import NotFound, tasks
 
 
-def write_task(*, kind: str, subject_type: str, subject_id: str, due_in_days: float, reason: str) -> str:
+def write_task(
+    conn: Conn,
+    *,
+    user_id: str,
+    kind: str,
+    subject_type: str,
+    subject_id: str,
+    due_in_days: float,
+    reason: str,
+) -> str:
     """Write (or reschedule) a pending task. Returns the task id."""
-    user_id = current_user_id()
-    due_at = clock_now(user_id) + timedelta(days=due_in_days)
-    # One idempotency key per (kind, subject) -- scheduling the same kind
-    # of follow-up on the same subject again reschedules it in place
-    # rather than piling up duplicate tasks.
-    idempotency_key = f"{kind}:{subject_type}:{subject_id}"
-
-    result = (
-        get_client()
-        .table("task")
-        .upsert(
-            {
-                "user_id": user_id,
-                "kind": kind,
-                "subject_type": subject_type,
-                "subject_id": subject_id,
-                "due_at": due_at.isoformat(),
-                "status": "pending",
-                "payload": {"reason": reason},
-                "idempotency_key": idempotency_key,
-            },
-            on_conflict="idempotency_key",
-        )
-        .execute()
+    return tasks.arm(
+        conn,
+        user_id=user_id,
+        kind=kind,
+        subject_type=subject_type,
+        subject_id=subject_id,
+        due_at=clock_now(user_id, conn) + timedelta(days=due_in_days),
+        reason=reason,
     )
-    return result.data[0]["id"]
 
 
 @tool
@@ -74,8 +67,12 @@ def schedule_task(kind: str, subject_type: str, subject_id: str, due_in_days: fl
             it exists rather than firing blind.
     """
     subject_id = clean_id(subject_id)
-    task_id = write_task(
-        kind=kind, subject_type=subject_type, subject_id=subject_id,
-        due_in_days=due_in_days, reason=reason,
-    )
+    try:
+        with transaction() as conn:
+            task_id = write_task(
+                conn, user_id=current_user_id(), kind=kind, subject_type=subject_type,
+                subject_id=subject_id, due_in_days=due_in_days, reason=reason,
+            )
+    except NotFound as exc:
+        return {"status": "error", "content": [{"text": str(exc)}]}
     return {"status": "success", "content": [{"json": {"task_id": task_id}}]}

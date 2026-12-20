@@ -16,12 +16,13 @@ every recipient already deletes.
 from strands import tool
 
 from ..context import current_user_id
-from ..db import get_client
+from ..db import get_client, transaction
 from ..evidence import evidence_text, strip_refs
 from ..greeting import apply_greeting, greeting_instruction
 from ..ids import clean_id
 from ..ledger import invoke_model
 from ..models import Role
+from ..repo import opportunities
 from ..sources.checking import is_dead
 from .approvals import create_approval
 from .scheduling import write_task
@@ -119,46 +120,48 @@ def draft_pitch_for(opportunity_id: str) -> dict:
     )
     body = apply_greeting(str(result), None)
 
-    approval_id = create_approval(
-        action_type="send_pitch",
-        risk="medium",
-        payload={
-            "opportunity_id": opportunity_id,
-            "body": body,
-            "opportunity_title": opp.get("title"),
-            "opportunity_url": opp.get("url"),
-        },
-        rationale=(
-            f"Fit score {opp.get('fit_score')}/100. {strip_refs(opp.get('fit_rationale')) or ''}".strip()
-        ),
-        # An opportunity's citation is the posting itself -- there is no
-        # thread to point at yet, which is exactly what makes this
-        # outbound rather than a reply.
-        citations=[opp.get("url") or opportunity_id],
-        state_diff={
-            "opportunity_id": opportunity_id,
-            "status": "scored -> pitched",
-            "outbound_pitch": True,
-        },
-    )
+    with transaction() as conn:
+        approval_id = create_approval(
+            conn,
+            action_type="send_pitch",
+            risk="medium",
+            payload={
+                "opportunity_id": opportunity_id,
+                "body": body,
+                "opportunity_title": opp.get("title"),
+                "opportunity_url": opp.get("url"),
+            },
+            rationale=(
+                f"Fit score {opp.get('fit_score')}/100. {strip_refs(opp.get('fit_rationale')) or ''}".strip()
+            ),
+            # An opportunity's citation is the posting itself -- there is no
+            # thread to point at yet, which is exactly what makes this
+            # outbound rather than a reply.
+            citations=[opp.get("url") or opportunity_id],
+            state_diff={
+                "opportunity_id": opportunity_id,
+                "status": "scored -> pitched",
+                "outbound_pitch": True,
+            },
+        )
 
-    client.table("opportunity").update({"status": "pitched", "updated_at": "now()"}).eq(
-        "id", opportunity_id
-    ).eq("user_id", user_id).execute()
+        opportunities.mark_pitched(conn, opportunity_id, user_id=user_id)
 
-    # Same reasoning as draft_reply's automatic follow-up: this run fires
-    # once, and a pitch nobody answers is the most common way freelance
-    # outreach dies. Guaranteed in code, not left to model judgement.
-    write_task(
-        kind="follow_up",
-        subject_type="opportunity",
-        subject_id=opportunity_id,
-        due_in_days=4,
-        reason=(
-            "An outbound pitch was drafted for this opportunity; check whether it was "
-            "approved and whether anyone replied before nudging again."
-        ),
-    )
+        # Same reasoning as draft_reply's automatic follow-up: this run fires
+        # once, and a pitch nobody answers is the most common way freelance
+        # outreach dies. Guaranteed in code, not left to model judgement.
+        write_task(
+            conn,
+            user_id=user_id,
+            kind="follow_up",
+            subject_type="opportunity",
+            subject_id=opportunity_id,
+            due_in_days=4,
+            reason=(
+                "An outbound pitch was drafted for this opportunity; check whether it was "
+                "approved and whether anyone replied before nudging again."
+            ),
+        )
 
     return {"approval_id": approval_id, "opportunity_id": opportunity_id, "body": body}
 

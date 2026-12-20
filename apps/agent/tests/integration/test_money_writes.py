@@ -1,0 +1,150 @@
+"""Recording what a client did, and drafting quotes and invoices."""
+
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from clockwork.schemas import QuoteDraft, QuoteLineItem
+from tests.integration.base import DatabaseTest
+
+BROKEN = RuntimeError("the database went away")
+LINES = [{"description": "Build", "amount": 1200.5}]
+
+
+def quote_draft(*_, **__):
+    return SimpleNamespace(
+        structured_output=QuoteDraft(
+            line_items=[QuoteLineItem(description="Build", quantity=10, unit="hour", unit_price=60)],
+            timeline="2 weeks",
+            assumptions=["hosting exists"],
+            exclusions=[],
+            covering_note="Here is the quote.",
+            rationale="Priced at the stated rate.",
+        )
+    )
+
+
+class QuoteDecisionTest(DatabaseTest):
+    def sent_quote(self) -> tuple[str, str, str]:
+        _, deal = self.conversation(self.me, stage="quoted")
+        quote = self.quote(self.me, deal, status="sent")
+        task = self.insert(
+            "task", user_id=self.me, kind="quote_chase", subject_type="quote", subject_id=quote,
+            due_at="2099-01-01T00:00:00Z", idempotency_key=f"quote_chase:quote:{quote}",
+        )
+        return deal, quote, task
+
+    def test_accepted_stops_the_check_in(self):
+        deal, quote, task = self.sent_quote()
+        res = self.post(f"/quotes/{quote}/accepted")
+        self.assertEqual((res.status_code, res.json()["status"]), (200, "accepted"))
+        self.assertEqual(self.row("task", id=task)["status"], "cancelled")
+        self.assertEqual(self.row("deal", id=deal)["stage"], "quoted")
+
+    def test_declined_loses_the_deal(self):
+        deal, quote, task = self.sent_quote()
+        self.assertEqual(self.post(f"/quotes/{quote}/declined").json()["status"], "declined")
+        self.assertEqual(self.row("task", id=task)["status"], "cancelled")
+        self.assertEqual(self.row("deal", id=deal)["stage"], "lost")
+
+    def test_accept_and_decline_at_once_agree(self):
+        for _ in range(10):
+            deal, quote, _ = self.sent_quote()
+            codes = self.at_once(
+                lambda q=quote: self.post(f"/quotes/{q}/accepted").status_code,
+                lambda q=quote: self.post(f"/quotes/{q}/declined").status_code,
+            )
+            self.assertEqual(sorted(codes), [200, 409])
+            expected = ("accepted", "quoted") if codes[0] == 200 else ("declined", "lost")
+            self.assertEqual(
+                (self.row("quote", id=quote)["status"], self.row("deal", id=deal)["stage"]), expected
+            )
+
+    def test_a_draft_or_someone_elses_quote_is_refused(self):
+        _, deal = self.conversation(self.me)
+        self.assertEqual(self.post(f"/quotes/{self.quote(self.me, deal)}/accepted").status_code, 409)
+        _, theirs = self.conversation(self.other)
+        quote = self.quote(self.other, theirs, status="sent")
+        self.assertEqual(self.post(f"/quotes/{quote}/accepted").status_code, 404)
+
+
+class InvoicePaidTest(DatabaseTest):
+    def overdue(self) -> tuple[str, str, str, str]:
+        thread, deal = self.conversation(self.me, stage="quoted")
+        invoice = self.invoice(self.me, deal, status="sent", number=f"INV-{deal[:8]}")
+        task = self.insert(
+            "task", user_id=self.me, kind="invoice_chase", subject_type="invoice",
+            subject_id=invoice, due_at="2099-01-01T00:00:00Z",
+            idempotency_key=f"invoice_chase:invoice:{invoice}",
+        )
+        chase = self.approval(
+            self.me, "send_payment_chase", invoice_id=invoice, thread_id=thread, body="C"
+        )
+        return deal, invoice, task, chase
+
+    def test_paid_closes_everything_about_the_invoice(self):
+        deal, invoice, task, chase = self.overdue()
+        _, _, other_task, other_chase = self.overdue()
+
+        res = self.post(f"/invoices/{invoice}/paid")
+
+        self.assertEqual((res.status_code, res.json()["status"]), (200, "paid"))
+        self.assertEqual(self.row("deal", id=deal)["stage"], "won")
+        self.assertEqual(self.row("task", id=task)["status"], "cancelled")
+        self.assertEqual(self.row("approval", id=chase)["status"], "rejected")
+        self.assertEqual(self.row("task", id=other_task)["status"], "pending")
+        self.assertEqual(self.row("approval", id=other_chase)["status"], "pending")
+        self.assertEqual(self.post(f"/invoices/{invoice}/paid").status_code, 200)
+
+    def test_paying_while_a_reminder_is_approved_leaves_no_chase_armed(self):
+        for _ in range(10):
+            _, invoice, task, chase = self.overdue()
+            paid, approved = self.at_once(
+                lambda i=invoice: self.post(f"/invoices/{i}/paid").status_code,
+                lambda c=chase: self.post(f"/approvals/{c}/approve").status_code,
+            )
+            self.assertEqual(paid, 200)
+            self.assertIn(approved, (200, 409))
+            self.assertEqual(self.row("invoice", id=invoice)["status"], "paid")
+            self.assertEqual(self.row("task", id=task)["status"], "cancelled")
+
+
+class DraftTest(DatabaseTest):
+    def setUp(self):
+        super().setUp()
+        self.insert("profile", user_id=self.me, name="Sam", payment_terms="net 14")
+        self.thread, self.deal = self.conversation(self.me)
+
+    def test_a_quote_is_not_left_behind_without_its_card(self):
+        with patch("clockwork.tools.money.invoke_model", quote_draft):
+            with patch("clockwork.tools.money.create_approval", side_effect=BROKEN):
+                self.assertEqual(self.post(f"/deals/{self.deal}/quote").status_code, 500)
+            self.assertEqual(self.rows("quote", user_id=self.me), [])
+
+            res = self.post(f"/deals/{self.deal}/quote")
+
+        self.assertEqual((res.status_code, res.json().get("total")), (200, 600.0), res.text)
+        self.assertEqual(self.row("approval", user_id=self.me)["action_type"], "send_quote")
+
+    def test_quoting_a_deal_twice_at_once_writes_one_quote(self):
+        with patch("clockwork.tools.money.invoke_model", quote_draft):
+            path = f"/deals/{self.deal}/quote"
+            codes = self.at_once(*[lambda: self.post(path).status_code] * 4)
+        self.assertEqual(len(self.rows("quote", user_id=self.me)), 1)
+        self.assertEqual(sorted(codes), [200, 400, 400, 400])
+
+    def test_an_invoice_is_not_left_behind_without_its_card(self):
+        quote = self.quote(self.me, self.deal, status="accepted", line_items=LINES)
+        with patch("clockwork.tools.money.create_approval", side_effect=BROKEN):
+            self.assertEqual(self.post(f"/quotes/{quote}/invoice").status_code, 500)
+        self.assertEqual(self.rows("invoice", user_id=self.me), [])
+
+        res = self.post(f"/quotes/{quote}/invoice")
+
+        self.assertEqual((res.status_code, res.json().get("number")), (200, "INV-0001"), res.text)
+        self.assertEqual(res.json()["amount"], 1200.5)
+
+    def test_invoicing_a_quote_twice_at_once_raises_one_invoice(self):
+        path = f"/quotes/{self.quote(self.me, self.deal, status='accepted')}/invoice"
+        codes = self.at_once(*[lambda: self.post(path).status_code] * 4)
+        self.assertEqual(len(self.rows("invoice", user_id=self.me)), 1)
+        self.assertEqual(sorted(codes), [200, 400, 400, 400])
