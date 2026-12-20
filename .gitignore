@@ -225,3 +225,5 @@ __marimo__/
 # Local scratch files from manual API testing
 apps/agent/*.txt
 !apps/agent/requirements.txt
+!apps/agent/requirements-dev.txt
+

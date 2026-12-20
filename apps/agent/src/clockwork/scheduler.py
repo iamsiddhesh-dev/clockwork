@@ -22,12 +22,13 @@ from datetime import datetime, timedelta
 from .agent import Trigger, run_agent
 from .clock import now as clock_now
 from .db import get_client
-from .runs import manual_run
-from .tools.money import chase_payment_for
+
 # Shared with the retry helper on purpose: both need to see through
 # Strands' EventLoopException wrapper, and two copies of that logic is
 # exactly how one of them silently rots.
 from .retry import root_rate_limit_error
+from .runs import manual_run
+from .tools.money import chase_payment_for
 
 # How many times a task gets requeued after a rate-limit failure before
 # giving up for good. Deliberately not unbounded -- if it's still hitting

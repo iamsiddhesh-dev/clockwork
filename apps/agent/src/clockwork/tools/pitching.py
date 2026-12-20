@@ -19,12 +19,12 @@ from ..context import current_user_id
 from ..db import get_client
 from ..evidence import evidence_text, strip_refs
 from ..greeting import apply_greeting, greeting_instruction
+from ..ids import clean_id
 from ..ledger import invoke_model
 from ..models import Role
 from ..sources.checking import is_dead
 from .approvals import create_approval
 from .scheduling import write_task
-from ..ids import clean_id
 
 # Same reasoning as the fit scorer's cap: the ask is near the top of a
 # posting, and the writer model shares a per-minute token budget.

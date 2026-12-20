@@ -19,7 +19,7 @@ import httpx
 
 from ..clock import now as clock_now
 from ..db import get_client
-from .verify import USER_AGENT, TIMEOUT_SECONDS, Verification, verify_url
+from .verify import TIMEOUT_SECONDS, USER_AGENT, Verification, verify_url
 
 logger = logging.getLogger("clockwork.verify")
 

@@ -99,4 +99,11 @@ def get_model(role: Role, *, temperature: float = 0.3) -> "LiteLLMModel":
     params: dict = {"temperature": temperature}
     if role in REASONING_EFFORT:
         params["reasoning_effort"] = REASONING_EFFORT[role]
-    return LiteLLMModel(model_id=MODEL_IDS[role], params=params)
+    # The key is passed in rather than left for LiteLLM to find: settings
+    # reads .env but does not export it, so an environment lookup works
+    # where real variables are set (Vercel) and fails locally.
+    return LiteLLMModel(
+        client_args={"api_key": settings.groq_api_key},
+        model_id=MODEL_IDS[role],
+        params=params,
+    )

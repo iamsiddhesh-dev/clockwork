@@ -5,15 +5,15 @@ Supabase); no mocked data.
 
 from strands import tool
 
-from ..context import current_run_id, current_user_id
+from ..context import current_user_id
 from ..db import get_client
 from ..greeting import apply_greeting, greeting_instruction, thread_greeting_source
+from ..ids import clean_id
 from ..ledger import invoke_model
 from ..models import Role
 from ..schemas import ExtractedRequirements, LeadScore
 from .approvals import create_approval
 from .scheduling import write_task
-from ..ids import clean_id
 
 
 @tool

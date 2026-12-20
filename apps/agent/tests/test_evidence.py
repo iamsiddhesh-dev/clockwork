@@ -10,13 +10,13 @@ and a score with no valid citation is capped.
 import unittest
 
 from clockwork.evidence import (
-    strip_refs,
     SKILLS_ONLY_CAP,
     UNSUPPORTED_CAP,
     capped_score,
     evidence_index,
     evidence_text,
     render_index,
+    strip_refs,
     verify_evidence,
 )
 

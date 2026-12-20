@@ -1,0 +1,67 @@
+# local stack. postgrest behind nginx stands in for supabase until the api talks to postgres directly.
+# the keys below are throwaway dev values signed with the jwt secret; they protect nothing.
+x-jwt-secret: &jwt_secret clockwork-local-dev-secret-at-least-32-chars
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports: ["5432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/init-roles.sql:/docker-entrypoint-initdb.d/00-roles.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 3s
+      retries: 20
+
+  migrate:
+    image: python:3.14-slim
+    command: sh -c "pip install -q 'psycopg[binary]==3.3.10' && python scripts/migrate.py"
+    working_dir: /app
+    volumes:
+      - ./apps/agent/scripts:/app/scripts:ro
+      - ./apps/agent/db:/app/db:ro
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/postgres
+    depends_on:
+      db: {condition: service_healthy}
+
+  rest:
+    image: postgrest/postgrest:v12.2.3
+    environment:
+      PGRST_DB_URI: postgresql://postgres:postgres@db:5432/postgres
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: *jwt_secret
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+  gateway:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./infra/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports: ["54321:80"]
+    depends_on: [rest]
+
+  api:
+    build: ./apps/agent
+    env_file: ./apps/agent/.env
+    environment:
+      SUPABASE_URL: http://gateway
+      SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6ImxvY2FsIiwiZXhwIjo0MTAyNDQ0ODAwfQ.iE0oY1qCFYxSbHU0HTUMVLt_b1lOzGmEiL6Bq4yQCaU
+      SUPABASE_SERVICE_ROLE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIiwiaXNzIjoibG9jYWwiLCJleHAiOjQxMDI0NDQ4MDB9.a8S6QxJ7SGwvGIvss1azLaCK86A7020V-XWROcLfavk
+    ports: ["8000:8000"]
+    depends_on: [gateway]
+
+  web:
+    build:
+      context: ./apps/web
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000
+    ports: ["3000:3000"]
+    depends_on: [api]
+
+volumes:
+  pgdata:
