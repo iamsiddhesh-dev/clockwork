@@ -115,8 +115,10 @@ def run_agent(trigger: Trigger) -> AgentRun:
             # is what the retry_strategy above does for the orchestrator's
             # own calls. A 429 that outlasts it fails the run cleanly,
             # safer than a retry that might double-send.
-            result = orchestrator(trigger.prompt)
-            record_usage(user_id=trigger.user_id, run_id=run_id, role=role, result=result)
+            try:
+                result = orchestrator(trigger.prompt)
+            finally:
+                record_usage(user_id=trigger.user_id, run_id=run_id, role=role, model=model)
             # Sum *all* model calls this run made, not just the orchestrator's
             # own -- tool calls (qualify_lead, draft_reply, ...) invoke their
             # own models and would otherwise be silently dropped from the

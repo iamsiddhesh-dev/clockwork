@@ -591,7 +591,13 @@ export const api = {
       body: JSON.stringify({ limit, force }),
     }),
   scoreOpportunities: (account: string, limit = 10) =>
-    apiFetch<{ scored: number; failed: number; results?: { fit_score: number }[] }>(`/opportunities/score`, account, {
+    apiFetch<{
+      scored: number;
+      failed: number;
+      /** Postings ruled out without a model call, by reason. */
+      skipped?: Record<string, number>;
+      results?: { fit_score: number }[];
+    }>(`/opportunities/score`, account, {
       method: "POST",
       body: JSON.stringify({ limit }),
     }),

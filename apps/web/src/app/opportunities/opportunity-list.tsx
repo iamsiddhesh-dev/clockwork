@@ -235,9 +235,13 @@ export function OpportunityList({
           onClick={() =>
             run("score", async (account) => {
               const res = await api.scoreOpportunities(account, 10);
-              return res.failed > 0
-                ? `Scored ${res.scored}, ${res.failed} failed (usually a rate limit — try again).`
-                : `Scored ${res.scored}.`;
+              const skipped = Object.values(res.skipped ?? {}).reduce((a, b) => a + b, 0);
+              const aside = skipped > 0 ? ` ${skipped} set aside: no skill match, budget or dead link.` : "";
+              return (
+                (res.failed > 0
+                  ? `Scored ${res.scored}, ${res.failed} failed (usually a rate limit — try again).`
+                  : `Scored ${res.scored}.`) + aside
+              );
             })
           }
         >

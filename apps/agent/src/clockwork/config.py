@@ -25,6 +25,12 @@ class Settings(BaseSettings):
     supabase_anon_key: str
     supabase_service_role_key: str
     groq_api_key: str | None = None
+    # Fallback providers. Any one of the three keys is enough to run.
+    gemini_api_key: str | None = None
+    openrouter_api_key: str | None = None
+    # Testing aid: comma-separated providers to treat as rate limited, e.g.
+    # "groq", to check that a flow still completes on the others.
+    llm_force_429: str = ""
 
     # Browser origins allowed to call this API, comma-separated. Defaults to
     # the local dev server; a deployment sets it to the frontend's real URL.
