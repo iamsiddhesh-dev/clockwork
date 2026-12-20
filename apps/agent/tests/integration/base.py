@@ -1,0 +1,120 @@
+"""Shared setup for tests that run the api against a real postgres.
+
+    docker compose up -d --wait gateway
+    DB_TESTS=1 PYTHONPATH=src python -m unittest discover -s tests -t .
+
+Each test gets its own workspaces and deletes them afterwards, so a stack
+that already holds data is left as it was.
+"""
+
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+import httpx
+import psycopg
+from fastapi.testclient import TestClient
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+from clockwork.api import app
+from tests import DB_TESTS, LOCAL_DATABASE_URL, LOCAL_SERVICE_KEY, LOCAL_SUPABASE_URL
+
+READY_SECONDS = 30
+
+
+def _wait_for_stack() -> None:
+    headers = {"apikey": LOCAL_SERVICE_KEY, "Authorization": f"Bearer {LOCAL_SERVICE_KEY}"}
+    deadline = time.monotonic() + READY_SECONDS
+    while True:
+        try:
+            r = httpx.get(f"{LOCAL_SUPABASE_URL}/rest/v1/account?limit=1", headers=headers)
+            if r.status_code == 200:
+                return
+            problem = f"{r.status_code} {r.text[:200]}"
+        except httpx.HTTPError as exc:
+            problem = repr(exc)
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"local stack is not ready: {problem}")
+        time.sleep(0.5)
+
+
+@unittest.skipUnless(DB_TESTS, "set DB_TESTS=1 with the compose stack running")
+class DatabaseTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        _wait_for_stack()
+        cls.db = psycopg.connect(LOCAL_DATABASE_URL, autocommit=True, row_factory=dict_row)
+        cls.addClassCleanup(cls.db.close)
+        # No `with`, so the app's lifespan (the 30s background timer) never starts.
+        cls.http = TestClient(app, raise_server_exceptions=False)
+
+    def setUp(self):
+        self.me = self.workspace()
+        self.other = self.workspace()
+
+    # ── rows ────────────────────────────────────────────────────────────
+
+    def insert(self, table: str, **values) -> str:
+        cols = ", ".join(values)
+        marks = ", ".join(["%s"] * len(values))
+        params = [Jsonb(v) if isinstance(v, (dict, list)) else v for v in values.values()]
+        row = self.db.execute(
+            f"insert into {table} ({cols}) values ({marks}) returning id", params
+        ).fetchone()
+        return str(row["id"])
+
+    def rows(self, table: str, **where) -> list[dict]:
+        clause = " and ".join(f"{k} = %s" for k in where)
+        return self.db.execute(
+            f"select * from {table} where {clause}", list(where.values())
+        ).fetchall()
+
+    def row(self, table: str, **where) -> dict:
+        found = self.rows(table, **where)
+        self.assertEqual(len(found), 1, f"{table} {where}")
+        return found[0]
+
+    def workspace(self) -> str:
+        account = str(
+            self.db.execute("insert into account default values returning id").fetchone()["id"]
+        )
+        self.addCleanup(self.db.execute, "delete from account where id = %s", [account])
+        return account
+
+    def conversation(self, user: str, **deal) -> tuple[str, str]:
+        thread = self.insert("thread", user_id=user, contact_name="Dana", channel="intake_form")
+        return thread, self.insert("deal", user_id=user, thread_id=thread, **deal)
+
+    def quote(self, user: str, deal: str, **values) -> str:
+        return self.insert("quote", user_id=user, deal_id=deal, total=1200.5, **values)
+
+    def invoice(self, user: str, deal: str, **values) -> str:
+        values = {"number": "INV-0001", "amount": 1200.5, "due_at": "2026-01-10T00:00:00Z"} | values
+        return self.insert("invoice", user_id=user, deal_id=deal, **values)
+
+    def approval(self, user: str, action_type: str, **payload) -> str:
+        return self.insert(
+            "approval", user_id=user, action_type=action_type, risk="high", payload=payload
+        )
+
+    # ── requests ────────────────────────────────────────────────────────
+
+    def call(self, method: str, path: str, *, user: str | None = None, **kw):
+        headers = {"X-Clockwork-Account": user or self.me}
+        return self.http.request(method, path, headers=headers, **kw)
+
+    def post(self, path: str, **kw):
+        return self.call("POST", path, **kw)
+
+    def at_once(self, *calls):
+        """Run every callable at the same moment, each on its own thread."""
+        barrier = Barrier(len(calls))
+
+        def run(fn):
+            barrier.wait()
+            return fn()
+
+        with ThreadPoolExecutor(len(calls)) as pool:
+            return [f.result() for f in [pool.submit(run, fn) for fn in calls]]

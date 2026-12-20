@@ -6,11 +6,12 @@ Supabase); no mocked data.
 from strands import tool
 
 from ..context import current_user_id
-from ..db import get_client
+from ..db import connection, get_client, transaction
 from ..greeting import apply_greeting, greeting_instruction, thread_greeting_source
 from ..ids import clean_id
 from ..ledger import invoke_model
 from ..models import Role
+from ..repo import NotFound, threads
 from ..schemas import ExtractedRequirements, LeadScore
 from .approvals import create_approval
 from .scheduling import write_task
@@ -114,19 +115,15 @@ def log_message(thread_id: str, direction: str, body: str) -> dict:
             "content": [{"text": "direction must be 'inbound' or 'outbound'"}],
         }
 
-    user_id = current_user_id()
-    client = get_client()
+    try:
+        with connection() as conn:
+            message = threads.add_message(
+                conn, thread_id, user_id=current_user_id(), direction=direction, body=body
+            )
+    except NotFound as exc:
+        return {"status": "error", "content": [{"text": str(exc)}]}
 
-    inserted = (
-        client.table("message")
-        .insert({"thread_id": thread_id, "user_id": user_id, "direction": direction, "body": body})
-        .execute()
-    )
-    client.table("thread").update({"last_message_at": "now()"}).eq("id", thread_id).eq(
-        "user_id", user_id
-    ).execute()
-
-    return {"status": "success", "content": [{"json": inserted.data[0]}]}
+    return {"status": "success", "content": [{"json": message}]}
 
 
 @tool
@@ -247,26 +244,30 @@ def draft_reply(thread_id: str) -> dict:
     body = apply_greeting(str(result), contact)
 
     citations = [m["id"] for m in messages]
-    approval_id = create_approval(
-        action_type="send_email",
-        risk="medium",
-        payload={"thread_id": thread_id, "body": body},
-        rationale="A reply to move this conversation forward, based on your profile and everything said so far.",
-        citations=citations,
-        state_diff={"thread_id": thread_id, "new_outbound_message": True},
-    )
+    with transaction() as conn:
+        approval_id = create_approval(
+            conn,
+            action_type="send_email",
+            risk="medium",
+            payload={"thread_id": thread_id, "body": body},
+            rationale="A reply to move this conversation forward, based on your profile and everything said so far.",
+            citations=citations,
+            state_diff={"thread_id": thread_id, "new_outbound_message": True},
+        )
 
-    task_id = write_task(
-        kind="follow_up",
-        subject_type="thread",
-        subject_id=thread_id,
-        due_in_days=3,
-        reason=(
-            "A reply was drafted for this thread; check whether the client "
-            "responded before nudging -- if the reply was never approved or "
-            "sent, or the client already replied, no action is needed."
-        ),
-    )
+        task_id = write_task(
+            conn,
+            user_id=current_user_id(),
+            kind="follow_up",
+            subject_type="thread",
+            subject_id=thread_id,
+            due_in_days=3,
+            reason=(
+                "A reply was drafted for this thread; check whether the client "
+                "responded before nudging -- if the reply was never approved or "
+                "sent, or the client already replied, no action is needed."
+            ),
+        )
 
     return {
         "status": "success",

@@ -2,7 +2,7 @@
 # built and tested against.
 #
 # Derived, not hand-picked: walked from the packages the code actually
-# imports (fastapi, strands-agents, litellm, supabase, pydantic,
+# imports (fastapi, strands-agents, litellm, supabase, psycopg, pydantic,
 # pydantic-settings, httpx, APScheduler, uvicorn) through every declared
 # dependency, evaluating each one's platform marker as a Linux build does.
 #
@@ -68,6 +68,8 @@ opentelemetry-semantic-conventions==0.65b0
 packaging==26.3
 postgrest==2.31.0
 propcache==0.5.2
+psycopg[binary]==3.3.10
+psycopg-pool==3.3.4
 pycparser==3.0
 pydantic==2.13.4
 pydantic-settings==2.15.0

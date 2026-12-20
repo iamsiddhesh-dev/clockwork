@@ -7,10 +7,12 @@ approve in the Approval Inbox. Get this right once, reuse everywhere.
 """
 
 from ..context import current_run_id, current_user_id
-from ..db import get_client
+from ..db import Conn
+from ..repo import approvals
 
 
 def create_approval(
+    conn: Conn,
     *,
     action_type: str,
     risk: str,
@@ -21,26 +23,22 @@ def create_approval(
 ) -> str:
     """Queue an action for human approval. Returns the new approval id.
 
+    Takes the caller's transaction, so a draft and the card that lets someone
+    approve it are written together.
+
     Every approval card shows four things: what it will do (action_type +
     payload), why (rationale), what it read (citations into the source
     thread/messages), and what changes (state_diff) -- that's what makes
     this read as an employee reporting to you, not a chatbot guessing.
     """
-    res = (
-        get_client()
-        .table("approval")
-        .insert(
-            {
-                "user_id": current_user_id(),
-                "run_id": current_run_id(),
-                "action_type": action_type,
-                "risk": risk,
-                "payload": payload,
-                "rationale": rationale,
-                "citations": citations or [],
-                "state_diff": state_diff or {},
-            }
-        )
-        .execute()
-    )
-    return res.data[0]["id"]
+    return approvals.create(
+        conn,
+        user_id=current_user_id(),
+        run_id=current_run_id(),
+        action_type=action_type,
+        risk=risk,
+        payload=payload,
+        rationale=rationale,
+        citations=citations or [],
+        state_diff=state_diff or {},
+    )["id"]

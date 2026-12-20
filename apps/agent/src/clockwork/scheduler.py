@@ -19,6 +19,8 @@ Two callers:
 import time
 from datetime import datetime, timedelta
 
+from psycopg import OperationalError
+
 from .agent import Trigger, run_agent
 from .clock import now as clock_now
 from .db import get_client
@@ -357,6 +359,9 @@ def _transient_error(exc: BaseException) -> BaseException | None:
     rate_limit_exc = root_rate_limit_error(exc)
     if rate_limit_exc is not None:
         return rate_limit_exc
+    # Connection lost, no free connection, or a transaction postgres aborted.
+    if isinstance(exc, OperationalError):
+        return exc
     text = f"{type(exc).__name__}: {exc}"
     return exc if any(marker in text for marker in _TRANSIENT_MARKERS) else None
 

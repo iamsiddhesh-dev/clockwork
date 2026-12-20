@@ -1,4 +1,3 @@
 -r requirements.txt
-psycopg[binary]==3.3.10
 ruff==0.17.7
 mypy==2.4.1
