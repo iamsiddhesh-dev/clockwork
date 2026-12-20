@@ -39,7 +39,7 @@ Use a wide browser window.
 6. Press **+7d** in the top bar and wait until it shows how many check-ins ran, then **+7d** and **+3d** again to pass the due date. A payment reminder appears in **Approvals**.
 7. Open **Runs** to see each run's steps, timings and cost.
 
-Models run on Groq's free tier (8,000 tokens per minute per model). If a step reports a rate limit, wait a minute and retry.
+Models run on free tiers. If a step reports a rate limit, wait a minute and retry.
 
 ## How it works
 
@@ -58,21 +58,24 @@ Models run on Groq's free tier (8,000 tokens per minute per model). If a step re
 | `structured_output_model` | Pydantic schemas for fit scores, lead qualification, requirement extraction, quote line items and the profile import |
 | Hooks | `BeforeToolCallEvent`, `AfterToolCallEvent`, `AfterInvocationEvent` record each tool call's input, result and latency; model tokens and cost go to a ledger; the Run Trace streams both live |
 | `ModelRetryStrategy` | Subclassed to also retry the provider's rate-limit error, retrying only the refused model call rather than the whole run |
-| LiteLLM model provider | Models routed by role on Groq (below) |
+| LiteLLM model provider | Models routed by role, with fallback across providers (below) |
 
-| Role | Model | Job |
-|---|---|---|
-| Orchestrator | gpt-oss-120b | runs the agent loop, picks tools |
-| Reader | gpt-oss-120b | reads GitHub and portfolio at setup |
-| Writer | gpt-oss-20b | pitches, replies, quotes, reminders |
-| Extractor | gpt-oss-20b | fit scores, qualifying, requirements |
+| Role | Tried first | Then | Job |
+|---|---|---|---|
+| Orchestrator | Groq gpt-oss-120b | Gemini, OpenRouter | runs the agent loop, picks tools |
+| Reader | Groq gpt-oss-120b | Gemini, OpenRouter | reads GitHub and portfolio at setup |
+| Writer | Groq gpt-oss-20b | Gemini, OpenRouter | pitches, replies, quotes, reminders |
+| Extractor | Gemini Flash-Lite | Groq gpt-oss-20b, OpenRouter | fit scores, qualifying, requirements |
 
-Costs are logged per run. A daily spend cap switches the orchestrator to the 20b model and records that in the trace. I planned to use Amazon Bedrock, but my AWS account's quota increase wasn't approved during the hackathon, so Clockwork runs on Groq.
+A provider without a key is skipped, and a rate-limited one is left alone until its limit clears ([why](docs/adr/0002-provider-fallback.md)).
+
+Costs are logged per run. A daily spend cap switches the orchestrator to the writer's cheaper models and records that in the trace. I planned to use Amazon Bedrock, but my AWS account's quota increase wasn't approved during the hackathon, so Clockwork runs on free tiers.
 
 ## Design choices
 
 - **Arithmetic in code.** Quote totals, invoice numbers and due dates are calculated in Python, never by the model.
 - **Only a human records acceptance and payment.** No tool can mark a quote accepted or an invoice paid.
+- **Fewer model calls.** Postings with a dead link, a stated budget under your floor or none of your skills are set aside in code, and the rest are scored five to a call.
 - **Scores need evidence.** Citations are checked against a numbered list of the freelancer's real projects. Skills alone cap a score at 59; no valid evidence caps it at 40.
 - **Greetings decided in code.** Job boards give usernames and company names, so pitches greet "Hi there," and whatever greeting the model writes is corrected before the draft reaches the Approval Inbox.
 - **Closed postings can't be pitched.** Links are checked first. A board that blocks the check is recorded as "couldn't check", not "closed".
@@ -84,11 +87,11 @@ Costs are logged per run. A daily spend cap switches the orchestrator to the 20b
 - **No email is sent or received.** Approving a message records it as sent; you send it from the job board or your inbox, and paste replies back in. Gmail's send permission needs a security review that didn't fit the hackathon.
 - **No password.** A workspace is identified by a cookie, and can be reopened with the email it was set up with. Fine for a demo, not for real client data.
 - **No payment processor or tax handling.** Marking an invoice paid is a manual step.
-- **Free-tier model limits.** Groq's free tier can rate-limit busy steps; runs retry, but a burst may still need a minute.
+- **Free-tier model limits.** The providers allow tens to hundreds of requests a day each; a busy day can use them all. Gemini's free tier also uses what you send to improve Google's products.
 
 ## Run it locally
 
-Needs Python 3.14, Node 22, a Supabase project and a Groq API key.
+Needs Python 3.14, Node 22, a Supabase project and a key for Groq, Gemini or OpenRouter.
 
 Run `apps/agent/db/*.sql` in the Supabase SQL editor, in order. Then, from the repo root:
 

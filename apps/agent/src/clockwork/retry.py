@@ -17,6 +17,7 @@ Strands produces. Match on the whole cause chain, never the top-level
 type.
 """
 
+import re
 import sys
 import time
 from typing import TYPE_CHECKING, Callable, TypeVar
@@ -51,6 +52,28 @@ TOOL_USE_FAILED = "tool_use_failed"
 TOOL_USE_BACKOFF_SECONDS = 2.0
 
 
+# Longest a request handler will sleep waiting for a limit to clear. A
+# per-minute limit clears within this; a spent daily quota does not, and
+# sleeping on it would only run the request into the serverless time limit.
+MAX_WAIT_SECONDS = 30.0
+
+# The orchestrator's delays add up to about a minute, so a limit that clears
+# later than that is not worth retrying.
+MAX_ORCHESTRATOR_WAIT_SECONDS = 60.0
+
+# Gemini states the wait in the error body rather than in a header.
+_RETRY_DELAY = re.compile(r'retry_?delay["\']?\s*:\s*["\']?(\d+(?:\.\d+)?)s', re.IGNORECASE)
+
+
+class ProvidersUnavailable(Exception):
+    """Every provider for a role is rate limited. `retry_after` is how long
+    until the first of them will take a call again."""
+
+    def __init__(self, message: str, retry_after: float):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 def _chain(exc: BaseException):
     """Yield `exc` and everything it wraps: Strands' own
     `.original_exception` plus the standard `__cause__`/`__context__`."""
@@ -66,13 +89,16 @@ def _chain(exc: BaseException):
         current = current.__cause__ or current.__context__
 
 
-def root_rate_limit_error(exc: BaseException) -> "RateLimitError | None":
-    """The RateLimitError anywhere in `exc`'s chain, if there is one."""
+def root_rate_limit_error(
+    exc: BaseException,
+) -> "RateLimitError | ProvidersUnavailable | None":
+    """The rate limit anywhere in `exc`'s chain, if there is one: one
+    provider's 429, or every provider for a role being limited at once."""
     rate_limit_error = _rate_limit_error_class()
-    if rate_limit_error is None:
-        return None
     for item in _chain(exc):
-        if isinstance(item, rate_limit_error):
+        if isinstance(item, ProvidersUnavailable):
+            return item
+        if rate_limit_error is not None and isinstance(item, rate_limit_error):
             return item
     return None
 
@@ -81,15 +107,23 @@ def is_tool_use_failure(exc: BaseException) -> bool:
     return any(TOOL_USE_FAILED in str(item) for item in _chain(exc))
 
 
-def _retry_after_seconds(exc: "RateLimitError") -> float:
+def retry_after_seconds(exc: BaseException, *, default: float = DEFAULT_BACKOFF_SECONDS) -> float:
+    """How long the provider asked us to wait before calling again."""
+    if isinstance(exc, ProvidersUnavailable):
+        return exc.retry_after
     response = getattr(exc, "response", None)
-    header = response.headers.get("retry-after") if response is not None else None
-    if header:
-        try:
-            return float(header)
-        except ValueError:
-            pass
-    return DEFAULT_BACKOFF_SECONDS
+    for headers in (
+        getattr(response, "headers", None),
+        getattr(exc, "litellm_response_headers", None),
+    ):
+        header = headers.get("retry-after") if headers else None
+        if header:
+            try:
+                return float(header)
+            except ValueError:
+                pass
+    stated = _RETRY_DELAY.search(str(exc))
+    return float(stated.group(1)) if stated else default
 
 
 def call_with_retry(fn: Callable[[], T], *, max_attempts: int = MAX_ATTEMPTS) -> T:
@@ -104,7 +138,9 @@ def call_with_retry(fn: Callable[[], T], *, max_attempts: int = MAX_ATTEMPTS) ->
         except Exception as exc:
             rate_limited = root_rate_limit_error(exc)
             if rate_limited is not None:
-                backoff = _retry_after_seconds(rate_limited)
+                backoff = retry_after_seconds(rate_limited)
+                if backoff > MAX_WAIT_SECONDS:
+                    raise
             elif is_tool_use_failure(exc):
                 backoff = TOOL_USE_BACKOFF_SECONDS
             else:
@@ -135,9 +171,12 @@ def orchestrator_retry_strategy():
 
     class _RateLimitAware(ModelRetryStrategy):
         def is_retryable(self, exception: Exception) -> bool:
+            limited = root_rate_limit_error(exception)
+            if isinstance(limited, ProvidersUnavailable):
+                return limited.retry_after <= MAX_ORCHESTRATOR_WAIT_SECONDS
             return (
                 super().is_retryable(exception)
-                or root_rate_limit_error(exception) is not None
+                or limited is not None
                 or is_tool_use_failure(exception)
             )
 

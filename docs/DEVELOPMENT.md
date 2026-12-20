@@ -4,7 +4,7 @@ Setup, deployment and code layout. The product overview is in the [README](../RE
 
 ## Running locally
 
-**Prerequisites:** Python 3.14, Node 22, a Supabase project, and a Groq API key.
+**Prerequisites:** Python 3.14, Node 22, a Supabase project, and a model key: Groq, Gemini (AI Studio) or OpenRouter. More than one lets a call fall back when a provider is rate limited.
 
 ### 1. Database
 
@@ -26,13 +26,13 @@ The runner records what it applied in `schema_migrations`. It is meant for a new
 docker compose up --build
 ```
 
-This runs Postgres, the migrations, a PostgREST gateway standing in for Supabase, the API and the web app. `apps/agent/.env` must exist; only `GROQ_API_KEY` is read from it.
+This runs Postgres, the migrations, a PostgREST gateway standing in for Supabase, the API and the web app. `apps/agent/.env` must exist; only the model keys are needed from it.
 
 ### 2. Backend
 
 ```bash
 cd apps/agent
-cp .env.example .env        # Supabase keys + GROQ_API_KEY
+cp .env.example .env        # Supabase keys + model keys
 python -m venv .venv && .venv/Scripts/activate
 pip install -r requirements.txt
 PYTHONPATH=src uvicorn clockwork.api:app --port 8000
@@ -75,6 +75,7 @@ No network or database needed. CI also runs `ruff`, `mypy` (reported, not yet en
 - evidence verification and score caps
 - greetings
 - rate-limit and transient-error retry detection
+- provider fallback and cooldowns, and the pre-filter before scoring
 - cleaning ids the model copies back with look-alike dashes
 - workflow counts and page-window arithmetic
 
@@ -82,7 +83,9 @@ No network or database needed. CI also runs `ruff`, `mypy` (reported, not yet en
 
 Two Vercel projects from this repository. Each needs the other's URL, so order matters.
 
-1. **Agent API.** New Project → import the repo → Root Directory `apps/agent`. Vercel detects FastAPI and loads `app.py`. Set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` and `GROQ_API_KEY`, deploy, and copy the URL.
+Apply pending migrations (`python scripts/migrate.py`) before deploying code that uses them.
+
+1. **Agent API.** New Project → import the repo → Root Directory `apps/agent`. Vercel detects FastAPI and loads `app.py`. Set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` and `GROQ_API_KEY` (plus `GEMINI_API_KEY` and `OPENROUTER_API_KEY` for fallback), deploy, and copy the URL.
 2. **Web app.** New Project → same repo → Root Directory `apps/web`. Set `NEXT_PUBLIC_API_URL` to the API's URL and deploy. The build fails if it is missing or points at localhost.
 3. **Connect them.** In the API project, set `ALLOWED_ORIGINS` to the web app's URL and redeploy. Until then, browsers block the site's API calls.
 4. **The schedule.** Vercel has no always-on process, so the local timer doesn't run there.

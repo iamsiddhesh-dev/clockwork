@@ -4,7 +4,7 @@ parsing, no hallucinated fields, anywhere in the codebase."""
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class LeadScore(BaseModel):
@@ -41,6 +41,25 @@ class FitScore(BaseModel):
         default_factory=list,
         description="Reasons this might not suit them: wrong stack, likely full-time, rate mismatch.",
     )
+
+    @field_validator("evidence", "concerns", mode="before")
+    @classmethod
+    def _null_is_empty(cls, value: object) -> object:
+        # gpt-oss writes null for an empty list. Rejecting that costs another
+        # model request to be told the same thing.
+        return [] if value is None else value
+
+
+class PostingScore(FitScore):
+    """One posting's score within a batch."""
+
+    posting: int = Field(description="The number of the posting this score is for")
+
+
+class BatchFitScores(BaseModel):
+    """Scores for several postings read in one call."""
+
+    scores: list[PostingScore] = Field(description="Exactly one entry for every posting given")
 
 
 class ExtractedRequirements(BaseModel):

@@ -19,6 +19,7 @@ from clockwork.evidence import (
     strip_refs,
     verify_evidence,
 )
+from clockwork.schemas import PostingScore
 
 PROFILE = {
     "skills": ["Python", "FastAPI", "PostgreSQL"],
@@ -125,6 +126,14 @@ class StripRefsTest(unittest.TestCase):
         for text in ("Needs W3C accessibility and a 2-week start.", "", None):
             with self.subTest(text=text):
                 self.assertEqual(strip_refs(text), text)
+
+
+class TestScoreSchema(unittest.TestCase):
+    def test_a_null_list_is_read_as_empty(self):
+        fit = PostingScore.model_validate(
+            {"posting": 1, "score": 20, "rationale": "x", "evidence": None, "concerns": None}
+        )
+        self.assertEqual((fit.evidence, fit.concerns), ([], []))
 
 
 if __name__ == "__main__":

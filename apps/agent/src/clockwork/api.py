@@ -687,9 +687,13 @@ ACTION_VERBS = {
 
 def _scored_line(result: dict) -> str:
     failed = result.get("failed", 0)
-    return f"Scored {result.get('scored', 0)} against your profile" + (
-        f", {failed} failed (usually a rate limit)" if failed else ""
-    )
+    skipped = sum(result.get("skipped", {}).values())
+    line = f"Scored {result.get('scored', 0)} against your profile"
+    if failed:
+        line += f", {failed} failed (usually a rate limit)"
+    if skipped:
+        line += f", {skipped} set aside without a model call (no skill match, budget or dead link)"
+    return line
 
 
 def _opportunity_title(opportunity_id: str) -> str:

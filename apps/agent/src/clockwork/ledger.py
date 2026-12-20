@@ -16,12 +16,13 @@ from strands.agent.agent_result import AgentResult
 
 from .context import current_run_id, current_user_id, next_event_seq
 from .db import get_client
-from .models import Role, get_model, pricing_per_million
+from .fallback import Candidate, FallbackModel
+from .models import Role, get_model
 from .retry import call_with_retry
 
 
-def _cost_usd(role: Role, input_tokens: int, output_tokens: int) -> float:
-    price_in, price_out = pricing_per_million(role)
+def _cost_usd(candidate: Candidate, input_tokens: int, output_tokens: int) -> float:
+    price_in, price_out = candidate.price
     return (input_tokens / 1_000_000) * price_in + (output_tokens / 1_000_000) * price_out
 
 
@@ -96,30 +97,28 @@ def resolve_role(user_id: str, role: Role, run_id: str | None = None) -> Role:
 
 
 def record_usage(
-    *, user_id: str, run_id: str | None, role: Role, result: AgentResult
+    *, user_id: str, run_id: str | None, role: Role, model: FallbackModel
 ) -> float:
-    """Record one model call's token usage + cost from a Strands AgentResult.
-    Returns the cost in USD so callers can accumulate it onto agent_run."""
-    usage = result.metrics.accumulated_usage
-    input_tokens = int(usage.get("inputTokens", 0))
-    output_tokens = int(usage.get("outputTokens", 0))
-    cost = _cost_usd(role, input_tokens, output_tokens)
-
-    from .models import current_model_id
-
-    get_client().table("token_ledger").insert(
+    """Write what one agent invocation used to the ledger: a row for each
+    model that answered, since a fallback can split one invocation across
+    providers. Returns the total cost in USD."""
+    rows = [
         {
             "user_id": user_id,
             "run_id": run_id,
             "role": role.value,
-            "model_id": current_model_id(role),
-            "input_tokens": input_tokens,
-            "output_tokens": output_tokens,
-            "cost_usd": cost,
+            "provider": used.candidate.provider,
+            "model_id": used.candidate.model_id,
+            "requests": used.requests,
+            "input_tokens": used.input_tokens,
+            "output_tokens": used.output_tokens,
+            "cost_usd": _cost_usd(used.candidate, used.input_tokens, used.output_tokens),
         }
-    ).execute()
-
-    return cost
+        for used in model.usage()
+    ]
+    if rows:
+        get_client().table("token_ledger").insert(rows).execute()
+    return sum(float(row["cost_usd"]) for row in rows)
 
 
 class StructuredOutputError(RuntimeError):
@@ -187,13 +186,15 @@ def invoke_model(
     agent = Agent(model=model, system_prompt=system_prompt, callback_handler=None)
 
     started = time.monotonic()
-    result = call_with_retry(
-        lambda: agent(prompt, structured_output_model=structured_output_model)
-    )
+    try:
+        result = call_with_retry(
+            lambda: agent(prompt, structured_output_model=structured_output_model)
+        )
+    finally:
+        # Also on failure and before validating: the tokens were spent whether
+        # or not the model gave us something usable, and the ledger should say so.
+        cost = record_usage(user_id=user_id, run_id=run_id, role=resolved_role, model=model)
     latency_ms = int((time.monotonic() - started) * 1000)
-    # Record usage before validating: the tokens were spent whether or not
-    # the model gave us something usable, and the ledger should say so.
-    cost = record_usage(user_id=user_id, run_id=run_id, role=resolved_role, result=result)
 
     # Inside a run someone started with a button, put the call in the
     # trace. The orchestrator's hooks cover the runs it drives; nothing
@@ -202,8 +203,8 @@ def invoke_model(
     seq = next_event_seq()
     if run_id and seq is not None:
         from .audit import log_event
-        from .models import current_model_id
 
+        served = ", ".join(used.candidate.model_id for used in model.usage())
         usage = result.metrics.accumulated_usage
         log_event(
             run_id=run_id,
@@ -211,7 +212,7 @@ def invoke_model(
             seq=seq,
             kind="model_call",
             tool_name=structured_output_model.__name__ if structured_output_model else None,
-            rationale=f"{resolved_role.value} model · {current_model_id(resolved_role)}",
+            rationale=f"{resolved_role.value} model · {served}",
             latency_ms=latency_ms,
             input_tokens=int(usage.get("inputTokens", 0)),
             output_tokens=int(usage.get("outputTokens", 0)),
