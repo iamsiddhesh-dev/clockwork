@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { API_URL } from "@/lib/api";
+import { apiBase } from "@/lib/api";
 import { IntakeForm } from "./intake-form";
 
 export const dynamic = "force-dynamic";
@@ -16,7 +16,7 @@ type Freelancer = { name: string; title: string | null; positioning: string | nu
 export default async function IntakePage(props: PageProps<"/intake/[account]">) {
   const { account } = await props.params;
 
-  const response = await fetch(`${API_URL}/intake/${account}`, { cache: "no-store" }).catch(
+  const response = await fetch(`${apiBase()}/intake/${account}`, { cache: "no-store" }).catch(
     () => null,
   );
 

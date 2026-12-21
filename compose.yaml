@@ -39,7 +39,9 @@ services:
     build:
       context: ./apps/web
       args:
-        NEXT_PUBLIC_API_URL: http://localhost:8000
+        NEXT_PUBLIC_API_URL: http://localhost:8000 # what the browser calls
+    environment:
+      API_INTERNAL_URL: http://api:8000 # what server rendering calls, from inside the network
     ports: ["3000:3000"]
     depends_on: [api]
 
