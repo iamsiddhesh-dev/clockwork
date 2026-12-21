@@ -2,8 +2,8 @@
 
     python scripts/demo_flow.py [--api http://localhost:8000]
 
-Creates a throwaway workspace, runs onboarding (kickoff), then lists what the
-agent produced. Prints one line per step: status, seconds, short detail.
+Signs in anonymously (see session.py), runs onboarding (kickoff), then lists
+what the agent produced. Prints one line per step: status, seconds, short detail.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import time
 import uuid
 
 import httpx
+from session import anonymous_sign_in
 
 PROFILE = {
     "name": "Demo Freelancer",
@@ -55,10 +56,11 @@ def main() -> int:
                 results.append({"step": name, "status": "error", "seconds": round(dt, 3)})
                 return None
 
+        user_id, token = anonymous_sign_in()
+        c.headers["Authorization"] = f"Bearer {token}"
         r = step("create account", "POST", "/accounts")
         if not r or r.status_code != 200:
             return 1
-        c.headers["X-Clockwork-Account"] = r.json()["account_id"]
         step("save profile", "PUT", "/profile", json={**PROFILE, "email": f"demo-{uuid.uuid4().hex[:8]}@example.com"})
         step("kickoff", "POST", "/kickoff", json={})
         for name, path in [
@@ -72,7 +74,7 @@ def main() -> int:
         if not args.keep:
             step("delete account", "DELETE", "/accounts/me")
         else:
-            print("kept account", c.headers["X-Clockwork-Account"])
+            print("kept account", user_id)
     print(json.dumps(results))
     return 0
 

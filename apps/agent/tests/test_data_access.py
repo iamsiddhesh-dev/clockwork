@@ -19,8 +19,6 @@ OTHER_CLIENTS = {"supabase", "postgrest", "sqlalchemy", "asyncpg", "psycopg2"}
 WITHOUT_USER_ID = {
     "page",  # helpers, given a whole statement and its params
     "one",
-    "accounts.create",
-    "accounts.find_by_email",
     "tasks.due_across_workspaces",
 }
 

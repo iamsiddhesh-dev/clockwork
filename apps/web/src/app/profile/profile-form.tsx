@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { api, type ImportedProfileResult, type PortfolioItem, type Profile } from "@/lib/api";
-import { ensureAccount } from "@/lib/account";
+import { accessToken } from "@/lib/account";
 import { Combobox, Field, NumberField, TagInput, useFieldId } from "@/components/fields";
 import {
   SKILL_SUGGESTIONS,
@@ -377,7 +377,7 @@ function ProofFields({
   async function readAgain() {
     setBusy(true);
     setNote(null);
-    const account = await ensureAccount();
+    const account = await accessToken();
     const { form: next, note: message } = await readLinks(account, form);
     setForm(next);
     setNote(message);
@@ -553,7 +553,7 @@ export function ProfileForm({
     setStatus("saving");
     setError(null);
     try {
-      const account = await ensureAccount();
+      const account = await accessToken();
       const saved = await api.saveProfile(account, { ...form, portfolio: usablePortfolio(form) });
       setStatus("saved");
       onSaved?.(saved);

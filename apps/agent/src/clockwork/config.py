@@ -42,6 +42,11 @@ class Settings(BaseSettings):
     # URLs, for instance. Unset means exact origins only.
     allowed_origin_regex: str | None = None
 
+    # The Supabase project whose auth signs users in, e.g.
+    # https://abc.supabase.co. The api fetches its public signing keys from
+    # there to check access tokens. Unset means every signed-in route is 503.
+    supabase_url: str | None = None
+
     # Shared secret for POST /tasks/tick, the endpoint an external schedule
     # calls because a serverless deployment has no process to run a timer in.
     # Unset means the endpoint refuses everything rather than running open.

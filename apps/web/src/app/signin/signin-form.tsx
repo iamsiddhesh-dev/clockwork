@@ -1,65 +1,68 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
-import { signIn } from "@/lib/account";
+import { useActionState } from "react";
+import { sendMagicLink, startDemo } from "@/lib/session-actions";
 import { Field } from "@/components/fields";
 
 export function SignInForm() {
-  const router = useRouter();
-  const [email, setEmail] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [link, sendLink, sending] = useActionState(sendMagicLink, null);
+  const [demo, openDemo, opening] = useActionState(startDemo, null);
+  const busy = sending || opening;
 
-  async function submit(event: React.FormEvent) {
-    event.preventDefault();
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await signIn(email);
-      // `push` then `refresh`: the cookie was set a moment ago on the
-      // client, and every page here is server-rendered from that cookie.
-      // Without the refresh the first screen renders against the cached
-      // cookie-less version and bounces straight back to onboarding.
-      router.push("/overview");
-      router.refresh();
-    } catch (err) {
-      setError((err as Error).message);
-      setBusy(false);
-    }
+  if (link?.sent) {
+    return (
+      <p style={{ margin: "24px 0 0", fontSize: 14, lineHeight: 1.6, color: "var(--sub)" }}>
+        Sent a sign-in link to <strong style={{ color: "var(--ink)" }}>{link.sent}</strong>. Open
+        it in this browser to continue.
+      </p>
+    );
   }
 
   return (
-    <form onSubmit={submit} style={{ marginTop: 24 }}>
-      <Field label="Email" htmlFor="signin-email" error={error}>
-        <input
-          id="signin-email"
-          className="cw-input"
-          type="email"
-          autoComplete="email"
-          autoFocus
-          required
-          placeholder="you@studio.com"
-          value={email}
-          onChange={(event) => {
-            setEmail(event.target.value);
-            // Clearing on edit rather than on submit: leaving "no
-            // workspace with that email" under the box while they fix
-            // the typo reads as if the new address failed too.
-            if (error) setError(null);
-          }}
-        />
-      </Field>
+    <>
+      <form action={sendLink} style={{ marginTop: 24 }}>
+        <Field label="Email" htmlFor="signin-email" error={link?.error ?? null}>
+          <input
+            id="signin-email"
+            name="email"
+            className="cw-input"
+            type="email"
+            autoComplete="email"
+            autoFocus
+            required
+            placeholder="you@studio.com"
+          />
+        </Field>
 
-      <button
-        type="submit"
-        className="cw-btn cw-btn-primary"
-        disabled={busy || !email.trim()}
-        style={{ marginTop: 20, width: "100%", justifyContent: "center" }}
-      >
-        {busy ? "Opening…" : "Open my workspace"}
-      </button>
-    </form>
+        <button
+          type="submit"
+          className="cw-btn cw-btn-primary"
+          disabled={busy}
+          style={{ marginTop: 20, width: "100%", justifyContent: "center" }}
+        >
+          {sending ? "Sending…" : "Email me a sign-in link"}
+        </button>
+      </form>
+
+      <hr className="cw-hr" style={{ margin: "26px 0 20px" }} />
+
+      <form action={openDemo}>
+        <p style={{ margin: 0, fontSize: 13.5, color: "var(--dim)" }}>
+          Just looking? Open a demo workspace with leads, quotes and an overdue invoice already in
+          it.
+        </p>
+        <button
+          type="submit"
+          className="cw-btn"
+          disabled={busy}
+          style={{ marginTop: 14, width: "100%", justifyContent: "center" }}
+        >
+          {opening ? "Opening the demo…" : "Try the demo"}
+        </button>
+        {demo?.error && (
+          <p style={{ margin: "10px 0 0", fontSize: 12.5, color: "var(--bad)" }}>{demo.error}</p>
+        )}
+      </form>
+    </>
   );
 }

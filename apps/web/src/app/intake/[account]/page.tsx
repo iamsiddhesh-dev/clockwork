@@ -9,7 +9,7 @@ export const metadata = { title: "Start a project" };
 type Freelancer = { name: string; title: string | null; positioning: string | null };
 
 /**
- * The public lead-capture form. No workspace cookie, no app chrome, no
+ * The public lead-capture form. No sign-in, no app chrome, no
  * sign-in -- the person filling this in is a stranger, which is the
  * entire point. proxy.ts exempts this path for that reason.
  */

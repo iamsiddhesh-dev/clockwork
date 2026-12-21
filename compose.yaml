@@ -40,6 +40,9 @@ services:
       context: ./apps/web
       args:
         NEXT_PUBLIC_API_URL: http://localhost:8000 # what the browser calls
+    env_file:
+      - path: ./apps/web/.env.local # SUPABASE_URL and SUPABASE_ANON_KEY for sign-in
+        required: false
     environment:
       API_INTERNAL_URL: http://api:8000 # what server rendering calls, from inside the network
     ports: ["3000:3000"]

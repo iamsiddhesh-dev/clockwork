@@ -18,7 +18,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from clockwork.api import app
-from tests import DB_TESTS, LOCAL_DATABASE_URL
+from tests import DB_TESTS, LOCAL_DATABASE_URL, tokens
 
 READY_SECONDS = 30
 
@@ -41,6 +41,7 @@ class DatabaseTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         _wait_for_stack()
+        tokens.install()
         cls.db = psycopg.connect(LOCAL_DATABASE_URL, autocommit=True, row_factory=dict_row)
         cls.addClassCleanup(cls.db.close)
         # No `with`, so the app's lifespan (the 30s background timer) never starts.
@@ -105,7 +106,7 @@ class DatabaseTest(unittest.TestCase):
     # ── requests ────────────────────────────────────────────────────────
 
     def call(self, method: str, path: str, *, user: str | None = None, **kw):
-        headers = {"X-Clockwork-Account": user or self.me}
+        headers = tokens.bearer(user or self.me) | kw.pop("headers", {})
         return self.http.request(method, path, headers=headers, **kw)
 
     def post(self, path: str, **kw):

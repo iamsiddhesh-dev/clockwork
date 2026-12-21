@@ -14,6 +14,7 @@ import statistics
 import time
 
 from fastapi.testclient import TestClient
+from session import local_headers
 from wire import RoundTrips
 
 from clockwork.api import app
@@ -46,7 +47,7 @@ def main() -> None:
 
     print("| route | status | round trips | p50 ms | p95 ms |")
     print("|---|---|---|---|---|")
-    headers = {"X-Clockwork-Account": args.account}
+    headers = local_headers(args.account)
     with TestClient(app, headers=headers) as c, RoundTrips() as trips:
         c.get("/overview")  # open the connection before timing
         for route in ROUTES:

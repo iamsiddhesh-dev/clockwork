@@ -1,26 +1,20 @@
-import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { ACCOUNT_COOKIE } from "./account";
+import { sessionToken } from "./supabase-server";
 
 /**
- * Workspace identity, server side.
+ * Sign-in, server side: the access token every API call needs.
  *
- * Replaces the old `requireAccessToken()`. Same job -- hand a page the
- * string every API call needs -- but the string is now a workspace id
- * from a cookie rather than a verified session token. proxy.ts already
- * bounces cookie-less requests to onboarding; this checks again anyway,
- * for the same reason the auth version did: a matcher change should
- * never silently un-gate a page.
+ * proxy.ts has already refreshed the session and bounced signed-out
+ * visitors, but this checks again anyway: a matcher change should never
+ * silently un-gate a page.
  */
-export async function requireAccount(): Promise<string> {
-  const store = await cookies();
-  const id = store.get(ACCOUNT_COOKIE)?.value;
-  if (!id) redirect("/onboarding");
-  return id;
+export async function requireToken(): Promise<string> {
+  const token = await sessionToken();
+  if (!token) redirect("/signin");
+  return token;
 }
 
-/** Whether this browser has a workspace at all, without redirecting. */
-export async function maybeAccount(): Promise<string | null> {
-  const store = await cookies();
-  return store.get(ACCOUNT_COOKIE)?.value ?? null;
+/** The access token if signed in, without redirecting. */
+export async function maybeToken(): Promise<string | null> {
+  return sessionToken();
 }

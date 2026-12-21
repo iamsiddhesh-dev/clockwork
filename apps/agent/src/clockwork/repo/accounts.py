@@ -1,17 +1,25 @@
-"""Workspaces. The account id is what every other table calls `user_id`."""
+"""Workspaces. The account id is the Supabase auth user's id, and is what every
+other table calls `user_id`."""
 
 from ..db import Conn
 
 
-def create(conn: Conn) -> str:
-    row = conn.execute("insert into account default values returning id").fetchone()
-    assert row is not None
-    return row["id"]
+def create(conn: Conn, *, user_id: str) -> bool:
+    """Make the workspace if it is not there. True if this call made it."""
+    row = conn.execute(
+        "insert into account (id) values (%s) on conflict (id) do nothing returning id",
+        [user_id],
+    ).fetchone()
+    return row is not None
+
+
+def exists(conn: Conn, *, user_id: str) -> bool:
+    return conn.execute("select 1 from account where id = %s", [user_id]).fetchone() is not None
 
 
 def get(conn: Conn, *, user_id: str) -> dict | None:
     return conn.execute(
-        "select id, email, created_at, last_seen_at from account where id = %s", [user_id]
+        "select id, created_at, last_seen_at from account where id = %s", [user_id]
     ).fetchone()
 
 
@@ -35,18 +43,17 @@ def visit(conn: Conn, *, user_id: str) -> bool:
     return row is not None
 
 
-def find_by_email(conn: Conn, email: str) -> str | None:
-    """The workspace holding an address, compared the way the unique index on
-    lower(email) compares it."""
-    row = conn.execute(
-        "select id from account where lower(email) = lower(%s)", [email]
-    ).fetchone()
-    return row["id"] if row else None
-
-
-def set_email(conn: Conn, *, user_id: str, email: str) -> None:
-    conn.execute("update account set email = %s where id = %s", [email, user_id])
-
-
 def delete(conn: Conn, *, user_id: str) -> None:
+    """The workspace, everything in it (by cascade), and its sign-in.
+
+    Supabase's own foreign keys take the auth user's identities, sessions and
+    refresh tokens with it.
+    """
     conn.execute("delete from account where id = %s", [user_id])
+    conn.execute("delete from auth.users where id = %s", [user_id])
+
+
+def lock(conn: Conn, *, user_id: str) -> None:
+    """Hold the workspace row until the transaction ends, so a second caller
+    doing the same one-time setup waits and then sees it done."""
+    conn.execute("select 1 from account where id = %s for update", [user_id])

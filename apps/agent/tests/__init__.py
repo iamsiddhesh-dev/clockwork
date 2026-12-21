@@ -27,9 +27,14 @@ DB_TESTS = os.environ.get("DB_TESTS") == "1"
 # From compose.yaml: throwaway values that only the local stack accepts.
 LOCAL_DATABASE_URL = "postgresql://postgres:postgres@localhost:54322/postgres"
 
+# Issuer of the tokens tests/tokens.py signs. Not a real project: the keys
+# are installed by the tests, never fetched.
+SUPABASE_URL = "https://auth.tests.invalid"
+
 os.environ.update(
     {
         "DATABASE_URL": LOCAL_DATABASE_URL if DB_TESTS else "postgresql://tests.invalid/none",
         "GROQ_API_KEY": "test-groq-key",
+        "SUPABASE_URL": SUPABASE_URL,
     }
 )

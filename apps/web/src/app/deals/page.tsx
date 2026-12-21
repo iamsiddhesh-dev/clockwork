@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { formatDate } from "@/lib/format";
-import { requireAccount } from "@/lib/account-server";
+import { requireToken } from "@/lib/account-server";
 import { ApiDown, compactMoney, Empty, PageHead } from "@/components/ui";
 import { Pager } from "@/components/pager";
 import { offsetFor, PAGE_SIZE, pageFrom } from "@/lib/paging";
@@ -27,10 +27,10 @@ const STAGE_TONE: Record<string, string> = {
 };
 
 export default async function DealsPage({ searchParams }: PageProps<"/deals">) {
-  const account = await requireAccount();
+  const token = await requireToken();
   const page = pageFrom(await searchParams);
   const result = await api
-    .listDeals(account, { limit: PAGE_SIZE, offset: offsetFor(page) })
+    .listDeals(token, { limit: PAGE_SIZE, offset: offsetFor(page) })
     .catch(() => null);
   if (!result) return <ApiDown what="Deals" />;
 

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, type Approval } from "@/lib/api";
-import { readAccount } from "@/lib/account";
+import { accessToken } from "@/lib/account";
 import { Empty } from "@/components/ui";
 import { approvalEffects, cleanText } from "@/lib/humanize";
 import { actionVerb, subjectOf, workflowOf } from "./labels";
@@ -28,10 +28,8 @@ export function ApprovalInbox({ initialApprovals }: { initialApprovals: Approval
   // which just resets the poll timer, not a real cost at a 5s cadence.
   const refresh = useCallback(() => {
     if (editingId !== null) return;
-    const account = readAccount();
-    if (!account) return;
-    api
-      .listApprovals(account, "pending")
+    accessToken()
+      .then((token) => api.listApprovals(token, "pending"))
       .then(setApprovals)
       .catch(() => {
         /* transient poll failure -- keep stale data rather than blanking */
@@ -56,8 +54,7 @@ export function ApprovalInbox({ initialApprovals }: { initialApprovals: Approval
       // keyboard flow feel broken.
       setApprovals((prev) => prev.filter((a) => a.id !== approval.id));
       try {
-        const account = readAccount();
-        if (!account) throw new Error("No workspace");
+        const account = await accessToken();
         await (verb === "approve"
           ? api.approve(account, approval.id)
           : api.reject(account, approval.id));
@@ -83,8 +80,7 @@ export function ApprovalInbox({ initialApprovals }: { initialApprovals: Approval
   const saveEdit = async (approval: Approval) => {
     setError(null);
     try {
-      const account = readAccount();
-      if (!account) throw new Error("No workspace");
+      const account = await accessToken();
       const updated = await api.editApproval(account, approval.id, { body: draft });
       setApprovals((prev) => prev.map((a) => (a.id === approval.id ? updated : a)));
     } catch (err) {

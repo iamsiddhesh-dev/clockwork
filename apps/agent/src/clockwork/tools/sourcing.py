@@ -23,7 +23,7 @@ from ..ids import clean_id
 from ..ledger import invoke_model
 from ..models import Role
 from ..prefilter import select
-from ..repo import opportunities, profiles
+from ..repo import NotFound, opportunities, profiles
 from ..schemas import BatchFitScores, PostingScore
 
 # Postings run long (a full job description). The signal for "does this
@@ -199,7 +199,7 @@ def score_opportunity(opportunity_id: str) -> dict:
     with connection() as conn:
         opp = opportunities.get(conn, opportunity_id, user_id=user_id)
     if not opp:
-        raise ValueError(f"opportunity {opportunity_id} not found")
+        raise NotFound("opportunity", opportunity_id)
 
     scored, _ = score_batch([opp], profile)
     if not scored:

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { api } from "@/lib/api";
-import { requireAccount } from "@/lib/account-server";
+import { requireToken } from "@/lib/account-server";
 import { ApiDown, Empty, PageHead } from "@/components/ui";
 import { Pager } from "@/components/pager";
 import { offsetFor, PAGE_SIZE, pageFrom } from "@/lib/paging";
@@ -12,10 +12,10 @@ export const dynamic = "force-dynamic";
 export const metadata = { title: "Threads" };
 
 export default async function ThreadsPage({ searchParams }: PageProps<"/threads">) {
-  const account = await requireAccount();
+  const token = await requireToken();
   const page = pageFrom(await searchParams);
   const result = await api
-    .listThreads(account, { limit: PAGE_SIZE, offset: offsetFor(page) })
+    .listThreads(token, { limit: PAGE_SIZE, offset: offsetFor(page) })
     .catch(() => null);
   if (!result) return <ApiDown what="Threads" />;
 

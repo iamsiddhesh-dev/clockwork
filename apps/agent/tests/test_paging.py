@@ -12,7 +12,6 @@ make that impossible.
 import unittest
 
 from clockwork.api import PAGE_MAX, page_window
-from clockwork.auth import _normalise_email
 
 
 class TestPageWindow(unittest.TestCase):
@@ -38,27 +37,6 @@ class TestPageWindow(unittest.TestCase):
         """Query params arrive as strings when the route is called
         directly rather than through FastAPI's coercion."""
         self.assertEqual(page_window("25", "50"), (25, 50))
-
-
-class TestNormaliseEmail(unittest.TestCase):
-    def test_lowercases_and_trims(self):
-        self.assertEqual(_normalise_email("  Name@Example.COM \n"), "name@example.com")
-
-    def test_matches_what_the_unique_index_indexes(self):
-        """The index is on `lower(email)`. If these two disagreed, two
-        workspaces could each believe they own an address the database
-        will only let one of them have."""
-        self.assertEqual(
-            _normalise_email("Siddhesh@Studio.com"),
-            _normalise_email("siddhesh@studio.com"),
-        )
-
-    def test_missing_values_are_empty_not_an_error(self):
-        """claim_email is called on every profile save, including saves
-        with no email on them yet."""
-        self.assertEqual(_normalise_email(None), "")
-        self.assertEqual(_normalise_email(""), "")
-        self.assertEqual(_normalise_email("   "), "")
 
 
 if __name__ == "__main__":

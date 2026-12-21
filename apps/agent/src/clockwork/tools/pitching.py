@@ -22,7 +22,7 @@ from ..greeting import apply_greeting, greeting_instruction
 from ..ids import clean_id
 from ..ledger import invoke_model
 from ..models import Role
-from ..repo import opportunities, profiles
+from ..repo import NotFound, opportunities, profiles
 from ..sources.checking import is_dead
 from .approvals import create_approval
 from .scheduling import write_task
@@ -41,7 +41,7 @@ def draft_pitch_for(opportunity_id: str) -> dict:
         opp = opportunities.get(conn, opportunity_id, user_id=user_id)
         profile = profiles.get(conn, user_id=user_id)
     if not opp:
-        raise ValueError(f"opportunity {opportunity_id} not found")
+        raise NotFound("opportunity", opportunity_id)
 
     # The guard that makes link verification worth having. Writing to a
     # role that was filled three weeks ago wastes the freelancer's time
@@ -161,5 +161,5 @@ def draft_pitch(opportunity_id: str) -> dict:
     """
     try:
         return {"status": "success", "content": [{"json": draft_pitch_for(opportunity_id)}]}
-    except ValueError as exc:
+    except (ValueError, NotFound) as exc:
         return {"status": "error", "content": [{"text": str(exc)}]}

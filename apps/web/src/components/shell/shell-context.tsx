@@ -7,11 +7,10 @@ import {
   useEffect,
   useMemo,
   useState,
-  useSyncExternalStore,
 } from "react";
 import { usePathname } from "next/navigation";
 import { api, type Summary } from "@/lib/api";
-import { readAccount } from "@/lib/account";
+import { accessToken } from "@/lib/account";
 
 type Theme = "dark" | "light";
 
@@ -22,8 +21,6 @@ type ShellValue = {
   toggleAmbient: () => void;
   summary: Summary | null;
   refreshSummary: () => void;
-  /** The workspace id every API call is scoped to. */
-  account: string | null;
 };
 
 const ShellContext = createContext<ShellValue | null>(null);
@@ -55,11 +52,6 @@ function write(key: string, value: string) {
 /** How often the chrome re-checks for new work. The backend's own poll
  *  runs every 30s, so anything faster just asks the same question twice. */
 const SUMMARY_POLL_MS = 30_000;
-
-/** The workspace id only changes by signing in or out, both of which
- *  navigate, so there is genuinely nothing to subscribe to. */
-const subscribeNever = () => () => {};
-const serverHasNoCookie = () => null;
 
 export function ShellProvider({ children }: { children: React.ReactNode }) {
   // Initialised from what the no-flash script already put on <html>, so
@@ -96,18 +88,9 @@ export function ShellProvider({ children }: { children: React.ReactNode }) {
     write(AMBIENT_KEY, ambient ? "on" : "off");
   }, [ambient]);
 
-  // The cookie is an external store, so it gets the hook meant for
-  // external stores rather than a state-plus-effect imitation of one.
-  // `null` on the server is the honest answer -- it has no cookie to
-  // read -- and there is nothing to subscribe to, because the workspace
-  // id cannot change without a navigation.
-  const account = useSyncExternalStore(subscribeNever, readAccount, serverHasNoCookie);
-
   const refreshSummary = useCallback(() => {
-    const id = readAccount();
-    if (!id) return;
-    api
-      .summary(id)
+    accessToken()
+      .then((token) => api.summary(token))
       .then(setSummary)
       // Chrome-level polling: a failure here must never surface as an
       // error state over the page the user is actually reading. The
@@ -119,6 +102,8 @@ export function ShellProvider({ children }: { children: React.ReactNode }) {
   // the spend, and waiting up to 30s for the poll made the box look stuck.
   const pathname = usePathname();
   useEffect(() => {
+    // Pages for signed-out visitors have no workspace to summarise.
+    if (pathname.startsWith("/signin") || pathname.startsWith("/intake/")) return;
     refreshSummary();
     const id = window.setInterval(refreshSummary, SUMMARY_POLL_MS);
     return () => window.clearInterval(id);
@@ -132,9 +117,8 @@ export function ShellProvider({ children }: { children: React.ReactNode }) {
       toggleAmbient: () => setAmbient((a) => !a),
       summary,
       refreshSummary,
-      account,
     }),
-    [theme, ambient, summary, refreshSummary, account],
+    [theme, ambient, summary, refreshSummary],
   );
 
   return <ShellContext.Provider value={value}>{children}</ShellContext.Provider>;

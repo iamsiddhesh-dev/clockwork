@@ -1,15 +1,15 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useState, useSyncExternalStore } from "react";
+import { useActionState, useState, useSyncExternalStore } from "react";
 import { api, type AccountRecord, type Profile } from "@/lib/api";
-import { clearAccount, readAccount } from "@/lib/account";
+import { accessToken, forgetToken } from "@/lib/account";
+import { keepWorkspace, signOut } from "@/lib/session-actions";
 import { ProfileForm } from "@/app/profile/profile-form";
 import { Card, SectionHead } from "@/components/ui";
 import { useShell } from "@/components/shell/shell-context";
 
-/** Neither the page origin nor the workspace cookie changes without a
- *  navigation, so there is genuinely nothing to subscribe to. */
+/** The page origin does not change without a navigation, so there is
+ *  genuinely nothing to subscribe to. */
 const subscribeNever = () => () => {};
 const readOrigin = () => window.location.origin;
 const readNothing = () => "";
@@ -115,9 +115,7 @@ export function SettingsView({
   // so it says so with an empty snapshot rather than rendering a link
   // that is wrong for one frame.
   //
-  // The workspace id comes from the account the page already fetched,
-  // not from re-reading the cookie: if those two ever disagreed, this
-  // would hand a client a link into the wrong workspace.
+  // The workspace id comes from the account the page already fetched.
   const origin = useSyncExternalStore(subscribeNever, readOrigin, readNothing);
   const intakeUrl = origin && account?.id ? `${origin}/intake/${account.id}` : null;
 
@@ -231,39 +229,31 @@ export function SettingsView({
 }
 
 /**
- * Who this workspace belongs to, and the two ways out of it.
- *
- * Logging out and deleting used to be the same button -- "start a fresh
- * workspace", which forgot the id and left every row stranded in the
- * database with no way back. They are opposites and now read as
- * opposites: one is reversible with an email, the other is reversible by
- * nobody.
+ * Who this workspace belongs to, and the two ways out of it. Logging out
+ * keeps everything for the next sign-in; deleting removes the workspace and
+ * the sign-in with it, and nobody can undo it.
  */
 function AccountCard({ account }: { account: AccountRecord | null }) {
-  const router = useRouter();
   const [confirming, setConfirming] = useState(false);
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const demo = account?.anonymous ?? false;
 
-  function logOut() {
-    clearAccount();
-    router.push("/signin");
-    router.refresh();
+  async function logOut() {
+    forgetToken();
+    await signOut();
   }
 
   async function remove() {
     setBusy(true);
     setError(null);
     try {
-      const id = readAccount();
-      if (id) await api.deleteAccount(id);
-      // Only after the server confirms. Clearing the cookie first and
-      // then failing would leave the workspace alive and unreachable --
-      // the precise failure this whole screen exists to undo.
-      clearAccount();
-      router.push("/onboarding");
-      router.refresh();
+      await api.deleteAccount(await accessToken());
+      // Only after the server confirms: signing out first and then failing
+      // would leave the workspace alive with nobody signed in to it.
+      forgetToken();
+      await signOut();
     } catch (err) {
       setError((err as Error).message);
       setBusy(false);
@@ -274,34 +264,27 @@ function AccountCard({ account }: { account: AccountRecord | null }) {
     <Card pad={26} style={{ maxWidth: 760 }}>
       <SectionHead title="Your account" />
 
-      {account ? (
-        <>
-          <p style={{ margin: "8px 0 0", fontSize: 13.5, lineHeight: 1.6, color: "var(--dim)" }}>
-            {account.email ? (
-              <>
-                Signed in as <strong style={{ color: "var(--ink)" }}>{account.email}</strong>
-              </>
-            ) : (
-              <>
-                Add an email to your profile to be able to sign back in.
-              </>
-            )}
-          </p>
-        </>
-      ) : (
+      {!account ? (
         <p style={{ margin: "8px 0 0", fontSize: 13.5, color: "var(--warn)" }}>
           Couldn&rsquo;t read your account — the agent API didn&rsquo;t answer.
         </p>
+      ) : demo ? (
+        <KeepWorkspace />
+      ) : (
+        <p style={{ margin: "8px 0 0", fontSize: 13.5, lineHeight: 1.6, color: "var(--dim)" }}>
+          Signed in as <strong style={{ color: "var(--ink)" }}>{account.email}</strong>. Sign in
+          again any time with a link sent to that address.
+        </p>
       )}
-
-      <p style={{ margin: "10px 0 0", fontSize: 12, color: "var(--quiet)" }}>
-        No password — anyone with this email can open this workspace.
-      </p>
 
       <div style={{ marginTop: 20, display: "flex", flexDirection: "column" }}>
         <Row
           title="Log out"
-          blurb="Sign back in anytime with your email."
+          blurb={
+            demo
+              ? "The demo has no email to sign back in with, so its workspace is left behind."
+              : "Sign back in anytime with your email."
+          }
         >
           <button className="cw-btn" onClick={logOut}>
             Log out
@@ -367,5 +350,46 @@ function AccountCard({ account }: { account: AccountRecord | null }) {
         )}
       </div>
     </Card>
+  );
+}
+
+
+/** The demo is an anonymous sign-in. Adding an email keeps its workspace:
+ *  Supabase sends a link, and once it is clicked this is an ordinary
+ *  account with the same id. */
+function KeepWorkspace() {
+  const [state, action, pending] = useActionState(keepWorkspace, null);
+  if (state?.sent) {
+    return (
+      <p style={{ margin: "8px 0 0", fontSize: 13.5, lineHeight: 1.6, color: "var(--dim)" }}>
+        Sent a link to <strong style={{ color: "var(--ink)" }}>{state.sent}</strong>. Open it to
+        keep this workspace.
+      </p>
+    );
+  }
+  return (
+    <form action={action} style={{ marginTop: 8 }}>
+      <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.6, color: "var(--dim)" }}>
+        You&rsquo;re in the demo. Add your email to keep this workspace and sign back in later.
+      </p>
+      <div className="cw-row" style={{ marginTop: 12, gap: 10 }}>
+        <input
+          className="cw-input"
+          style={{ flex: "0 1 260px" }}
+          name="email"
+          type="email"
+          autoComplete="email"
+          required
+          placeholder="you@studio.com"
+          aria-label="Email"
+        />
+        <button type="submit" className="cw-btn cw-btn-primary" disabled={pending}>
+          {pending ? "Sending…" : "Keep this workspace"}
+        </button>
+      </div>
+      {state?.error && (
+        <p style={{ margin: "10px 0 0", fontSize: 12.5, color: "var(--bad)" }}>{state.error}</p>
+      )}
+    </form>
   );
 }

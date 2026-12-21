@@ -1,6 +1,6 @@
 """Continue the demo flow: approve drafts, quote, accept, invoice, chase after +7 days.
 
-    python scripts/demo_money.py <account_id> <deal_id>
+    CLOCKWORK_TOKEN=<access token> python scripts/demo_money.py <deal_id>
 """
 
 from __future__ import annotations
@@ -9,12 +9,13 @@ import sys
 import time
 
 import httpx
+from session import anonymous_sign_in
 
 
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")  # windows consoles default to cp1252
-    account, deal = sys.argv[1], sys.argv[2]
-    headers = {"X-Clockwork-Account": account}
+    deal = sys.argv[1]
+    headers = {"Authorization": f"Bearer {anonymous_sign_in()[1]}"}
     with httpx.Client(base_url="http://localhost:8000", timeout=300, headers=headers) as c:
 
         def step(name: str, method: str, path: str, **kw):
