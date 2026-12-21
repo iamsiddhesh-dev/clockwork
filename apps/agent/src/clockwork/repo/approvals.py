@@ -102,3 +102,36 @@ def reject_pending_chases(conn: Conn, *, user_id: str, invoice_id: str) -> None:
         """,
         [user_id, invoice_id],
     )
+
+
+def waiting(conn: Conn, *, user_id: str, status: str) -> list[dict]:
+    """Approvals in one status, oldest first: the order to work through them."""
+    return conn.execute(
+        "select * from approval where user_id = %s and status = %s order by created_at, id",
+        [user_id, status],
+    ).fetchall()
+
+
+def decided(conn: Conn, *, user_id: str, statuses: list[str], limit: int) -> list[dict]:
+    return conn.execute(
+        """
+        select * from approval where user_id = %s and status = any(%s)
+        order by decided_at desc nulls last, id limit %s
+        """,
+        [user_id, statuses, limit],
+    ).fetchall()
+
+
+def has_pending_reply(conn: Conn, *, user_id: str, thread_id: str) -> bool:
+    """Whether a reply drafted on this conversation is still waiting for a
+    human decision."""
+    row = conn.execute(
+        """
+        select 1 as found from approval
+        where user_id = %s and status = 'pending' and action_type = 'send_email'
+          and payload->>'thread_id' = %s
+        limit 1
+        """,
+        [user_id, thread_id],
+    ).fetchone()
+    return row is not None

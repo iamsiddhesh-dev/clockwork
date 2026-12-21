@@ -34,14 +34,16 @@ import secrets
 from uuid import UUID
 
 from fastapi import Header, HTTPException, Query
+from psycopg.errors import UniqueViolation
 
-from .db import get_client
+from .db import Conn, connection
+from .repo import accounts
 
 
 def create_account() -> str:
     """Start a new workspace. Returns its id."""
-    result = get_client().table("account").insert({}).execute()
-    return result.data[0]["id"]
+    with connection() as conn:
+        return accounts.create(conn)
 
 
 def _normalise_email(email: str | None) -> str:
@@ -53,17 +55,11 @@ def _normalise_email(email: str | None) -> str:
 
 def get_account(account_id: str) -> dict:
     """The workspace row itself -- what the Settings screen shows."""
-    res = (
-        get_client()
-        .table("account")
-        .select("id, email, created_at, last_seen_at")
-        .eq("id", account_id)
-        .maybe_single()
-        .execute()
-    )
-    if not res or not res.data:
+    with connection() as conn:
+        account = accounts.get(conn, user_id=account_id)
+    if not account:
         raise HTTPException(404, "No such workspace")
-    return res.data
+    return account
 
 
 def sign_in(email: str) -> str:
@@ -78,23 +74,14 @@ def sign_in(email: str) -> str:
     if not value or "@" not in value:
         raise HTTPException(404, "No workspace for that email")
 
-    # `ilike` with no wildcards is an exact, case-insensitive match, and
-    # it is what the unique index on lower(email) is built to serve.
-    res = (
-        get_client()
-        .table("account")
-        .select("id")
-        .ilike("email", value)
-        .limit(1)
-        .execute()
-    )
-    rows = res.data or []
-    if not rows:
+    with connection() as conn:
+        found = accounts.find_by_email(conn, value)
+    if not found:
         raise HTTPException(404, "No workspace for that email")
-    return str(rows[0]["id"])
+    return found
 
 
-def claim_email(account_id: str, email: str | None) -> None:
+def claim_email(conn: Conn, account_id: str, email: str | None) -> None:
     """Attach the onboarding email to the workspace, so it can be signed
     back into later.
 
@@ -110,23 +97,18 @@ def claim_email(account_id: str, email: str | None) -> None:
     if not value:
         return
 
-    existing = (
-        get_client()
-        .table("account")
-        .select("id")
-        .ilike("email", value)
-        .limit(1)
-        .execute()
+    taken = HTTPException(
+        409,
+        "That email already has a workspace. Sign in with it instead of starting a second one.",
     )
-    for row in existing.data or []:
-        if str(row["id"]) != str(account_id):
-            raise HTTPException(
-                409,
-                "That email already has a workspace. Sign in with it instead "
-                "of starting a second one.",
-            )
-
-    get_client().table("account").update({"email": value}).eq("id", account_id).execute()
+    holder = accounts.find_by_email(conn, value)
+    if holder and holder != str(account_id):
+        raise taken
+    try:
+        accounts.set_email(conn, user_id=account_id, email=value)
+    except UniqueViolation as exc:
+        # Two workspaces claiming the same address at the same moment.
+        raise taken from exc
 
 
 def delete_account(account_id: str) -> None:
@@ -140,7 +122,8 @@ def delete_account(account_id: str) -> None:
     and a demo that lies about deletion is worse than one that has no
     delete button at all.
     """
-    get_client().table("account").delete().eq("id", account_id).execute()
+    with connection() as conn:
+        accounts.delete(conn, user_id=account_id)
 
 
 def _valid_uuid(value: str) -> bool:
@@ -155,32 +138,22 @@ def resolve_account(account_id: str) -> str:
     """Check an account id names a real workspace and return it.
 
     The shape check runs first and on its own: without it, a malformed id
-    reaches PostgREST and comes back as a 500-shaped database error about
-    invalid UUID syntax, which reads like the server is broken rather
-    than like the caller sent nonsense.
+    reaches postgres and comes back as a 500 about invalid UUID syntax,
+    which reads like the server is broken rather than like the caller sent
+    nonsense.
     """
     if not account_id or not _valid_uuid(account_id):
         raise HTTPException(401, "Missing or malformed account id")
 
-    # One round trip, not two. This runs before every request the app
-    # makes, and it used to read the account and then write last_seen_at
-    # as a second query -- two trips to the database before a page could
-    # start on its own work. An update that returns the row it touched
-    # answers "does this workspace exist" and records the visit at once.
-    res = (
-        get_client()
-        .table("account")
-        .update({"last_seen_at": "now()"})
-        .eq("id", account_id)
-        .execute()
-    )
-    rows = res.data or []
-    if not rows:
+    # One statement. This runs before every request the app makes.
+    with connection() as conn:
+        found = accounts.visit(conn, user_id=account_id)
+    if not found:
         # A cookie pointing at a workspace that no longer exists. 401 so
         # the frontend clears it and sends the visitor back to set up
         # rather than showing empty screens forever.
         raise HTTPException(401, "Unknown workspace")
-    return str(rows[0]["id"])
+    return str(UUID(account_id))
 
 
 def get_current_user_id(

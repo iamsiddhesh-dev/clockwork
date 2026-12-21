@@ -18,7 +18,8 @@ from urllib.parse import urlparse
 import httpx
 
 from ..clock import now as clock_now
-from ..db import get_client
+from ..db import connection
+from ..repo import opportunities
 from .verify import TIMEOUT_SECONDS, USER_AGENT, Verification, verify_url
 
 logger = logging.getLogger("clockwork.verify")
@@ -124,18 +125,9 @@ def verify_opportunities(user_id: str, *, limit: int = 40, force: bool = False) 
     Returns a count per outcome, so the UI can say "3 gone, 1 closed"
     rather than a bare "done".
     """
-    client = get_client()
-    now = clock_now(user_id)
-
-    rows = (
-        client.table("opportunity")
-        .select("id, url, link_status, link_checked_at")
-        .eq("user_id", user_id)
-        .in_("status", ["new", "scored"])
-        .order("link_checked_at", desc=False)
-        .limit(limit * 3)
-        .execute()
-    ).data or []
+    with connection() as conn:
+        now = clock_now(user_id, conn)
+        rows = opportunities.links_to_check(conn, user_id=user_id, limit=limit * 3)
 
     due = [r for r in rows if force or _stale(r, now)][:limit]
     if not due:
@@ -144,16 +136,21 @@ def verify_opportunities(user_id: str, *, limit: int = 40, force: bool = False) 
     counts = {"live": 0, "closed": 0, "gone": 0, "unreachable": 0}
     results = _check_all(due)
 
+    checks = []
     for row, result in results:
         counts[result.status] = counts.get(result.status, 0) + 1
-        client.table("opportunity").update(
+        checks.append(
             {
+                "id": row["id"],
                 "link_status": result.status,
                 "link_note": result.note,
                 "link_final_url": result.final_url,
-                "link_checked_at": now.isoformat(),
             }
-        ).eq("id", row["id"]).eq("user_id", user_id).execute()
+        )
+    with connection() as conn:
+        opportunities.record_link_checks(
+            conn, user_id=user_id, checks=checks, checked_at=now.isoformat()
+        )
 
     logger.info("verified %d links for %s: %s", len(due), user_id, counts)
     return {"checked": len(due), **counts, "skipped": len(rows) - len(due)}

@@ -6,8 +6,7 @@ Creates a throwaway workspace in whatever database the settings point at,
 runs each route against fresh rows, prints a table and deletes the workspace.
 No model calls.
 
-A round trip is one REST request or one exchange on a postgres connection,
-so BEGIN, COMMIT and the pool's connection check all count.
+Round trips are counted as wire.py describes.
 """
 
 from __future__ import annotations
@@ -15,15 +14,15 @@ from __future__ import annotations
 import argparse
 import statistics
 import time
-from urllib.parse import urlparse
 
-import httpx
 import psycopg
 from fastapi.testclient import TestClient
+from psycopg.rows import dict_row
+from rows import insert
+from wire import RoundTrips
 
 from clockwork.api import app
 from clockwork.config import settings
-from clockwork.db import get_client
 
 
 def main() -> None:
@@ -31,24 +30,14 @@ def main() -> None:
     ap.add_argument("--n", type=int, default=20)
     args = ap.parse_args()
 
-    rest = get_client()
-    rest_host = urlparse(settings.supabase_url).netloc
-    trips = [0]
-    send, wait = httpx.Client.send, psycopg.Connection.wait
-
-    def counting_send(self, request, *a, **kw):
-        if request.url.netloc.decode() == rest_host:
-            trips[0] += 1
-        return send(self, request, *a, **kw)
-
-    def counting_wait(self, *a, **kw):
-        trips[0] += 1
-        return wait(self, *a, **kw)
-
+    # A connection of its own for setting up rows, apart from the app's pool.
+    db = psycopg.connect(
+        settings.database_url, autocommit=True, row_factory=dict_row, prepare_threshold=None
+    )
     def add(table: str, **row) -> str:
-        return rest.table(table).insert(row).execute().data[0]["id"]
+        return insert(db, table, **row)
 
-    account = add("account")
+    account = str(db.execute("insert into account default values returning id").fetchone()["id"])
     made = iter(range(10_000))
 
     def conversation() -> tuple[str, str]:
@@ -98,23 +87,23 @@ def main() -> None:
             for flow in flows:
                 paths = [flow() for _ in range(args.n)]
                 client.post(flow())  # open the connections before timing
-                httpx.Client.send, psycopg.Connection.wait = counting_send, counting_wait
                 times, status = [], set()
-                for path in paths:
-                    trips[0] = 0
-                    t = time.perf_counter()
-                    status.add(client.post(path).status_code)
-                    times.append((time.perf_counter() - t) * 1000)
-                httpx.Client.send, psycopg.Connection.wait = send, wait
+                with RoundTrips() as trips:
+                    for path in paths:
+                        trips.count = 0
+                        t = time.perf_counter()
+                        status.add(client.post(path).status_code)
+                        times.append((time.perf_counter() - t) * 1000)
                 p95 = statistics.quantiles(times, n=20)[-1]
                 name = flow.__name__.replace("_", " ")
                 codes = ",".join(str(s) for s in sorted(status))
                 print(
-                    f"| {name} | {codes} | {trips[0]} | {statistics.median(times):.0f} | {p95:.0f} |",
+                    f"| {name} | {codes} | {trips.count} | {statistics.median(times):.0f} | {p95:.0f} |",
                     flush=True,
                 )
     finally:
-        rest.table("account").delete().eq("id", account).execute()
+        db.execute("delete from account where id = %s", [account])
+        db.close()
 
 
 if __name__ == "__main__":

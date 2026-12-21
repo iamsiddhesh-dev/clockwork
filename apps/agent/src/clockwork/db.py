@@ -1,15 +1,12 @@
 """Database access.
 
-Two ways in, while the older one is being retired:
+`transaction()` and `connection()` hand out a postgres connection from a pool.
+Everything in `repo/` takes one as its first argument, so a caller decides
+which writes belong together. Nothing outside `repo/` runs SQL, which
+tests/test_data_access.py checks.
 
-- `transaction()` and `connection()` hand out a postgres connection from a
-  pool. Everything in `repo/` takes one as its first argument, so a caller
-  decides which writes belong together.
-- `get_client()` is the Supabase REST client. It sends one statement per
-  request and cannot group them. Queries not yet in `repo/` still use it.
-
-Both connect with a role that bypasses row level security. A workspace sees
-only its own rows because every `repo` function requires `user_id`.
+The connection's role bypasses row level security. A workspace sees only its
+own rows because every `repo` function requires `user_id`.
 
 The pool is meant for Supabase's pooler in transaction mode (port 6543),
 where each transaction may land on a different server connection. Anything
@@ -18,6 +15,7 @@ are switched off, and session settings, advisory session locks and LISTEN
 must not be used. See docs/adr/0003-direct-postgres.md.
 """
 
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -29,7 +27,6 @@ from psycopg.types.datetime import TimestamptzLoader
 from psycopg.types.numeric import FloatLoader
 from psycopg.types.string import TextLoader
 from psycopg_pool import ConnectionPool
-from supabase import Client, create_client
 
 from .config import settings
 
@@ -40,6 +37,8 @@ Conn = Connection[DictRow]
 POOL_MAX = 5
 #: How long a request waits for a free connection before failing.
 POOL_TIMEOUT_SECONDS = 10
+#: A connection used more recently than this is handed out untested.
+CHECK_AFTER_IDLE_SECONDS = 5.0
 
 
 class _IsoTimestampLoader(TimestamptzLoader):
@@ -49,15 +48,29 @@ class _IsoTimestampLoader(TimestamptzLoader):
 
 
 def _configure(conn: Connection[Any]) -> None:
-    """Return the same python values the REST client does.
-
-    Ids as strings, timestamps as ISO strings, numerics as floats. Rows from
-    either path can then be used by the same code and sent to the browser
-    unchanged.
-    """
+    """Hand back rows that can go to the browser as they are: ids as strings,
+    timestamps as ISO strings, numerics as floats."""
     conn.adapters.register_loader("uuid", TextLoader)
     conn.adapters.register_loader("numeric", FloatLoader)
     conn.adapters.register_loader("timestamptz", _IsoTimestampLoader)
+    _mark_used(conn, time.time())
+
+
+def _mark_used(conn: Connection[Any], at: float) -> None:
+    setattr(conn, "_used_at", at)
+
+
+def _check_if_idle(conn: Connection[Any]) -> None:
+    """Test a connection only when it has sat unused for a while.
+
+    The test is a round trip, and a request takes a connection more than once.
+    A serverless instance is frozen between requests and may wake up holding
+    sockets the other end closed long ago, which is the case this covers. Wall
+    clock, because the monotonic one need not advance while an instance is
+    frozen.
+    """
+    if time.time() - getattr(conn, "_used_at", 0.0) >= CHECK_AFTER_IDLE_SECONDS:
+        ConnectionPool.check_connection(conn)
 
 
 @lru_cache(maxsize=1)
@@ -70,13 +83,11 @@ def get_pool() -> ConnectionPool[Conn]:
             "prepare_threshold": None,  # no prepared statements, see above
             "connect_timeout": 10,
         },
-        # Nothing held open while idle, and each connection is tested before
-        # use: a serverless instance is frozen between requests and may wake
-        # up holding sockets the other end closed long ago.
+        # Nothing held open while idle.
         min_size=0,
         max_size=POOL_MAX,
         max_idle=60,
-        check=ConnectionPool.check_connection,
+        check=_check_if_idle,
         configure=_configure,
         timeout=POOL_TIMEOUT_SECONDS,
         open=True,
@@ -92,9 +103,14 @@ def close_pool() -> None:
 
 @contextmanager
 def connection() -> Iterator[Conn]:
-    """For a single statement, which postgres already makes atomic."""
+    """For reads, and single statements, which postgres already makes atomic."""
     with get_pool().connection() as conn:
-        yield conn
+        try:
+            yield conn
+        except BaseException:
+            _mark_used(conn, 0.0)  # something went wrong: test it next time
+            raise
+        _mark_used(conn, time.time())
 
 
 @contextmanager
@@ -104,10 +120,5 @@ def transaction() -> Iterator[Conn]:
     Keep model calls and other network requests outside. Rows stay locked,
     and a pooled connection stays taken, until the block ends.
     """
-    with get_pool().connection() as conn, conn.transaction():
+    with connection() as conn, conn.transaction():
         yield conn
-
-
-@lru_cache(maxsize=1)
-def get_client() -> Client:
-    return create_client(settings.supabase_url, settings.supabase_service_role_key)

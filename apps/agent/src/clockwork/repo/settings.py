@@ -26,3 +26,11 @@ def reset_clock(conn: Conn, *, user_id: str) -> None:
     conn.execute(
         "update app_setting set clock_offset_seconds = 0 where user_id = %s", [user_id]
     )
+
+
+def daily_spend_cap(conn: Conn, *, user_id: str) -> float | None:
+    """None when the workspace has no settings row."""
+    row = conn.execute(
+        "select daily_spend_cap_usd from app_setting where user_id = %s", [user_id]
+    ).fetchone()
+    return row["daily_spend_cap_usd"] if row else None

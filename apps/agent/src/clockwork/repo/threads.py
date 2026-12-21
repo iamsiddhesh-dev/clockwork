@@ -1,7 +1,7 @@
 """Conversations and the messages in them."""
 
 from ..db import Conn
-from . import one
+from . import one, page
 
 
 def create(
@@ -39,4 +39,30 @@ def add_message(conn: Conn, thread_id: str, *, user_id: str, direction: str, bod
         """,
         {"id": thread_id, "user_id": user_id, "direction": direction, "body": body},
         what="thread", row_id=thread_id,
+    )
+
+
+def get(conn: Conn, thread_id: str, *, user_id: str) -> dict | None:
+    return conn.execute(
+        "select * from thread where id = %s and user_id = %s", [thread_id, user_id]
+    ).fetchone()
+
+
+def messages(conn: Conn, thread_id: str, *, user_id: str) -> list[dict]:
+    """Oldest first."""
+    return conn.execute(
+        "select * from message where thread_id = %s and user_id = %s order by sent_at, id",
+        [thread_id, user_id],
+    ).fetchall()
+
+
+def latest_first(conn: Conn, *, user_id: str, limit: int, offset: int) -> tuple[list[dict], int]:
+    return page(
+        conn,
+        table="thread",
+        where="user_id = %(user_id)s",
+        order_by="last_message_at desc nulls last, id",
+        params={"user_id": user_id},
+        limit=limit,
+        offset=offset,
     )

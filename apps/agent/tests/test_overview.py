@@ -9,6 +9,9 @@ orchestrator, so it writes no tool_call event.
 Being confidently wrong about something the user just watched happen is
 the worst thing a status board can do, so the fixed behaviour is pinned
 here: a lane is measured by what it *produced*.
+
+The totals themselves are added up in SQL; tests/integration/test_reads.py
+checks those against rows.
 """
 
 import unittest
@@ -16,14 +19,13 @@ import unittest
 from clockwork.overview import _workflow_lanes
 
 
-def lanes(**kwargs):
-    kwargs.setdefault("events", [])
-    kwargs.setdefault("approvals", [])
-    kwargs.setdefault("opportunities", [])
-    kwargs.setdefault("quotes", [])
-    kwargs.setdefault("invoices", [])
-    result = _workflow_lanes("user-1", kwargs.pop("events"), kwargs.pop("approvals"), **kwargs)
-    return {lane["key"]: lane for lane in result}
+def lanes(usage=(), **figures):
+    empty = dict.fromkeys(
+        ("opportunities", "scored", "pitched", "quotes", "invoices_issued",
+         "invoices_chased", "reminders"),
+        0,
+    ) | {"pending_by_type": {}}
+    return {lane["key"]: lane for lane in _workflow_lanes(empty | figures, list(usage))}
 
 
 class TestWorkflowLanes(unittest.TestCase):
@@ -31,96 +33,45 @@ class TestWorkflowLanes(unittest.TestCase):
         for lane in lanes().values():
             self.assertEqual(lane["tone"], "idle")
             self.assertEqual(lane["state"], "not run yet")
+            self.assertIsNone(lane["last_at"])
 
     def test_sourcing_counts_without_any_tool_event(self):
         """The actual bug. Sourcing ran, produced 67 rows, and logged no
         tool_call because it was started from a screen."""
-        result = lanes(
-            opportunities=[{"id": str(i), "fit_score": 80 if i < 10 else None} for i in range(67)]
-        )
-        sourcing = result["sourcing"]
+        sourcing = lanes(opportunities=67, scored=10)["sourcing"]
         self.assertEqual(sourcing["tone"], "done")
-        self.assertIn("10 of 67 scored", sourcing["state"])
+        self.assertEqual(sourcing["state"], "10 of 67 scored")
         self.assertEqual(sourcing["produced"], 67)
 
-    def test_pitching_counts_pitched_and_converted(self):
-        result = lanes(
-            opportunities=[
-                {"id": "1", "status": "pitched", "fit_score": 70},
-                {"id": "2", "status": "converted", "fit_score": 90},
-                {"id": "3", "status": "scored", "fit_score": 40},
-            ]
-        )
-        self.assertEqual(result["pitch"]["produced"], 2)
-        self.assertEqual(result["pitch"]["tone"], "done")
-
-    def test_quoting_counts_quotes_and_issued_invoices(self):
-        result = lanes(
-            quotes=[{"id": "q1"}, {"id": "q2"}],
-            invoices=[
-                {"id": "i1", "status": "sent", "chase_count": 0},
-                {"id": "i2", "status": "paid", "chase_count": 0},
-                {"id": "i3", "status": "draft", "chase_count": 0},
-            ],
-        )
-        quoting = result["quote"]
-        # Drafts are not counted: nothing has left the building.
-        self.assertIn("2 quotes", quoting["state"])
-        self.assertIn("2 invoices", quoting["state"])
-
     def test_singular_and_plural_read_correctly(self):
-        result = lanes(quotes=[{"id": "q1"}], invoices=[{"id": "i1", "status": "sent", "chase_count": 0}])
-        self.assertIn("1 quote,", result["quote"]["state"])
-        self.assertIn("1 invoice", result["quote"]["state"])
-
-    def test_collections_counts_reminders_actually_sent(self):
-        result = lanes(
-            invoices=[
-                {"id": "i1", "status": "sent", "chase_count": 2},
-                {"id": "i2", "status": "paid", "chase_count": 1},
-                {"id": "i3", "status": "sent", "chase_count": 0},
-            ]
+        self.assertEqual(lanes(quotes=1, invoices_issued=1)["quote"]["state"], "1 quote, 1 invoice")
+        self.assertEqual(lanes(quotes=2)["quote"]["state"], "2 quotes")
+        self.assertEqual(
+            lanes(invoices_chased=1, reminders=1)["collections"]["state"], "1 reminder sent"
         )
-        self.assertEqual(result["collections"]["state"], "3 reminders sent")
-
-    def test_one_reminder_is_singular(self):
-        result = lanes(invoices=[{"id": "i1", "status": "sent", "chase_count": 1}])
-        self.assertEqual(result["collections"]["state"], "1 reminder sent")
+        self.assertEqual(
+            lanes(invoices_chased=2, reminders=3)["collections"]["state"], "3 reminders sent"
+        )
 
     def test_waiting_on_a_human_outranks_having_produced(self):
         """What the user must act on beats what already happened."""
-        result = lanes(
-            quotes=[{"id": "q1"}],
-            approvals=[{"action_type": "send_quote", "status": "pending"}],
-        )
-        self.assertEqual(result["quote"]["tone"], "pending")
-        self.assertEqual(result["quote"]["state"], "1 awaiting approval")
+        quoting = lanes(quotes=1, pending_by_type={"send_quote": 1})["quote"]
+        self.assertEqual(quoting["tone"], "pending")
+        self.assertEqual(quoting["state"], "1 awaiting approval")
 
-    def test_decided_approvals_do_not_count_as_waiting(self):
-        result = lanes(
-            quotes=[{"id": "q1"}],
-            approvals=[
-                {"action_type": "send_quote", "status": "executed"},
-                {"action_type": "send_quote", "status": "rejected"},
-            ],
-        )
-        self.assertEqual(result["quote"]["waiting"], 0)
-        self.assertEqual(result["quote"]["tone"], "done")
-
-    def test_cost_and_calls_still_come_from_the_event_log(self):
+    def test_cost_and_calls_come_from_the_event_log(self):
         """Domain rows say whether a stage ran; the audit trail says what
         it cost. Both, not either."""
-        result = lanes(
-            opportunities=[{"id": "1", "fit_score": 60}],
-            events=[
-                {"tool_name": "score_fit", "cost_usd": "0.0012", "created_at": "2026-09-11T10:00:00+00:00"},
-                {"tool_name": "score_fit", "cost_usd": "0.0008", "created_at": "2026-09-11T10:01:00+00:00"},
-            ],
-        )
-        sourcing = result["sourcing"]
-        self.assertEqual(sourcing["calls"], 2)
-        self.assertAlmostEqual(sourcing["cost_usd"], 0.002, places=4)
-        self.assertEqual(sourcing["last_at"], "2026-09-11T10:01:00+00:00")
+        usage = [
+            {"tool_name": "draft_quote", "calls": 1, "cost_usd": 0.0012,
+             "last_at": "2026-09-11T10:00:00+00:00"},
+            {"tool_name": "draft_invoice", "calls": 2, "cost_usd": 0.0008,
+             "last_at": "2026-09-11T10:01:00+00:00"},
+        ]
+        quoting = lanes(usage, quotes=1)["quote"]
+        self.assertEqual(quoting["calls"], 3)
+        self.assertEqual(quoting["cost_usd"], 0.002)
+        self.assertEqual(quoting["last_at"], "2026-09-11T10:01:00+00:00")
 
 
 if __name__ == "__main__":

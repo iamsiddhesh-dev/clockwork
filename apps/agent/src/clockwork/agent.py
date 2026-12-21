@@ -17,9 +17,10 @@ from strands import Agent
 
 from .audit import AuditTrail
 from .context import run_context
-from .db import get_client
-from .ledger import record_usage, resolve_role, total_run_cost_usd
+from .db import connection
+from .ledger import record_usage, resolve_role
 from .models import Role, get_model
+from .repo import runs
 from .retry import orchestrator_retry_strategy
 from .tools import ALL_TOOLS
 
@@ -71,21 +72,13 @@ class AgentRun:
 
 
 def run_agent(trigger: Trigger) -> AgentRun:
-    client = get_client()
-
-    run_row = (
-        client.table("agent_run")
-        .insert(
-            {
-                "user_id": trigger.user_id,
-                "trigger_type": trigger.trigger_type,
-                "trigger_ref": trigger.trigger_ref,
-                "status": "running",
-            }
+    with connection() as conn:
+        run_id = runs.start(
+            conn,
+            user_id=trigger.user_id,
+            trigger_type=trigger.trigger_type,
+            trigger_ref=trigger.trigger_ref,
         )
-        .execute()
-    )
-    run_id = run_row.data[0]["id"]
 
     try:
         with run_context(user_id=trigger.user_id, run_id=run_id):
@@ -119,26 +112,16 @@ def run_agent(trigger: Trigger) -> AgentRun:
                 result = orchestrator(trigger.prompt)
             finally:
                 record_usage(user_id=trigger.user_id, run_id=run_id, role=role, model=model)
-            # Sum *all* model calls this run made, not just the orchestrator's
-            # own -- tool calls (qualify_lead, draft_reply, ...) invoke their
-            # own models and would otherwise be silently dropped from the
-            # run's reported cost. See ledger.total_run_cost_usd.
-            cost = total_run_cost_usd(run_id)
 
         outcome = str(result)
-        client.table("agent_run").update(
-            {
-                "status": "completed",
-                "completed_at": "now()",
-                "outcome": outcome,
-                "total_cost_usd": cost,
-            }
-        ).eq("id", run_id).execute()
+        with connection() as conn:
+            # The total is summed from the ledger, so it includes every tool's
+            # own model call and not just the orchestrator's.
+            cost = runs.complete(conn, run_id, user_id=trigger.user_id, outcome=outcome)
 
         return AgentRun(id=run_id, status="completed", outcome=outcome, total_cost_usd=cost)
 
     except Exception as exc:
-        client.table("agent_run").update(
-            {"status": "failed", "completed_at": "now()", "error": str(exc)}
-        ).eq("id", run_id).execute()
+        with connection() as conn:
+            runs.fail(conn, run_id, user_id=trigger.user_id, error=str(exc))
         raise

@@ -20,7 +20,8 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
-from .db import get_client
+from .db import connection
+from .repo import search as search_repo
 
 # Per entity, not overall -- a workspace with 200 opportunities should
 # not push its three invoices off the results.
@@ -38,9 +39,8 @@ class Hit:
 
 
 def _escape(term: str) -> str:
-    """PostgREST passes `%` and `_` straight into LIKE, so a user
-    searching for "50%" would otherwise match everything."""
-    return term.replace("%", r"\%").replace("_", r"\_")
+    """So a user searching for "50%" does not match everything."""
+    return term.replace("\\", r"\\").replace("%", r"\%").replace("_", r"\_")
 
 
 def search(user_id: str, query: str, *, limit_per_kind: int = PER_KIND) -> dict:
@@ -49,25 +49,30 @@ def search(user_id: str, query: str, *, limit_per_kind: int = PER_KIND) -> dict:
         # One character matches half the workspace and reads as noise.
         return {"query": term, "hits": [], "note": "Type at least two characters."}
 
-    client = get_client()
     pattern = f"%{_escape(term)}%"
     hits: list[Hit] = []
 
-    def rows(table: str, select: str, or_filter: str):
-        return (
-            client.table(table)
-            .select(select)
-            .eq("user_id", user_id)
-            .or_(or_filter)
-            .limit(limit_per_kind)
-            .execute()
-        ).data or []
+    with connection() as conn:
+        opportunities = search_repo.opportunities(
+            conn, user_id=user_id, pattern=pattern, limit=limit_per_kind
+        )
+        threads = search_repo.threads(
+            conn, user_id=user_id, pattern=pattern, limit=limit_per_kind
+        )
+        deals = search_repo.deals(
+            conn, user_id=user_id, pattern=pattern, limit=limit_per_kind
+        )
+        messages = search_repo.messages(
+            conn, user_id=user_id, pattern=pattern, limit=limit_per_kind
+        )
+        invoices = search_repo.invoices(
+            conn, user_id=user_id, pattern=pattern, limit=limit_per_kind
+        )
+        runs = search_repo.runs(
+            conn, user_id=user_id, pattern=pattern, limit=limit_per_kind
+        )
 
-    for row in rows(
-        "opportunity",
-        "id, title, author, fit_score, status, link_status",
-        f"title.ilike.{pattern},body.ilike.{pattern},author.ilike.{pattern}",
-    ):
+    for row in opportunities:
         hits.append(
             Hit(
                 kind="opportunity",
@@ -79,11 +84,7 @@ def search(user_id: str, query: str, *, limit_per_kind: int = PER_KIND) -> dict:
             )
         )
 
-    for row in rows(
-        "thread",
-        "id, contact_name, contact_email, channel",
-        f"contact_name.ilike.{pattern},contact_email.ilike.{pattern}",
-    ):
+    for row in threads:
         hits.append(
             Hit(
                 kind="thread",
@@ -95,11 +96,7 @@ def search(user_id: str, query: str, *, limit_per_kind: int = PER_KIND) -> dict:
             )
         )
 
-    for row in rows(
-        "deal",
-        "id, thread_id, intent, stage, estimated_value",
-        f"intent.ilike.{pattern},score_rationale.ilike.{pattern}",
-    ):
+    for row in deals:
         hits.append(
             Hit(
                 kind="deal",
@@ -115,7 +112,7 @@ def search(user_id: str, query: str, *, limit_per_kind: int = PER_KIND) -> dict:
     # looking for "the Stripe migration email" wants the conversation,
     # not a row id they cannot open.
     seen_threads = {h.id for h in hits if h.kind == "thread"}
-    for row in rows("message", "id, thread_id, body, direction", f"body.ilike.{pattern}"):
+    for row in messages:
         if row["thread_id"] in seen_threads:
             continue
         seen_threads.add(row["thread_id"])
@@ -130,7 +127,7 @@ def search(user_id: str, query: str, *, limit_per_kind: int = PER_KIND) -> dict:
             )
         )
 
-    for row in rows("invoice", "id, number, amount, currency, status", f"number.ilike.{pattern}"):
+    for row in invoices:
         hits.append(
             Hit(
                 kind="invoice",
@@ -142,7 +139,7 @@ def search(user_id: str, query: str, *, limit_per_kind: int = PER_KIND) -> dict:
             )
         )
 
-    for row in rows("agent_run", "id, trigger_type, outcome, status", f"outcome.ilike.{pattern}"):
+    for row in runs:
         outcome = " ".join((row.get("outcome") or "").split())
         hits.append(
             Hit(

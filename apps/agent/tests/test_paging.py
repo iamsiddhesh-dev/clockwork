@@ -2,7 +2,7 @@
 
 Both of these are tiny and both of them are the kind of tiny that breaks
 a screen outright. A page window is arithmetic that turns straight into a
-PostgREST `range` header: get it wrong by one and every page after the
+SQL `limit` and `offset`: get it wrong by one and every page after the
 first either repeats a row or skips one, silently. And an email that is
 normalised in one place and compared in another is how two workspaces end
 up claiming the same address behind a unique index that was supposed to
@@ -25,8 +25,8 @@ class TestPageWindow(unittest.TestCase):
         self.assertEqual(page_window(100_000, 0), (PAGE_MAX, 0))
 
     def test_a_zero_or_negative_limit_still_returns_a_page(self):
-        """`range(0, -1)` is not an empty page -- PostgREST answers it
-        with an error, so the list breaks rather than degrades."""
+        """A zero limit returns nothing and a negative one is an error, so
+        either would break the list rather than degrade it."""
         for limit in (0, -1, -50):
             with self.subTest(limit=limit):
                 self.assertEqual(page_window(limit, 0)[0], 1)
@@ -38,13 +38,6 @@ class TestPageWindow(unittest.TestCase):
         """Query params arrive as strings when the route is called
         directly rather than through FastAPI's coercion."""
         self.assertEqual(page_window("25", "50"), (25, 50))
-
-    def test_the_range_is_inclusive_on_both_ends(self):
-        """The one arithmetic mistake that matters: PostgREST's range is
-        inclusive, so a page of 20 starting at 40 ends at 59, not 60.
-        Ending at 60 returns 21 rows and drops one from the next page."""
-        limit, offset = page_window(20, 40)
-        self.assertEqual(offset + limit - 1, 59)
 
 
 class TestNormaliseEmail(unittest.TestCase):

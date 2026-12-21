@@ -26,13 +26,13 @@ The runner records what it applied in `schema_migrations`. It is meant for a new
 docker compose up --build
 ```
 
-This runs Postgres, the migrations, a PostgREST gateway standing in for Supabase, the API and the web app. `apps/agent/.env` must exist; only the model keys are needed from it. Postgres is published on port 54322, because an installed Postgres usually holds 5432.
+This runs Postgres, the migrations, the API and the web app. `apps/agent/.env` must exist; only the model keys are needed from it. Postgres is published on port 54322, because an installed Postgres usually holds 5432.
 
 ### 2. Backend
 
 ```bash
 cd apps/agent
-cp .env.example .env        # Supabase keys, DATABASE_URL, model keys
+cp .env.example .env        # DATABASE_URL, model keys
 python -m venv .venv && .venv/Scripts/activate
 pip install -r requirements.txt
 PYTHONPATH=src uvicorn clockwork.api:app --port 8000
@@ -72,13 +72,14 @@ cd apps/agent && PYTHONPATH=src python -m unittest discover -s tests -t .
 No network or database needed. The tests in `tests/integration` are skipped unless asked for; they run the API against the local stack and only ever connect to localhost:
 
 ```bash
-docker compose up -d --wait gateway
+docker compose run --rm migrate
 cd apps/agent && DB_TESTS=1 PYTHONPATH=src python -m unittest discover -s tests -t .
 ```
 
 CI runs both, plus `ruff`, `mypy` (reported, not yet enforced) and the web typecheck, lint and build. The tests cover:
 - approving, rejecting and paying: what each writes, that a failure part way writes nothing, and that simultaneous clicks act once
-- one workspace being unable to write into another
+- one workspace being unable to read or write another
+- what the dashboard and list routes return, and all table access staying in `repo/`
 - quote arithmetic, invoice numbering and payment-terms parsing
 - link classification, including not marking "applications close on 30 September" as closed
 - evidence verification and score caps
@@ -94,7 +95,7 @@ Two Vercel projects from this repository. Each needs the other's URL, so order m
 
 Apply pending migrations (`python scripts/migrate.py`) before deploying code that uses them.
 
-1. **Agent API.** New Project → import the repo → Root Directory `apps/agent`. Vercel detects FastAPI and loads `app.py`. Set `DATABASE_URL` (the **transaction** pooler string, port 6543), `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` and `GROQ_API_KEY` (plus `GEMINI_API_KEY` and `OPENROUTER_API_KEY` for fallback), deploy, and copy the URL.
+1. **Agent API.** New Project → import the repo → Root Directory `apps/agent`. Vercel detects FastAPI and loads `app.py`. Set `DATABASE_URL` (the **transaction** pooler string, port 6543) and `GROQ_API_KEY` (plus `GEMINI_API_KEY` and `OPENROUTER_API_KEY` for fallback), deploy, and copy the URL.
 2. **Web app.** New Project → same repo → Root Directory `apps/web`. Set `NEXT_PUBLIC_API_URL` to the API's URL and deploy. The build fails if it is missing or points at localhost.
 3. **Connect them.** In the API project, set `ALLOWED_ORIGINS` to the web app's URL and redeploy. Until then, browsers block the site's API calls.
 4. **The schedule.** Vercel has no always-on process, so the local timer doesn't run there.
@@ -105,7 +106,9 @@ Apply pending migrations (`python scripts/migrate.py`) before deploying code tha
 
 ## Implementation notes
 
-**Database access.** Writes that belong together go through `db.transaction()` and the functions in `repo/`, which take the connection and a required `user_id`. Other queries still use the Supabase REST client, one statement per request. Never call a model inside a transaction.
+**Database access.** The api talks to Postgres directly, through a pool. All SQL is in `repo/`, whose functions take a connection and a required `user_id`; `tests/test_data_access.py` fails on a query sent from anywhere else. Writes that belong together go through `db.transaction()`. Never call a model inside a transaction.
+
+**Rejecting a card.** Rejecting a quote or invoice card also voids its draft, so the deal can be quoted, or the quote invoiced, again. A voided invoice's number is not reused.
 
 **Approving.** Everything an approval does is one transaction. If it fails, nothing was written, the approval is still pending, and the failed attempt shows in Runs.
 
@@ -135,7 +138,7 @@ apps/agent/                FastAPI + the Strands agent
     audit.py               Strands hooks → agent_event
     auth.py                workspace identity (identifies, does not authenticate)
     clock.py               virtual clock; every time read goes through it
-    db.py                  postgres pool and transactions, and the REST client
+    db.py                  postgres pool and transactions
     evidence.py            evidence index, citation checks, score caps
     executor.py            performs an approval's action after a human approves
     greeting.py            who a message greets, decided in code
@@ -143,7 +146,7 @@ apps/agent/                FastAPI + the Strands agent
     importer.py            reads GitHub and a portfolio site into the profile
     ledger.py              model calls, token costs, daily spend cap
     models.py              model per role, and pricing
-    repo/                  SQL, one module per table; user_id always required
+    repo/                  all the SQL; user_id required
     retry.py               rate-limit retries
     runs.py                records button-started work as runs
     scheduler.py           finds due tasks and runs them

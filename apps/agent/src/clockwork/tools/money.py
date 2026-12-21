@@ -33,12 +33,12 @@ from strands import tool
 
 from ..clock import now as clock_now
 from ..context import current_user_id
-from ..db import Conn, connection, get_client, transaction
+from ..db import Conn, connection, transaction
 from ..greeting import apply_greeting, greeting_instruction, thread_greeting_source
 from ..ids import clean_id
 from ..ledger import invoke_model
 from ..models import Role
-from ..repo import NotFound, deals, invoices, quotes
+from ..repo import NotFound, deals, invoices, profiles, quotes, threads
 from ..schemas import QuoteDraft
 from .approvals import create_approval
 
@@ -61,11 +61,8 @@ INVOICE_CHASE_INTERVAL_DAYS = 7
 # ── helpers ─────────────────────────────────────────────────────────────
 
 
-def _load_profile(user_id: str) -> dict:
-    res = (
-        get_client().table("profile").select("*").eq("user_id", user_id).maybe_single().execute()
-    )
-    return (res.data if res else None) or {}
+def _load_profile(conn: Conn, user_id: str) -> dict:
+    return profiles.get(conn, user_id=user_id) or {}
 
 
 # Every client-facing prompt in this file ends with greeting_instruction(),
@@ -75,31 +72,14 @@ def _load_profile(user_id: str) -> dict:
 # the name is decided in code rather than left to the model.
 
 
-def _contact_name(thread_id: str, user_id: str) -> str | None:
+def _contact_name(conn: Conn, thread_id: str, user_id: str) -> str | None:
     """The contact's name if we were ever told one -- None for a deal that
     began as a pitch, whose stored contact is a company or posting title."""
-    res = (
-        get_client()
-        .table("thread")
-        .select("contact_name, channel")
-        .eq("id", thread_id)
-        .eq("user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    return thread_greeting_source(res.data if res else None)
+    return thread_greeting_source(threads.get(conn, thread_id, user_id=user_id))
 
 
-def _transcript(thread_id: str, user_id: str) -> str:
-    messages = (
-        get_client()
-        .table("message")
-        .select("direction, body")
-        .eq("thread_id", thread_id)
-        .eq("user_id", user_id)
-        .order("sent_at")
-        .execute()
-    ).data or []
+def _transcript(conn: Conn, thread_id: str, user_id: str) -> str:
+    messages = threads.messages(conn, thread_id, user_id=user_id)
     return "\n".join(f"[{m['direction']}] {m['body']}" for m in messages)
 
 
@@ -230,19 +210,11 @@ def _refuse_second_quote(conn: Conn, deal_id: str, user_id: str) -> None:
         )
 
 
-def _load_deal(deal_id: str, user_id: str) -> dict:
-    res = (
-        get_client()
-        .table("deal")
-        .select("*")
-        .eq("id", deal_id)
-        .eq("user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if not res or not res.data:
+def _load_deal(conn: Conn, deal_id: str, user_id: str) -> dict:
+    deal = deals.get(conn, deal_id, user_id=user_id)
+    if not deal:
         raise ValueError(f"deal {deal_id} not found")
-    return res.data
+    return deal
 
 
 # ── quote ───────────────────────────────────────────────────────────────
@@ -253,23 +225,23 @@ def draft_quote_for(deal_id: str) -> dict:
     deal_id = clean_id(deal_id)
     user_id = current_user_id()
 
-    deal = _load_deal(deal_id, user_id)
-    profile = _load_profile(user_id)
-    if not profile:
-        raise ValueError(
-            "No profile yet -- a quote has to be priced off your real rates, so there is "
-            "nothing to base one on."
-        )
-
-    # Checked before paying for a model call, and again below once the deal is
-    # locked: two clicks can both get past this one.
     with connection() as conn:
+        deal = _load_deal(conn, deal_id, user_id)
+        profile = _load_profile(conn, user_id)
+        if not profile:
+            raise ValueError(
+                "No profile yet -- a quote has to be priced off your real rates, so there is "
+                "nothing to base one on."
+            )
+        # Checked before paying for a model call, and again below once the
+        # deal is locked: two clicks can both get past this one.
         _refuse_second_quote(conn, deal_id, user_id)
+        contact = _contact_name(conn, deal["thread_id"], user_id)
+        transcript = _transcript(conn, deal["thread_id"], user_id)
 
     rates = profile.get("rates") or {}
     currency = rates.get("currency") or "USD"
     payment_terms = profile.get("payment_terms") or f"Net {DEFAULT_TERMS_DAYS}"
-    contact = _contact_name(deal["thread_id"], user_id)
 
     result = invoke_model(
         Role.WRITER,
@@ -289,7 +261,7 @@ def draft_quote_for(deal_id: str) -> dict:
             f"{deal.get('score_rationale') or 'no rationale'}\n"
             f"Earlier value estimate: {deal.get('estimated_value')}\n\n"
             "THE CONVERSATION\n"
-            f"{_transcript(deal['thread_id'], user_id) or '(no messages logged)'}\n\n"
+            f"{transcript or '(no messages logged)'}\n\n"
             "Price this work."
         ),
         system_prompt=(
@@ -387,9 +359,9 @@ def draft_invoice_for(quote_id: str) -> dict:
     approval. Nothing is sent."""
     quote_id = clean_id(quote_id)
     user_id = current_user_id()
-    profile = _load_profile(user_id)
 
     with transaction() as conn:
+        profile = _load_profile(conn, user_id)
         # Locked, so a second click waits and then finds the invoice below.
         try:
             quote = quotes.lock(conn, quote_id, user_id=user_id)
@@ -501,19 +473,10 @@ def chase_payment_for(invoice_id: str) -> dict:
     chase -- which is the correct outcome most of the time."""
     invoice_id = clean_id(invoice_id)
     user_id = current_user_id()
-    client = get_client()
-
-    res = (
-        client.table("invoice")
-        .select("*")
-        .eq("id", invoice_id)
-        .eq("user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if not res or not res.data:
+    with connection() as conn:
+        invoice = invoices.get(conn, invoice_id, user_id=user_id)
+    if not invoice:
         raise ValueError(f"invoice {invoice_id} not found")
-    invoice = res.data
 
     if invoice["status"] != "sent":
         # paid / void / still a draft -- all of them mean "do not chase".
@@ -535,10 +498,11 @@ def chase_payment_for(invoice_id: str) -> dict:
             "reason": f"invoice {invoice['number']} isn't due yet ({abs(days_overdue)} days to go)",
         }
 
-    profile = _load_profile(user_id)
-    deal = _load_deal(invoice["deal_id"], user_id)
     stage = CHASE_LADDER[min(invoice["chase_count"], len(CHASE_LADDER) - 1)]
-    contact = _contact_name(deal["thread_id"], user_id)
+    with connection() as conn:
+        profile = _load_profile(conn, user_id)
+        deal = _load_deal(conn, invoice["deal_id"], user_id)
+        contact = _contact_name(conn, deal["thread_id"], user_id)
 
     result = invoke_model(
         Role.WRITER,

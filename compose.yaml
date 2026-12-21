@@ -1,6 +1,4 @@
-# local stack. postgrest behind nginx stands in for supabase for the queries still sent over rest.
-# the keys below are throwaway dev values signed with the jwt secret; they protect nothing.
-x-jwt-secret: &jwt_secret clockwork-local-dev-secret-at-least-32-chars
+# local stack: postgres, the migrations, the api and the web app.
 
 services:
   db:
@@ -28,33 +26,14 @@ services:
     depends_on:
       db: {condition: service_healthy}
 
-  rest:
-    image: postgrest/postgrest:v12.2.3
-    environment:
-      PGRST_DB_URI: postgresql://postgres:postgres@db:5432/postgres
-      PGRST_DB_SCHEMAS: public
-      PGRST_DB_ANON_ROLE: anon
-      PGRST_JWT_SECRET: *jwt_secret
-    depends_on:
-      migrate: {condition: service_completed_successfully}
-
-  gateway:
-    image: nginx:1.27-alpine
-    volumes:
-      - ./infra/nginx.conf:/etc/nginx/conf.d/default.conf:ro
-    ports: ["54321:80"]
-    depends_on: [rest]
-
   api:
     build: ./apps/agent
     env_file: ./apps/agent/.env
     environment:
       DATABASE_URL: postgresql://postgres:postgres@db:5432/postgres # over any value in .env
-      SUPABASE_URL: http://gateway
-      SUPABASE_ANON_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6ImxvY2FsIiwiZXhwIjo0MTAyNDQ0ODAwfQ.iE0oY1qCFYxSbHU0HTUMVLt_b1lOzGmEiL6Bq4yQCaU
-      SUPABASE_SERVICE_ROLE_KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIiwiaXNzIjoibG9jYWwiLCJleHAiOjQxMDI0NDQ4MDB9.a8S6QxJ7SGwvGIvss1azLaCK86A7020V-XWROcLfavk
     ports: ["8000:8000"]
-    depends_on: [gateway]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
 
   web:
     build:

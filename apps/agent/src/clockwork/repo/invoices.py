@@ -60,6 +60,17 @@ def numbers(conn: Conn, *, user_id: str) -> list[dict]:
     return conn.execute("select number from invoice where user_id = %s", [user_id]).fetchall()
 
 
+def void_draft(conn: Conn, invoice_id: str, *, user_id: str) -> None:
+    """Close an invoice that will never be sent. Its number stays taken."""
+    conn.execute(
+        """
+        update invoice set status = 'void', updated_at = now()
+        where id = %s and user_id = %s and status = 'draft'
+        """,
+        [invoice_id, user_id],
+    )
+
+
 def mark_sent(conn: Conn, invoice_id: str, *, user_id: str) -> dict:
     return one(
         conn,
@@ -95,3 +106,15 @@ def record_chase(conn: Conn, invoice_id: str, *, user_id: str) -> None:
         {"id": invoice_id, "user_id": user_id},
         what="invoice", row_id=invoice_id,
     )
+
+
+def get(conn: Conn, invoice_id: str, *, user_id: str) -> dict | None:
+    return conn.execute(
+        "select * from invoice where id = %s and user_id = %s", [invoice_id, user_id]
+    ).fetchone()
+
+
+def newest_first(conn: Conn, *, user_id: str) -> list[dict]:
+    return conn.execute(
+        "select * from invoice where user_id = %s order by created_at desc, id", [user_id]
+    ).fetchall()

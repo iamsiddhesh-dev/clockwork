@@ -1,17 +1,17 @@
 """The conversation tools: a message arrives -> deal created, scored, reply
-drafted -> appears in the Approval Inbox. All hit real Postgres (via
-Supabase); no mocked data.
+drafted -> appears in the Approval Inbox. All hit real Postgres; no mocked
+data.
 """
 
 from strands import tool
 
 from ..context import current_user_id
-from ..db import connection, get_client, transaction
+from ..db import connection, transaction
 from ..greeting import apply_greeting, greeting_instruction, thread_greeting_source
 from ..ids import clean_id
 from ..ledger import invoke_model
 from ..models import Role
-from ..repo import NotFound, threads
+from ..repo import NotFound, deals, profiles, threads
 from ..schemas import ExtractedRequirements, LeadScore
 from .approvals import create_approval
 from .scheduling import write_task
@@ -30,30 +30,13 @@ def recall(query: str) -> dict:
             contract work" or "past clients in fintech".
     """
     user_id = current_user_id()
-    client = get_client()
-
-    profile_res = (
-        client.table("profile").select("*").eq("user_id", user_id).maybe_single().execute()
-    )
-    deals_res = (
-        client.table("deal")
-        .select("id, intent, stage, estimated_value")
-        .eq("user_id", user_id)
-        .in_("stage", ["won", "lost"])
-        .execute()
-    )
+    with connection() as conn:
+        profile = profiles.get(conn, user_id=user_id)
+        past_deals = deals.closed(conn, user_id=user_id)
 
     return {
         "status": "success",
-        "content": [
-            {
-                "json": {
-                    "profile": profile_res.data if profile_res else None,
-                    "past_deals": deals_res.data or [],
-                    "query": query,
-                }
-            }
-        ],
+        "content": [{"json": {"profile": profile, "past_deals": past_deals, "query": query}}],
     }
 
 
@@ -66,35 +49,13 @@ def get_thread(thread_id: str) -> dict:
     """
     thread_id = clean_id(thread_id)
     user_id = current_user_id()
-    client = get_client()
-
-    thread_res = (
-        client.table("thread")
-        .select("*")
-        .eq("id", thread_id)
-        .eq("user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    messages_res = (
-        client.table("message")
-        .select("*")
-        .eq("thread_id", thread_id)
-        .eq("user_id", user_id)
-        .order("sent_at")
-        .execute()
-    )
+    with connection() as conn:
+        thread = threads.get(conn, thread_id, user_id=user_id)
+        messages = threads.messages(conn, thread_id, user_id=user_id)
 
     return {
         "status": "success",
-        "content": [
-            {
-                "json": {
-                    "thread": thread_res.data if thread_res else None,
-                    "messages": messages_res.data or [],
-                }
-            }
-        ],
+        "content": [{"json": {"thread": thread, "messages": messages}}],
     }
 
 
@@ -165,14 +126,10 @@ def qualify_lead(deal_id: str) -> dict:
     """
     deal_id = clean_id(deal_id)
     user_id = current_user_id()
-    client = get_client()
-
-    deal_res = (
-        client.table("deal").select("*").eq("id", deal_id).eq("user_id", user_id).maybe_single().execute()
-    )
-    if not deal_res or not deal_res.data:
+    with connection() as conn:
+        deal = deals.get(conn, deal_id, user_id=user_id)
+    if not deal:
         return {"status": "error", "content": [{"text": f"deal {deal_id} not found"}]}
-    deal = deal_res.data
 
     thread = get_thread(deal["thread_id"])
     messages = thread["content"][0]["json"]["messages"]
@@ -186,16 +143,16 @@ def qualify_lead(deal_id: str) -> dict:
     )
     score: LeadScore = result.structured_output
 
-    update = {
-        "score": score.score,
-        "score_rationale": score.rationale,
-        "estimated_value": score.estimated_value,
-        "stage": "qualified" if deal["stage"] == "new" else deal["stage"],
-    }
-    if not deal.get("intent"):
-        update["intent"] = score.intent
-
-    client.table("deal").update(update).eq("id", deal_id).eq("user_id", user_id).execute()
+    with connection() as conn:
+        deals.qualify(
+            conn,
+            deal_id,
+            user_id=user_id,
+            score=score.score,
+            rationale=score.rationale,
+            estimated_value=score.estimated_value,
+            intent=score.intent,
+        )
 
     return {"status": "success", "content": [{"json": score.model_dump()}]}
 

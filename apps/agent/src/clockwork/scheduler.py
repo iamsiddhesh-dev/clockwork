@@ -17,13 +17,14 @@ Two callers:
 """
 
 import time
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from psycopg import OperationalError
 
 from .agent import Trigger, run_agent
 from .clock import now as clock_now
-from .db import get_client
+from .db import connection
+from .repo import approvals, opportunities, quotes, tasks
 
 # Shared with the retry helper on purpose: both need to see through
 # Strands' EventLoopException wrapper, and two copies of that logic is
@@ -50,67 +51,26 @@ def _thread_for_quote(quote_id: str, user_id: str) -> str | None:
     """A quote points at a deal, and the conversation lives on the deal's
     thread. Resolved here rather than carried on the task payload so a
     task written before the deal moved still finds the right thread."""
-    client = get_client()
-    quote = (
-        client.table("quote")
-        .select("deal_id")
-        .eq("id", quote_id)
-        .eq("user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if not quote or not quote.data:
-        return None
-    deal = (
-        client.table("deal")
-        .select("thread_id")
-        .eq("id", quote.data["deal_id"])
-        .maybe_single()
-        .execute()
-    )
-    return deal.data["thread_id"] if deal and deal.data else None
+    with connection() as conn:
+        return quotes.thread_of(conn, quote_id, user_id=user_id)
 
 
 def _thread_for_opportunity(opportunity_id: str, user_id: str) -> str | None:
     """The conversation an approved pitch opened. Approving a pitch links
     the opportunity to a deal, and the deal to its thread; a pitch that was
     never approved has neither, because nothing went out."""
-    client = get_client()
-    opp = (
-        client.table("opportunity")
-        .select("deal_id")
-        .eq("id", opportunity_id)
-        .eq("user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if not opp or not opp.data or not opp.data.get("deal_id"):
-        return None
-    deal = (
-        client.table("deal")
-        .select("thread_id")
-        .eq("id", opp.data["deal_id"])
-        .maybe_single()
-        .execute()
-    )
-    return deal.data["thread_id"] if deal and deal.data else None
+    with connection() as conn:
+        return opportunities.thread_of(conn, opportunity_id, user_id=user_id)
 
 
 def _has_pending_reply(thread_id: str, user_id: str) -> bool:
-    """Whether a reply drafted on this conversation is still waiting for a
-    human decision."""
-    res = (
-        get_client()
-        .table("approval")
-        .select("id")
-        .eq("user_id", user_id)
-        .eq("status", "pending")
-        .eq("action_type", "send_email")
-        .eq("payload->>thread_id", thread_id)
-        .limit(1)
-        .execute()
-    )
-    return bool(res.data)
+    with connection() as conn:
+        return approvals.has_pending_reply(conn, user_id=user_id, thread_id=thread_id)
+
+
+def _set_status(task: dict, status: str) -> None:
+    with connection() as conn:
+        tasks.set_status(conn, task["id"], user_id=task["user_id"], status=status)
 
 
 def _run_payment_check(task: dict) -> dict:
@@ -123,7 +83,6 @@ def _run_payment_check(task: dict) -> dict:
     dash characters, the lookup found nothing, and no reminder was drafted
     for an invoice that was overdue.
     """
-    client = get_client()
     task_id = task["id"]
     try:
         with manual_run(
@@ -150,7 +109,7 @@ def _run_payment_check(task: dict) -> dict:
     except Exception as exc:
         return _task_failed(task, exc)
 
-    client.table("task").update({"status": "done"}).eq("id", task_id).execute()
+    _set_status(task, "done")
     return {
         "task_id": task_id,
         "kind": task["kind"],
@@ -162,42 +121,9 @@ def _run_payment_check(task: dict) -> dict:
     }
 
 
-def _pending_tasks() -> list[dict]:
-    res = get_client().table("task").select("*").eq("status", "pending").execute()
-    return res.data or []
-
-
-def _is_due(task: dict) -> bool:
-    due_at = datetime.fromisoformat(task["due_at"])
-    return due_at <= clock_now(task["user_id"])
-
-
-def _claim(task_id: str) -> bool:
-    """Atomically flip a task from pending to running -- only succeeds if
-    it was still pending. Two overlapping tick calls (the background poll
-    landing at the same moment as a manual /clock/advance, say) would
-    otherwise both grab the same due task and run it twice, duplicating
-    whatever it does (confirmed in testing: produced two duplicate nudge
-    approvals for one follow-up). The conditional `.eq("status",
-    "pending")` is the compare in compare-and-swap -- postgrest only
-    updates rows matching *both* filters, so at most one caller's update
-    actually changes a row."""
-    result = (
-        get_client()
-        .table("task")
-        .update({"status": "running"})
-        .eq("id", task_id)
-        .eq("status", "pending")
-        .execute()
-    )
-    return bool(result.data)
-
-
 def _run_task(task: dict) -> dict:
-    client = get_client()
     task_id = task["id"]
     original_due_at = task["due_at"]
-    client.table("task").update({"attempts": task["attempts"] + 1}).eq("id", task_id).execute()
 
     reason = (task.get("payload") or {}).get("reason", "no reason recorded")
 
@@ -211,7 +137,7 @@ def _run_task(task: dict) -> dict:
         # known without spending a model call to say so.
         thread_id = _thread_for_opportunity(task["subject_id"], task["user_id"])
         if thread_id is None:
-            client.table("task").update({"status": "done"}).eq("id", task_id).execute()
+            _set_status(task, "done")
             return {
                 "task_id": task_id,
                 "kind": task["kind"],
@@ -240,10 +166,9 @@ def _run_task(task: dict) -> dict:
             else None
         )
         if thread_id and _has_pending_reply(thread_id, task["user_id"]):
-            due = clock_now(task["user_id"]) + timedelta(days=RECHECK_DAYS)
-            client.table("task").update({"status": "pending", "due_at": due.isoformat()}).eq(
-                "id", task_id
-            ).execute()
+            with connection() as conn:
+                due = clock_now(task["user_id"], conn) + timedelta(days=RECHECK_DAYS)
+                tasks.defer(conn, task_id, user_id=task["user_id"], due_at=due)
             return {
                 "task_id": task_id,
                 "kind": task["kind"],
@@ -330,9 +255,10 @@ def _run_task(task: dict) -> dict:
         # If that happened, the row is already correctly 'pending' with
         # the new date; blindly stamping 'done' here would clobber that
         # reschedule. Only mark done when nothing moved the due date.
-        current = client.table("task").select("due_at").eq("id", task_id).maybe_single().execute()
-        if not current or not current.data or current.data["due_at"] == original_due_at:
-            client.table("task").update({"status": "done"}).eq("id", task_id).execute()
+        with connection() as conn:
+            tasks.finish_unless_rearmed(
+                conn, task_id, user_id=task["user_id"], due_at=original_due_at
+            )
         return {
             "task_id": task_id,
             "kind": task["kind"],
@@ -352,8 +278,8 @@ _TRANSIENT_MARKERS = ("Gateway Timeout", "'code': 502", "'code': 503", "'code': 
 def _transient_error(exc: BaseException) -> BaseException | None:
     """A rate limit, or a database/network hiccup worth trying again.
 
-    A live payment check failed on a single Supabase "504 Gateway Timeout";
-    the same call succeeded two seconds later. Treated like a rate limit:
+    A live payment check once failed on a single "504 Gateway Timeout"; the
+    same call succeeded two seconds later. Treated like a rate limit:
     requeued, not given up on.
     """
     rate_limit_exc = root_rate_limit_error(exc)
@@ -367,7 +293,6 @@ def _transient_error(exc: BaseException) -> BaseException | None:
 
 
 def _task_failed(task: dict, exc: Exception) -> dict:
-    client = get_client()
     task_id = task["id"]
     rate_limit_exc = _transient_error(exc)
     if rate_limit_exc is not None:
@@ -385,7 +310,7 @@ def _task_failed(task: dict, exc: Exception) -> dict:
         # retrying forever.
         current_attempts = task["attempts"] + 1
         if current_attempts < MAX_TASK_ATTEMPTS:
-            client.table("task").update({"status": "pending"}).eq("id", task_id).execute()
+            _set_status(task, "pending")
             return {
                 "task_id": task_id,
                 "kind": task["kind"],
@@ -393,31 +318,35 @@ def _task_failed(task: dict, exc: Exception) -> dict:
                 "attempts": current_attempts,
                 "error": str(rate_limit_exc),
             }
-        client.table("task").update({"status": "failed"}).eq("id", task_id).execute()
+        _set_status(task, "failed")
         return {
             "task_id": task_id,
             "kind": task["kind"],
             "error": f"gave up after {current_attempts} attempts: {rate_limit_exc}",
         }
 
-    client.table("task").update({"status": "failed"}).eq("id", task_id).execute()
+    _set_status(task, "failed")
     return {"task_id": task_id, "kind": task["kind"], "error": str(exc)}
+
+
+def _claim(task: dict) -> bool:
+    """Only one of two overlapping ticks gets a task: without this, a poll
+    landing with a manual /clock/advance ran the same follow-up twice and
+    produced two approval cards."""
+    with connection() as conn:
+        return tasks.claim(conn, task["id"], user_id=task["user_id"])
 
 
 def tick(user_id: str) -> list[dict]:
     """Run every due task belonging to one user."""
-    return [
-        _run_task(task)
-        for task in _pending_tasks()
-        if task["user_id"] == user_id and _is_due(task) and _claim(task["id"])
-    ]
+    with connection() as conn:
+        found = tasks.due(conn, user_id=user_id)
+    return [_run_task(task) for task in found if _claim(task)]
 
 
 def tick_all_due(limit: int | None = None) -> list[dict]:
-    """Run due tasks, for whichever user they belong to. Due-ness is
-    checked per task against that task's own user's clock -- offsets are
-    per-user (app_setting.clock_offset_seconds), not a single global
-    `now`, so this can't be a single WHERE due_at <= now() query.
+    """Run due tasks, for whichever user they belong to, each by that user's
+    own clock (app_setting.clock_offset_seconds).
 
     `limit` caps how many tasks one call claims. It exists for serverless
     hosting, where a request is killed at a hard deadline: a task claimed
@@ -426,10 +355,12 @@ def tick_all_due(limit: int | None = None) -> list[dict]:
     leaves the rest `pending` for the next call, which is exactly where a
     task that has not started belongs.
     """
+    with connection() as conn:
+        found = tasks.due_across_workspaces(conn)
     fired: list[dict] = []
-    for task in _pending_tasks():
+    for task in found:
         if limit is not None and len(fired) >= limit:
             break
-        if _is_due(task) and _claim(task["id"]):
+        if _claim(task):
             fired.append(_run_task(task))
     return fired
