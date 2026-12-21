@@ -21,6 +21,19 @@ export const API_URL = (process.env.NEXT_PUBLIC_API_URL?.trim() || "http://local
   "",
 );
 
+/**
+ * The address to fetch from, wherever this code is running.
+ *
+ * Pages rendered by the Next server use `API_INTERNAL_URL` when it is set,
+ * for a setup where that server cannot reach the API at the browser's
+ * address: under docker compose, localhost inside the web container is the
+ * web container. It is read at run time and never reaches the browser.
+ */
+export function apiBase(): string {
+  const internal = typeof window === "undefined" ? process.env.API_INTERNAL_URL?.trim() : undefined;
+  return internal ? internal.replace(/\/+$/, "") : API_URL;
+}
+
 export type Approval = {
   id: string;
   user_id: string;
@@ -400,7 +413,7 @@ const READ_RETRY_DELAYS_MS = [700, 1800];
 async function request(path: string, account: string, init?: RequestInit) {
   const method = (init?.method ?? "GET").toUpperCase();
   const send = () =>
-    fetch(`${API_URL}${path}`, {
+    fetch(`${apiBase()}${path}`, {
       ...init,
       headers: {
         "Content-Type": "application/json",
