@@ -169,6 +169,12 @@ class RejectedDraftTest(DatabaseTest):
         self.assertEqual(self.row("quote", id=first["quote_id"])["status"], "void")
         self.assertEqual(self.row("quote", id=again.json()["quote_id"])["status"], "draft")
 
+    def test_the_trace_records_a_rejection_as_one(self):
+        card = self.approval(self.me, "send_quote")
+        self.assertEqual(self.post(f"/approvals/{card}/reject").status_code, 200)
+        step = self.row("agent_event", user_id=self.me)
+        self.assertEqual(step["tool_name"], "reject_send_quote")
+
     def test_a_quote_can_be_invoiced_again_after_its_invoice_is_rejected(self):
         quote = self.quote(self.me, self.deal, status="accepted", line_items=LINES)
         first = self.post(f"/quotes/{quote}/invoice").json()
