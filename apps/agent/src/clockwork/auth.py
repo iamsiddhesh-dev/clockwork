@@ -14,7 +14,8 @@ not bring a deleted workspace back.
 
 Three routes take no token: `/health`, the public intake form
 (`/intake/{account_id}`, which strangers post to) and `/tasks/tick`, which
-takes the cron secret instead.
+takes the cron secret instead. The intake form's queries run as the workspace
+its link names, so row level security still confines them to that one.
 """
 
 import logging
@@ -28,9 +29,10 @@ from uuid import UUID
 import httpx
 import jwt
 from fastapi import Depends, Header, HTTPException
+from starlette.concurrency import run_in_threadpool
 
 from .config import settings
-from .db import connection, transaction
+from .db import as_service, as_user, bind_user, connection, run_alone, transaction
 from .repo import accounts
 
 log = logging.getLogger(__name__)
@@ -159,29 +161,37 @@ def current_caller(authorization: str | None = Header(default=None)) -> Caller:
     return verify(token.strip())
 
 
-def get_current_user_id(caller: Caller = Depends(current_caller)) -> str:
+async def get_current_user_id(caller: Caller = Depends(current_caller)) -> str:
     """FastAPI dependency for ordinary routes: the caller's workspace id.
 
     One statement, which also notes the visit. A workspace that does not
     exist (deleted, or never made) is a 401, so the web app signs out rather
     than showing empty screens.
+
+    Then every database block for the rest of the request runs as this
+    workspace (`db.bind_user`). Async on purpose: a sync dependency runs on a
+    worker thread with a copy of the request's context, so a scope set there
+    would never reach the route.
     """
-    with connection() as conn:
-        found = accounts.visit(conn, user_id=caller.user_id)
-    if not found:
+    if not await run_in_threadpool(_visit, caller.user_id):
         raise HTTPException(401, "No workspace for this sign-in")
+    bind_user(caller.user_id)
     return caller.user_id
+
+
+def _visit(user_id: str) -> bool:
+    return bool(run_alone(user_id, accounts.visit(user_id=user_id)))
 
 
 def ensure_account(caller: Caller) -> bool:
     """Make the caller's workspace if it is not there. True if it was made."""
-    with connection() as conn:
+    with as_user(caller.user_id), connection() as conn:
         return accounts.create(conn, user_id=caller.user_id)
 
 
 def get_account(caller: Caller) -> dict:
     """The workspace row and who it belongs to -- what Settings shows."""
-    with connection() as conn:
+    with as_user(caller.user_id), connection() as conn:
         account = accounts.get(conn, user_id=caller.user_id)
     if not account:
         raise HTTPException(401, "No workspace for this sign-in")
@@ -196,8 +206,11 @@ def delete_account(user_id: str) -> None:
     runs, events, approvals, tasks, ledger, settings, sources, opportunities,
     quotes and invoices with it. The auth user goes in the same transaction:
     "delete my account" that leaves the email signed up is not a delete.
+
+    As the service: the workspace role may not touch auth.users. The id is
+    the verified caller's own.
     """
-    with transaction() as conn:
+    with as_service(), transaction() as conn:
         accounts.delete(conn, user_id=user_id)
 
 
@@ -209,18 +222,26 @@ def _valid_uuid(value: object) -> bool:
         return False
 
 
-def require_workspace(account_id: str) -> str:
-    """For the public intake form: the workspace a link names, or 404.
+async def intake_workspace(user_id: str) -> str:
+    """FastAPI dependency for the public intake form: the workspace its link
+    names, or 404. The rest of the request runs as that workspace, so what a
+    stranger's message sets off stays inside it.
 
     The shape check runs first: a malformed id would otherwise reach postgres
     and come back as a 500 about invalid UUID syntax.
     """
-    if not account_id or not _valid_uuid(account_id):
+    if not user_id or not _valid_uuid(user_id):
         raise HTTPException(404, "No such workspace")
-    with connection() as conn:
-        if not accounts.exists(conn, user_id=account_id):
-            raise HTTPException(404, "No such workspace")
-    return str(UUID(account_id))
+    user_id = str(UUID(user_id))
+    if not await run_in_threadpool(_exists, user_id):
+        raise HTTPException(404, "No such workspace")
+    bind_user(user_id)
+    return user_id
+
+
+def _exists(user_id: str) -> bool:
+    with as_user(user_id), connection() as conn:
+        return accounts.exists(conn, user_id=user_id)
 
 
 def cron_authorized(authorization: str | None, secret: str | None) -> bool:

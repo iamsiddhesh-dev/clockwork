@@ -11,7 +11,7 @@ import logging
 from typing import Any
 
 from ..clock import now as clock_now
-from ..db import connection
+from ..db import Conn, connection
 from ..repo import opportunities
 from ..repo import sources as source_repo
 from .base import RawOpportunity, SourceAdapter
@@ -34,16 +34,21 @@ DEFAULT_SOURCES = [
 ]
 
 
-def ensure_sources(user_id: str) -> list[dict]:
+def ensure_sources(user_id: str, conn: Conn | None = None) -> list[dict]:
     """Give a user the default feed set if they have none yet, and return
     their sources. Called before every sync so a fresh account works
-    without a separate setup step."""
-    with connection() as conn:
-        existing = source_repo.list_all(conn, user_id=user_id)
-        if existing:
-            return existing
-        source_repo.add(conn, user_id=user_id, sources=DEFAULT_SOURCES)
-        return source_repo.list_all(conn, user_id=user_id)
+    without a separate setup step.
+
+    Pass `conn` to share a block with other reads: each block a workspace
+    opens costs a BEGIN and a COMMIT."""
+    if conn is None:
+        with connection() as own:
+            return ensure_sources(user_id, own)
+    existing = source_repo.list_all(conn, user_id=user_id)
+    if existing:
+        return existing
+    source_repo.add(conn, user_id=user_id, sources=DEFAULT_SOURCES)
+    return source_repo.list_all(conn, user_id=user_id)
 
 
 def _upsert_opportunities(user_id: str, source_id: str, items: list[RawOpportunity]) -> int:

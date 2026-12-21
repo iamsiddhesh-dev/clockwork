@@ -26,3 +26,6 @@ in process against the supabase database (ap-south-1, transaction pooler), 5 thr
 locally the first version took 68 ms. the inserts did not depend on each other except through ids the server made; making the ids in python lets psycopg's pipeline send them together. `wire.py` counts statements inside a pipeline as it counts any other, so its count (35) is not the round trips here; the wall time is the measure.
 
 the whole click in a browser, once: production build of the web app and the api on this laptop, local postgres, supabase's hosted auth for the anonymous sign-in. 2.3 s from the click to the overview url; its data had loaded by the next check, 3 s later (not timed more closely). one sample on a cold local server; worth timing again on the deployed apps.
+
+## on the deployed apps
+2026-12-21, after deploying: the web app and the api on vercel, the database and auth on supabase. one click on "try the demo" took 2.9 s to the overview url, with the seeded numbers already on the page (rendered on the server). one sample.

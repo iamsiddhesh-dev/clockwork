@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from psycopg import OperationalError
 
-from clockwork import scheduler
+from clockwork import db, scheduler
 from clockwork.context import run_context
 from clockwork.ledger import record_usage, resolve_role, spent_today_usd
 from clockwork.models import Role
@@ -167,6 +167,10 @@ def posting(external_id: str, title: str) -> RawOpportunity:
 
 
 class SourcingTest(ReadTest):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(db.as_user(self.me))  # as the request that calls these
+
     def feeds(self, **adapters):
         return patch.dict(ADAPTERS, adapters)
 
@@ -304,6 +308,10 @@ class ToolTest(ReadTest):
 
 
 class RunRecordTest(ReadTest):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(db.as_user(self.me))  # as the request that calls these
+
     def usage(self, *calls):
         return SimpleNamespace(
             usage=lambda: [

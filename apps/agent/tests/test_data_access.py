@@ -1,4 +1,5 @@
-"""Table access stays in repo/, and every query there names a workspace.
+"""Table access stays in repo/, every query there names a workspace, and only
+the scheduler's search and workspace deletion bypass row level security.
 
 Read from the source, so it needs no database and cannot be skipped.
 """
@@ -20,6 +21,13 @@ WITHOUT_USER_ID = {
     "page",  # helpers, given a whole statement and its params
     "one",
     "tasks.due_across_workspaces",
+}
+
+#: The only functions that may run as the table owner, past row level
+#: security (docs/adr/0007-row-level-security.md).
+AS_SERVICE = {
+    "scheduler.py tick_all_due",  # finds due tasks in every workspace
+    "auth.py delete_account",  # removes the sign-in from auth.users too
 }
 
 
@@ -74,6 +82,21 @@ class TestDataAccess(unittest.TestCase):
                 if "user_id" not in required and name not in WITHOUT_USER_ID:
                     missing.append(name)
         self.assertEqual(missing, [], "add a required keyword-only user_id")
+
+    def test_only_the_allowed_functions_bypass_row_level_security(self):
+        found = set()
+        for path, tree in parsed(SRC.rglob("*.py")):
+            if path == SRC / "db.py":
+                continue
+            for fn in ast.walk(tree):
+                if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                for node in ast.walk(fn):
+                    called = node.func if isinstance(node, ast.Call) else None
+                    name = getattr(called, "id", None) or getattr(called, "attr", None)
+                    if name == "as_service":
+                        found.add(f"{path.relative_to(SRC).as_posix()} {fn.name}")
+        self.assertEqual(found, AS_SERVICE)
 
 
 if __name__ == "__main__":

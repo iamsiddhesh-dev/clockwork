@@ -93,6 +93,9 @@ class ToolTest(DatabaseTest):
             subject_id=thread, due_at="2099-01-01T00:00:00Z",
             idempotency_key=f"follow_up:thread:{thread}",
         )
-        result = schedule_task("follow_up", "thread", thread, 1, "mine")
-        self.assertEqual(str(self.row("task", id=task)["user_id"]), self.other)
-        self.assertEqual(result["status"], "error")
+        before = self.row("task", id=task)
+        schedule_task("follow_up", "thread", thread, 1, "mine")
+        self.assertEqual(self.row("task", id=task), before)
+        # Same key, but this workspace's own row: the two never meet.
+        mine = self.row("task", user_id=self.me)
+        self.assertNotEqual(str(mine["id"]), task)

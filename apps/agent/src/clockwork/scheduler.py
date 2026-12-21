@@ -23,7 +23,7 @@ from psycopg import OperationalError
 
 from .agent import Trigger, run_agent
 from .clock import now as clock_now
-from .db import connection
+from .db import as_service, as_user, connection
 from .repo import approvals, opportunities, quotes, tasks
 
 # Shared with the retry helper on purpose: both need to see through
@@ -339,9 +339,10 @@ def _claim(task: dict) -> bool:
 
 def tick(user_id: str) -> list[dict]:
     """Run every due task belonging to one user."""
-    with connection() as conn:
-        found = tasks.due(conn, user_id=user_id)
-    return [_run_task(task) for task in found if _claim(task)]
+    with as_user(user_id):
+        with connection() as conn:
+            found = tasks.due(conn, user_id=user_id)
+        return [_run_task(task) for task in found if _claim(task)]
 
 
 def tick_all_due(limit: int | None = None) -> list[dict]:
@@ -354,13 +355,17 @@ def tick_all_due(limit: int | None = None) -> list[dict]:
     comes back to mark it done or failed. Claiming only as many as fit
     leaves the rest `pending` for the next call, which is exactly where a
     task that has not started belongs.
+
+    Only the search spans workspaces, so only it runs as the service. Each
+    task then runs as the workspace it belongs to.
     """
-    with connection() as conn:
+    with as_service(), connection() as conn:
         found = tasks.due_across_workspaces(conn)
     fired: list[dict] = []
     for task in found:
         if limit is not None and len(fired) >= limit:
             break
-        if _claim(task):
-            fired.append(_run_task(task))
+        with as_user(task["user_id"]):
+            if _claim(task):
+                fired.append(_run_task(task))
     return fired

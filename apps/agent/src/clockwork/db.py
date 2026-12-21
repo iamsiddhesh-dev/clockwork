@@ -5,23 +5,39 @@ Everything in `repo/` takes one as its first argument, so a caller decides
 which writes belong together. Nothing outside `repo/` runs SQL, which
 tests/test_data_access.py checks.
 
-The connection's role bypasses row level security. A workspace sees only its
-own rows because every `repo` function requires `user_id`.
+Every block runs in a scope, and a block with none is refused (`NoScope`):
+
+- `as_user(id)`, and `bind_user(id)` for a signed-in request: the block is a
+  transaction run as `clockwork_user` with that workspace's claims, so row
+  level security hides every other workspace's rows even from a query that
+  forgets its `where user_id` (db/015_row_level_security.sql).
+- `as_service()`: the connecting role, which owns the tables and bypasses row
+  level security. Only for what spans workspaces or reaches past them: the
+  scheduler finding due tasks, deleting a workspace with its sign-in.
+
+A workspace still sees only its own rows twice over: every `repo` function
+also requires `user_id`. See docs/adr/0007-row-level-security.md.
 
 The pool is meant for Supabase's pooler in transaction mode (port 6543),
 where each transaction may land on a different server connection. Anything
 that outlives a transaction is therefore unsafe there: prepared statements
 are switched off, and session settings, advisory session locks and LISTEN
-must not be used. See docs/adr/0003-direct-postgres.md.
+must not be used. See docs/adr/0003-direct-postgres.md. That is why the role
+and claims are set with `set_config(..., true)`, which ends with the
+transaction, and never for the session.
 """
 
+import json
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any, Iterator
+from uuid import UUID
 
-from psycopg import Connection
+from psycopg import Connection, sql
+from psycopg.pq import TransactionStatus
 from psycopg.rows import DictRow, dict_row
 from psycopg.types.datetime import TimestamptzLoader
 from psycopg.types.numeric import FloatLoader
@@ -39,6 +55,52 @@ POOL_MAX = 5
 POOL_TIMEOUT_SECONDS = 10
 #: A connection used more recently than this is handed out untested.
 CHECK_AFTER_IDLE_SECONDS = 5.0
+#: The role a workspace's blocks run as. Row level security applies to it.
+WORKSPACE_ROLE = "clockwork_user"
+
+_SERVICE = "service"
+#: The current block's scope: a workspace id, `_SERVICE`, or None for none.
+_scope: ContextVar[str | None] = ContextVar("clockwork_db_scope", default=None)
+
+
+class NoScope(RuntimeError):
+    """A database block was opened outside `as_user` and `as_service`."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "no database scope: wrap the block in db.as_user(user_id), or "
+            "db.as_service() for work that spans workspaces"
+        )
+
+
+@contextmanager
+def as_user(user_id: str) -> Iterator[None]:
+    """Blocks inside run as this workspace, under row level security."""
+    token = _scope.set(str(UUID(str(user_id))))
+    try:
+        yield
+    finally:
+        _scope.reset(token)
+
+
+@contextmanager
+def as_service() -> Iterator[None]:
+    """Blocks inside run as the table owner and see every workspace."""
+    token = _scope.set(_SERVICE)
+    try:
+        yield
+    finally:
+        _scope.reset(token)
+
+
+def bind_user(user_id: str) -> None:
+    """`as_user` for the rest of the current request.
+
+    For the api's sign-in dependency, which sets the scope for the route that
+    runs after it and cannot wrap it in a `with`. Each request runs in its own
+    task, with its own copy of the scope, so this ends with the request.
+    """
+    _scope.set(str(UUID(str(user_id))))
 
 
 class _IsoTimestampLoader(TimestamptzLoader):
@@ -101,16 +163,97 @@ def close_pool() -> None:
         get_pool.cache_clear()
 
 
+def _workspace_start(user_id: str) -> sql.Composed:
+    """BEGIN, the role and the claims, in one message and one round trip.
+
+    No parameters, so psycopg sends it as a simple query, which may hold
+    several statements. The id is a UUID by now and goes in as a quoted
+    literal.
+    """
+    claims = json.dumps({"sub": user_id, "role": "authenticated"})
+    return sql.SQL(
+        "begin; select set_config('role', {}, true), set_config('request.jwt.claims', {}, true)"
+    ).format(sql.Literal(WORKSPACE_ROLE), sql.Literal(claims))
+
+
+def _end(conn: Conn, ok: bool) -> None:
+    # A statement that failed and was caught inside the block leaves the
+    # transaction aborted, and COMMIT would then roll back without a word.
+    aborted = conn.info.transaction_status == TransactionStatus.INERROR
+    conn.execute("commit" if ok and not aborted else "rollback")
+    if ok and aborted:
+        raise RuntimeError("a statement failed inside the block, so nothing in it was saved")
+
+
 @contextmanager
-def connection() -> Iterator[Conn]:
-    """For reads, and single statements, which postgres already makes atomic."""
+def _open(*, atomic: bool) -> Iterator[Conn]:
+    scope = _scope.get()
+    if scope is None:
+        raise NoScope()
     with get_pool().connection() as conn:
         try:
-            yield conn
+            if scope == _SERVICE:
+                if atomic:
+                    with conn.transaction():
+                        yield conn
+                else:
+                    yield conn
+            else:
+                conn.execute(_workspace_start(scope))
+                try:
+                    yield conn
+                except BaseException:
+                    try:
+                        _end(conn, ok=False)
+                    except Exception:
+                        pass  # the connection is broken; the pool will see to it
+                    raise
+                _end(conn, ok=True)
         except BaseException:
             _mark_used(conn, 0.0)  # something went wrong: test it next time
             raise
         _mark_used(conn, time.time())
+
+
+def run_alone(user_id: str, statement: sql.Composable) -> list[dict]:
+    """One statement as a workspace, in one round trip instead of three.
+
+    BEGIN, the role and claims, the statement and COMMIT go as one message.
+    For the check every signed-in request starts with. The statement takes
+    no parameters, since a message with several statements cannot: values
+    go in with `sql.Literal`. Returns the statement's rows.
+    """
+    message = sql.SQL("{}; {}; commit").format(
+        _workspace_start(str(UUID(str(user_id)))), statement
+    )
+    with get_pool().connection() as conn:
+        try:
+            cursor = conn.execute(message)
+            cursor.nextset()  # past BEGIN
+            cursor.nextset()  # past the settings
+            rows = cursor.fetchall()
+        except BaseException:
+            _mark_used(conn, 0.0)
+            if conn.info.transaction_status == TransactionStatus.INERROR:
+                try:
+                    conn.execute("rollback")
+                except Exception:
+                    pass  # the connection is broken; the pool will see to it
+            raise
+        _mark_used(conn, time.time())
+    return rows
+
+
+@contextmanager
+def connection() -> Iterator[Conn]:
+    """For reads, and single statements.
+
+    As a workspace this is a transaction anyway, because the role and claims
+    last only as long as one: a read costs BEGIN and COMMIT on top of its
+    own statements. As the service it is autocommit.
+    """
+    with _open(atomic=False) as conn:
+        yield conn
 
 
 @contextmanager
@@ -120,5 +263,5 @@ def transaction() -> Iterator[Conn]:
     Keep model calls and other network requests outside. Rows stay locked,
     and a pooled connection stays taken, until the block ends.
     """
-    with connection() as conn, conn.transaction():
+    with _open(atomic=True) as conn:
         yield conn

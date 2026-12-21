@@ -8,6 +8,7 @@ from psycopg_pool import ConnectionPool
 from clockwork import clock
 from clockwork.db import (
     CHECK_AFTER_IDLE_SECONDS,
+    as_user,
     close_pool,
     connection,
     get_pool,
@@ -18,6 +19,10 @@ from tests.integration.base import DatabaseTest
 
 
 class PoolTest(DatabaseTest):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(as_user(self.me))  # as a signed-in request runs
+
     def test_rows_can_go_to_the_browser_as_they_are(self):
         _, deal = self.conversation(self.me)
         invoice = self.invoice(self.me, deal, line_items=[{"amount": 1.5}])
@@ -88,7 +93,7 @@ class PoolTest(DatabaseTest):
         release, holders, held = Event(), [], []
 
         def hold(ready: Event) -> None:
-            with connection():
+            with as_user(self.me), connection():  # a new thread starts with no scope
                 ready.set()
                 release.wait(30)
 
@@ -107,6 +112,10 @@ class PoolTest(DatabaseTest):
 
 
 class ClockTest(DatabaseTest):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(as_user(self.me))
+
     def test_advance_adds_up_and_reset_clears_it(self):
         start = self.call("GET", "/clock").json()["now"]
         for days in (3, 4):

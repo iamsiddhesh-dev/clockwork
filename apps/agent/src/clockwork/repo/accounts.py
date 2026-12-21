@@ -1,6 +1,8 @@
 """Workspaces. The account id is the Supabase auth user's id, and is what every
 other table calls `user_id`."""
 
+from psycopg import sql
+
 from ..db import Conn
 
 
@@ -23,24 +25,26 @@ def get(conn: Conn, *, user_id: str) -> dict | None:
     ).fetchone()
 
 
-def visit(conn: Conn, *, user_id: str) -> bool:
-    """Whether the workspace exists, noting the visit.
+def visit(*, user_id: str) -> sql.Composed:
+    """A row if the workspace exists, noting the visit.
 
-    `last_seen_at` is written only once it is over an hour old. This runs
-    before every request, and a write on each one makes a new row version for
-    information nobody reads at that resolution.
+    A statement for `db.run_alone` rather than a query on a connection: this
+    runs before every signed-in request, and alone it costs one round trip
+    where a block would cost three. Hence the id as a literal.
+
+    `last_seen_at` is written only once it is over an hour old. A write on
+    every request makes a new row version for information nobody reads at
+    that resolution.
     """
-    row = conn.execute(
+    return sql.SQL(
         """
         with touched as (
             update account set last_seen_at = now()
-            where id = %(user_id)s and last_seen_at < now() - interval '1 hour'
+            where id = {id} and last_seen_at < now() - interval '1 hour'
         )
-        select 1 as found from account where id = %(user_id)s
-        """,
-        {"user_id": user_id},
-    ).fetchone()
-    return row is not None
+        select 1 as found from account where id = {id}
+        """
+    ).format(id=sql.Literal(user_id))
 
 
 def delete(conn: Conn, *, user_id: str) -> None:
