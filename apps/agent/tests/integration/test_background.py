@@ -12,6 +12,7 @@ from clockwork import scheduler
 from clockwork.context import run_context
 from clockwork.ledger import record_usage, resolve_role, spent_today_usd
 from clockwork.models import Role
+from clockwork.repo import NotFound
 from clockwork.runs import manual_run
 from clockwork.schemas import BatchFitScores, LeadScore, PostingScore
 from clockwork.sources import ADAPTERS, sync_sources
@@ -298,7 +299,7 @@ class ToolTest(ReadTest):
         card = self.row("approval", id=result["approval_id"])
         self.assertEqual(card["payload"]["thread_id"], thread)
         self.assertEqual(card["user_id"].hex, self.me.replace("-", ""))
-        with as_user(self.other), self.assertRaises(ValueError):
+        with as_user(self.other), self.assertRaises(NotFound):
             chase_payment_for(invoice)
 
 

@@ -6,6 +6,7 @@ import { useState } from "react";
 import { api } from "@/lib/api";
 import { Icon, Logo } from "./icons";
 import { activeItem, ALL_NAV } from "./nav-items";
+import { accessToken } from "@/lib/account";
 import { useShell } from "./shell-context";
 
 /**
@@ -15,7 +16,7 @@ import { useShell } from "./shell-context";
  * clock (apps/agent's clock.py), so this is not a display trick.
  */
 function ClockControl() {
-  const { summary, refreshSummary, account } = useShell();
+  const { summary, refreshSummary } = useShell();
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [fired, setFired] = useState<number | null>(null);
@@ -24,8 +25,7 @@ function ClockControl() {
     setBusy(true);
     setFired(null);
     try {
-      if (!account) return;
-      const result = await fn(account);
+      const result = await fn(await accessToken());
       setFired(result.fired?.length ?? null);
       refreshSummary();
       // Whatever fired changed rows the current screen is showing.

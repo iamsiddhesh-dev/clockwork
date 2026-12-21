@@ -1,5 +1,5 @@
 import { api } from "@/lib/api";
-import { requireAccount } from "@/lib/account-server";
+import { requireToken } from "@/lib/account-server";
 import { ApiDown, PageHead } from "@/components/ui";
 import { ApprovalInbox } from "./approval-inbox";
 import { ApprovalHistory } from "./approval-history";
@@ -9,12 +9,12 @@ export const dynamic = "force-dynamic";
 export const metadata = { title: "Approvals" };
 
 export default async function ApprovalsPage() {
-  const account = await requireAccount();
+  const token = await requireToken();
   const [approvals, decided] = await Promise.all([
-    api.listApprovals(account).catch(() => null),
+    api.listApprovals(token).catch(() => null),
     // Decoration, not the point of the page: if history can't load, the
     // inbox still must.
-    api.listApprovals(account, "decided").catch(() => []),
+    api.listApprovals(token, "decided").catch(() => []),
   ]);
   if (!approvals) return <ApiDown what="The approval inbox" />;
 

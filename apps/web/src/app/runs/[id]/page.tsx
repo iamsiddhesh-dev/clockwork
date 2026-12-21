@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { api } from "@/lib/api";
 import { triggerLabel } from "@/lib/format";
-import { requireAccount } from "@/lib/account-server";
+import { requireToken } from "@/lib/account-server";
 import { Card } from "@/components/ui";
 import { RunTrace } from "./run-trace";
 import { cleanText, runErrorText } from "@/lib/humanize";
@@ -14,9 +14,9 @@ export const metadata = { title: "Run trace" };
 
 export default async function RunDetailPage(props: PageProps<"/runs/[id]">) {
   const { id } = await props.params;
-  const account = await requireAccount();
+  const token = await requireToken();
 
-  const run = await api.getRun(account, id).catch(() => null);
+  const run = await api.getRun(token, id).catch(() => null);
   if (!run) notFound();
 
   return (

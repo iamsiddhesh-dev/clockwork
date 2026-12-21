@@ -42,26 +42,36 @@ PYTHONPATH=src uvicorn clockwork.api:app --port 8000
 
 ```bash
 cd apps/web
-cp .env.example .env.local  # NEXT_PUBLIC_API_URL=http://localhost:8000
+cp .env.example .env.local  # API url, plus SUPABASE_URL and SUPABASE_ANON_KEY
 npm install && npm run dev
 ```
 
-Open `http://localhost:3000`. Onboarding creates a workspace. Locally, an in-process timer checks for due tasks every 30 seconds.
+Open `http://localhost:3000` and sign in. A new sign-in goes to onboarding. Locally, an in-process timer checks for due tasks every 30 seconds.
 
 ### Accounts
 
-- A workspace is identified by a cookie holding its id.
-- **Log out** in Settings forgets this browser.
-- `/signin` reopens a workspace by the email it was set up with.
-- **Delete this account** removes the workspace and every row belonging to it. All tables cascade from the account row.
+- Sign-in is Supabase Auth: a magic link, or **Try the demo**, an anonymous sign-in whose workspace is filled with sample data. A demo user can add an email in Settings to keep it.
+- Sign-in uses the hosted Supabase project even when the data is local: the API checks tokens against that project's public keys (`SUPABASE_URL` in `apps/agent/.env`).
+- The workspace id is the auth user's id. The session cookies are httpOnly; the browser gets a short-lived access token from `/auth/token`. See `docs/adr/0006-supabase-sign-in.md`.
+- **Delete this account** removes the workspace, every row belonging to it, and the sign-in. All tables cascade from the account row.
+
+
+#### Supabase Auth setup (dashboard, once per project)
+
+1. **Authentication → Sign In / Providers:** turn on **Allow anonymous sign-ins** (the demo button).
+2. **Authentication → URL Configuration:** Site URL `https://clockwork-live.vercel.app`. Redirect URLs `https://clockwork-live.vercel.app/auth/callback` and `http://localhost:3000/auth/callback`.
+3. **Authentication → Emails → SMTP Settings:** a custom sender. Supabase's built-in one only delivers to the project's team, two emails an hour. With Gmail: host `smtp.gmail.com`, port `465`, username and sender email both the Gmail address the app password was made for, password the 16-letter app password (needs 2-Step Verification on).
+4. **Authentication → Emails → Templates:** replace `{{ .ConfirmationURL }}` so links go straight to `/auth/callback` and work in any browser. The default link only works in the browser that asked for it.
+   - Confirm signup and Magic Link: `{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=email`
+   - Change Email Address: `{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=email_change`
 
 ### Demo data
 
 ```bash
-cd apps/agent && python scripts/seed_demo.py
+cd apps/agent && PYTHONPATH=src python scripts/seed_demo.py --account <id>
 ```
 
-Creates a populated workspace without calling the job feeds or a model, and prints the cookie to set. It writes no agent runs, events or approvals.
+Fills a signed-in workspace with the same rows as **Try the demo**, without calling the job feeds or a model. It writes no agent runs, events or approvals.
 
 ## Tests
 
@@ -95,8 +105,8 @@ Two Vercel projects from this repository. Each needs the other's URL, so order m
 
 Apply pending migrations (`python scripts/migrate.py`) before deploying code that uses them.
 
-1. **Agent API.** New Project → import the repo → Root Directory `apps/agent`. Vercel detects FastAPI and loads `app.py`. Set `DATABASE_URL` (the **transaction** pooler string, port 6543) and `GROQ_API_KEY` (plus `GEMINI_API_KEY` and `OPENROUTER_API_KEY` for fallback), deploy, and copy the URL.
-2. **Web app.** New Project → same repo → Root Directory `apps/web`. Set `NEXT_PUBLIC_API_URL` to the API's URL and deploy. The build fails if it is missing or points at localhost.
+1. **Agent API.** New Project → import the repo → Root Directory `apps/agent`. Vercel detects FastAPI and loads `app.py`. Set `DATABASE_URL` (the **transaction** pooler string, port 6543), `SUPABASE_URL` and `GROQ_API_KEY` (plus `GEMINI_API_KEY` and `OPENROUTER_API_KEY` for fallback), deploy, and copy the URL.
+2. **Web app.** New Project → same repo → Root Directory `apps/web`. Set `NEXT_PUBLIC_API_URL` to the API's URL, plus `SUPABASE_URL` and `SUPABASE_ANON_KEY`, and deploy. The build fails if it is missing or points at localhost.
 3. **Connect them.** In the API project, set `ALLOWED_ORIGINS` to the web app's URL and redeploy. Until then, browsers block the site's API calls.
 4. **The schedule.** Vercel has no always-on process, so the local timer doesn't run there.
    - Set `CRON_SECRET` (a long random string) on the API project.
@@ -136,7 +146,8 @@ apps/agent/                FastAPI + the Strands agent
     agent.py               run_agent(): the agent loop for messages and scheduled tasks
     api.py                 HTTP routes
     audit.py               Strands hooks → agent_event
-    auth.py                workspace identity (identifies, does not authenticate)
+    auth.py                checks supabase access tokens
+    demo.py                the demo workspace's rows
     clock.py               virtual clock; every time read goes through it
     db.py                  postgres pool and transactions
     evidence.py            evidence index, citation checks, score caps
@@ -167,6 +178,7 @@ apps/web/                  Next.js 16 (App Router)
     runs/                  run list and live Run Trace
     workflows/             counts per stage
     settings/              profile, spend cap, intake link, account
-    signin/                reopen a workspace by email
+    signin/                magic link and the demo
+    auth/                  magic-link callback, access token for the browser
     intake/[account]/      public intake form
 ```

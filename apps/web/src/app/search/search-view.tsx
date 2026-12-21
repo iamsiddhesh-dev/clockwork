@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type SearchResult } from "@/lib/api";
-import { readAccount } from "@/lib/account";
+import { accessToken } from "@/lib/account";
 import { Empty } from "@/components/ui";
 
 const KIND_LABEL: Record<string, string> = {
@@ -46,12 +46,10 @@ export function SearchView() {
 
   const run = useCallback(async (term: string) => {
     const ticket = ++latest.current;
-    const account = readAccount();
-    if (!account) return;
     setBusy(true);
     setError(null);
     try {
-      const res = await api.search(account, term);
+      const res = await api.search(await accessToken(), term);
       if (ticket === latest.current) setResult(res);
     } catch (err) {
       if (ticket === latest.current) {

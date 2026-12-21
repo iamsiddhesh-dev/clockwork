@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { triggerLabel } from "@/lib/format";
-import { requireAccount } from "@/lib/account-server";
+import { requireToken } from "@/lib/account-server";
 import { ApiDown, Empty, PageHead } from "@/components/ui";
 import { Pager } from "@/components/pager";
 import { offsetFor, PAGE_SIZE, pageFrom } from "@/lib/paging";
@@ -19,10 +19,10 @@ const STATUS_TONE: Record<string, string> = {
 };
 
 export default async function RunsPage({ searchParams }: PageProps<"/runs">) {
-  const account = await requireAccount();
+  const token = await requireToken();
   const page = pageFrom(await searchParams);
   const result = await api
-    .listRuns(account, { limit: PAGE_SIZE, offset: offsetFor(page) })
+    .listRuns(token, { limit: PAGE_SIZE, offset: offsetFor(page) })
     .catch(() => null);
   if (!result) return <ApiDown what="Runs" />;
 

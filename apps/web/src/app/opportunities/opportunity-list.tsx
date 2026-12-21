@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useState } from "react";
 import { api, type EvidenceItem, type Opportunity, type Source } from "@/lib/api";
 import { formatDate } from "@/lib/format";
-import { requireAccountClient } from "@/lib/account";
+import { accessToken } from "@/lib/account";
 import { Empty } from "@/components/ui";
 import { Pager } from "@/components/pager";
 
@@ -131,7 +131,7 @@ export function OpportunityList({
       // loop has no identity to go stale.
       let want = Math.max(1, target);
       for (let attempt = 0; attempt < 5; attempt += 1) {
-        const result = await api.listOpportunities(requireAccountClient(), {
+        const result = await api.listOpportunities(await accessToken(), {
           limit: pageSize,
           offset: (want - 1) * pageSize,
         });
@@ -165,7 +165,7 @@ export function OpportunityList({
       setError(null);
       setNote(null);
       try {
-        const message = await fn(requireAccountClient());
+        const message = await fn(await accessToken());
         if (message) setNote(message);
         await refresh();
       } catch (err) {
@@ -184,7 +184,7 @@ export function OpportunityList({
     setItems((prev) => prev.filter((o) => o.id !== id));
     setTotal((n) => Math.max(0, n - 1));
     try {
-      await api.dismissOpportunity(requireAccountClient(), id);
+      await api.dismissOpportunity(await accessToken(), id);
       await refresh();
     } catch (err) {
       setError((err as Error).message);

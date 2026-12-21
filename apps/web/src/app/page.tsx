@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { api } from "@/lib/api";
-import { requireAccount } from "@/lib/account-server";
+import { requireToken } from "@/lib/account-server";
 
 export const dynamic = "force-dynamic";
 
@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
  * means they've never onboarded.
  */
 export default async function Home() {
-  const account = await requireAccount();
+  const token = await requireToken();
 
   // "No profile" and "couldn't ask" are different answers and must not
   // collapse into one. A backend blip returning null would otherwise dump
@@ -25,7 +25,7 @@ export default async function Home() {
   // loss.
   let hasProfile: boolean;
   try {
-    const profile = await api.getProfile(account);
+    const profile = await api.getProfile(token);
     hasProfile = Boolean(profile?.name);
   } catch {
     hasProfile = true;

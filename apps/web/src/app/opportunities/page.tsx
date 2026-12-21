@@ -1,5 +1,5 @@
 import { api } from "@/lib/api";
-import { requireAccount } from "@/lib/account-server";
+import { requireToken } from "@/lib/account-server";
 import { ApiDown, PageHead } from "@/components/ui";
 import { OpportunityList } from "./opportunity-list";
 
@@ -19,24 +19,24 @@ const SOURCE_LABEL: Record<string, string> = {
 const PAGE_SIZE = 10;
 
 export default async function OpportunitiesPage() {
-  const account = await requireAccount();
+  const token = await requireToken();
 
   // Deliberately NOT caught into an empty array: see ApiDown. Sources,
   // stats and profile can fail softly (they only decorate), but the list
   // itself must never render an empty state it did not actually read.
-  const first = await api.listOpportunities(account, { limit: PAGE_SIZE }).catch(() => null);
+  const first = await api.listOpportunities(token, { limit: PAGE_SIZE }).catch(() => null);
   // `null` from these means the call FAILED; an empty list or an empty
   // profile means the answer really is "none". Collapsing those together
   // is what made this screen announce "No profile yet" over a workspace
   // that plainly had one, which is the same class of lie as an empty
   // state rendered from a failed fetch.
   const [sources, profile, stats] = await Promise.all([
-    api.listSources(account).catch(() => null),
-    api.getProfile(account).catch(() => null),
+    api.listSources(token).catch(() => null),
+    api.getProfile(token).catch(() => null),
     // Counted in the database over every row, not over the ten on
     // screen: a header that reads "10 sourced" on a workspace holding
     // eighty-four is a worse lie than no header.
-    api.opportunityStats(account).catch(() => null),
+    api.opportunityStats(token).catch(() => null),
   ]);
 
   if (!first) return <ApiDown what="Opportunities" />;

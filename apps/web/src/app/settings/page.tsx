@@ -1,5 +1,5 @@
 import { api, type Profile } from "@/lib/api";
-import { requireAccount } from "@/lib/account-server";
+import { requireToken } from "@/lib/account-server";
 import { ApiDown, PageHead } from "@/components/ui";
 import { SettingsView } from "./settings-view";
 
@@ -12,11 +12,11 @@ export const metadata = { title: "Settings" };
 const UNREACHABLE = Symbol("unreachable");
 
 export default async function SettingsPage() {
-  const account = await requireAccount();
+  const token = await requireToken();
   const [profile, summary, record] = await Promise.all([
-    api.getProfile(account).catch((): typeof UNREACHABLE => UNREACHABLE),
-    api.summary(account).catch(() => null),
-    api.getAccount(account).catch(() => null),
+    api.getProfile(token).catch((): typeof UNREACHABLE => UNREACHABLE),
+    api.summary(token).catch(() => null),
+    api.getAccount(token).catch(() => null),
   ]);
 
   // A failed fetch used to be caught into null, which the form reads as

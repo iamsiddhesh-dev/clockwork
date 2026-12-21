@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useMemo, useState } from "react";
 import { api, type Deal, type Invoice, type Quote } from "@/lib/api";
 import { formatDate } from "@/lib/format";
-import { requireAccountClient } from "@/lib/account";
+import { accessToken } from "@/lib/account";
 import { Card, Empty, money } from "@/components/ui";
 
 const QUOTE_TONE: Record<Quote["status"], string> = {
@@ -56,7 +56,7 @@ export function MoneyBoard({
   }, [deals, quotes]);
 
   const refresh = useCallback(async () => {
-    const account = requireAccountClient();
+    const account = await accessToken();
     const [q, i] = await Promise.all([api.listQuotes(account), api.listInvoices(account)]);
     setQuotes(q);
     setInvoices(i);
@@ -68,7 +68,7 @@ export function MoneyBoard({
       setError(null);
       setNote(null);
       try {
-        const message = await fn(requireAccountClient());
+        const message = await fn(await accessToken());
         if (message) setNote(message);
         await refresh();
       } catch (err) {

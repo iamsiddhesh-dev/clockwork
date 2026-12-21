@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api } from "@/lib/api";
-import { requireAccountClient } from "@/lib/account";
+import { accessToken } from "@/lib/account";
 
 /**
  * Where a client's answer comes back in.
@@ -25,7 +25,7 @@ export function ReplyBox({ threadId }: { threadId: string }) {
     setState("sending");
     setError(null);
     try {
-      const result = await api.logReply(requireAccountClient(), threadId, body);
+      const result = await api.logReply(await accessToken(), threadId, body);
       setBody("");
       setState(result.run_status === "completed" ? "done" : "failed");
       router.refresh();

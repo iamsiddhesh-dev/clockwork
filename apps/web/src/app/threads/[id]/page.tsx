@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { api } from "@/lib/api";
-import { requireAccount } from "@/lib/account-server";
+import { requireToken } from "@/lib/account-server";
 import { Card, compactMoney } from "@/components/ui";
 import { ReplyBox } from "./reply-box";
 import { CHANNEL_LABELS } from "@/lib/humanize";
@@ -19,9 +19,9 @@ const SCORE_TONE: Record<string, string> = {
 
 export default async function ThreadDetailPage(props: PageProps<"/threads/[id]">) {
   const { id } = await props.params;
-  const account = await requireAccount();
+  const token = await requireToken();
 
-  const data = await api.getThread(account, id).catch(() => null);
+  const data = await api.getThread(token, id).catch(() => null);
   if (!data) notFound();
 
   const { thread, messages, deal } = data;

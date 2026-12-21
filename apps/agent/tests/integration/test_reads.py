@@ -374,26 +374,32 @@ class OpportunityRouteTest(ReadTest):
 
 
 class WorkspaceTest(ReadTest):
-    def email(self) -> str:
-        return f"{uuid.uuid4().hex}@example.com"
-
     def test_create_read_and_delete(self):
-        created = self.http.post("/accounts").json()["account_id"]
-        me = self.get("/accounts/me", user=created).json()
-        self.assertEqual(set(me), {"id", "email", "created_at", "last_seen_at"})
-        self.assertEqual(me["id"], created)
-        self.insert("thread", user_id=created)
-        self.assertEqual(
-            self.call("DELETE", "/accounts/me", user=created).json(), {"deleted": True}
-        )
-        self.assertEqual(self.rows("account", id=created), [])
-        self.assertEqual(self.rows("thread", user_id=created), [])
-        self.assertEqual(self.call("GET", "/accounts/me", user=created).status_code, 401)
+        user = str(uuid.uuid4())
+        self.addCleanup(self.db.execute, "delete from account where id = %s", [user])
+        self.db.execute("insert into auth.users (id) values (%s)", [user])
+        self.assertEqual(self.call("GET", "/accounts/me", user=user).status_code, 401)
 
-    def test_profile_save_claims_the_email(self):
+        made = self.post("/accounts", user=user).json()
+        self.assertEqual(made, {"account_id": user, "created": True})
+        self.assertEqual(self.post("/accounts", user=user).json()["created"], False)
+
+        me = self.get("/accounts/me", user=user).json()
+        self.assertEqual(set(me), {"id", "email", "anonymous", "created_at", "last_seen_at"})
+        self.assertEqual((me["id"], me["email"], me["anonymous"]),
+                         (user, "someone@example.com", False))
+
+        self.insert("thread", user_id=user)
+        self.assertEqual(self.call("DELETE", "/accounts/me", user=user).json(), {"deleted": True})
+        self.assertEqual(self.rows("account", id=user), [])
+        self.assertEqual(self.rows("thread", user_id=user), [])
+        self.assertEqual(self.db.execute("select 1 from auth.users where id = %s", [user])
+                         .fetchall(), [])
+        self.assertEqual(self.call("GET", "/accounts/me", user=user).status_code, 401)
+
+    def test_profile_save(self):
         self.assertIsNone(self.get("/profile").json())
-        email = self.email()
-        body = {"name": "Dana", "email": email.upper(), "skills": ["a", "b"],
+        body = {"name": "Dana", "email": "dana@example.com", "skills": ["a", "b"],
                 "rates": {"hourly": 90}, "portfolio": [{"title": "x"}], "voice_samples": ["hi"],
                 "min_project_budget": 1500, "years_experience": 4}
         saved = self.call("PUT", "/profile", json=body)
@@ -402,23 +408,18 @@ class WorkspaceTest(ReadTest):
         self.assertEqual(saved.json()["rates"], {"hourly": 90})
         self.assertEqual(saved.json()["min_project_budget"], 1500)
         self.assertEqual(self.get("/profile").json(), saved.json())
-        self.assertEqual(self.row("account", id=self.me)["email"], email)
 
         again = self.call("PUT", "/profile", json={"name": "Dana Q"})
         self.assertEqual(again.json()["id"], saved.json()["id"])
         self.assertEqual(again.json()["skills"], [])
         self.assertEqual(len(self.rows("profile", user_id=self.me)), 1)
 
-        signed_in = self.http.post("/accounts/signin", json={"email": f"  {email.upper()} "})
-        self.assertEqual(signed_in.json(), {"account_id": self.me})
-
-    def test_a_claimed_email_is_refused_and_nothing_is_saved(self):
-        email = self.email()
-        self.call("PUT", "/profile", json={"name": "first", "email": email})
-        response = self.call("PUT", "/profile", user=self.other,
-                             json={"name": "second", "email": email.upper()})
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(self.rows("profile", user_id=self.other), [])
+    def test_two_workspaces_can_give_clients_the_same_contact_email(self):
+        """The profile email is what clients see, not a way in."""
+        for user in (self.me, self.other):
+            res = self.call("PUT", "/profile", user=user,
+                            json={"name": "x", "email": "shared@example.com"})
+            self.assertEqual(res.status_code, 200, res.text)
 
     def test_a_visit_is_noted_at_most_once_an_hour(self):
         def seen_after(age: str):
@@ -434,20 +435,6 @@ class WorkspaceTest(ReadTest):
         self.assertEqual(after, before)
         before, after = seen_after("2 hours")
         self.assertGreater(after, before)
-
-    def test_an_underscore_in_an_email_is_only_an_underscore(self):
-        name = uuid.uuid4().hex
-        self.call("PUT", "/profile", json={"name": "a", "email": f"{name}x@example.com"})
-        response = self.http.post("/accounts/signin", json={"email": f"{name}_@example.com"})
-        self.assertEqual(response.status_code, 404)
-        self.call("PUT", "/profile", user=self.other,
-                  json={"name": "b", "email": f"{name}_@example.com"})
-        self.assertEqual(self.row("account", id=self.other)["email"], f"{name}_@example.com")
-
-    def test_signing_in_with_an_unknown_email(self):
-        for email in (self.email(), "not-an-address", ""):
-            response = self.http.post("/accounts/signin", json={"email": email})
-            self.assertEqual(response.status_code, 404, email)
 
     def test_intake_details_are_public_and_minimal(self):
         self.assertEqual(self.http.get(f"/intake/{self.me}").status_code, 404)
@@ -499,11 +486,11 @@ class EventStreamTest(ReadTest):
         run = self.run_row(self.me, status="completed")
         self.event(self.me, run, seq=2, rationale="b")
         self.event(self.me, run, seq=1, rationale="a")
-        response = self.http.get(f"/runs/{run}/events?account={self.me}")
+        response = self.call("GET", f"/runs/{run}/events")
         self.assertEqual(response.status_code, 200)
         lines = [line for line in response.text.splitlines() if line.startswith("data: ")]
         self.assertEqual(len(lines), 2)
         self.assertIn('"rationale": "a"', lines[0])
         self.assertEqual(
-            self.http.get(f"/runs/{run}/events?account={self.other}").status_code, 404
+            self.call("GET", f"/runs/{run}/events", user=self.other).status_code, 404
         )

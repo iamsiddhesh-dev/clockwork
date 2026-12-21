@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { api } from "@/lib/api";
-import { requireAccount } from "@/lib/account-server";
+import { requireToken } from "@/lib/account-server";
 import { ApiDown, Dot, Empty, PageHead, TONES } from "@/components/ui";
 import { stepLabel } from "@/lib/humanize";
 import { LocalTime } from "@/components/local-time";
@@ -16,8 +16,8 @@ const TONE: Record<string, keyof typeof TONES> = {
 };
 
 export default async function WorkflowsPage() {
-  const account = await requireAccount();
-  const data = await api.overview(account).catch(() => null);
+  const token = await requireToken();
+  const data = await api.overview(token).catch(() => null);
   if (!data) return <ApiDown what="Workflows" />;
   const workflows = data.workflows;
 

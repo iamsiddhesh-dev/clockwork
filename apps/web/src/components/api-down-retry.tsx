@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { API_URL } from "@/lib/api";
-import { clearAccount, readAccount } from "@/lib/account";
+import { accessToken, forgetToken, SignedOut } from "@/lib/account";
+import { signOut } from "@/lib/session-actions";
 
 /** How long to wait before trying again on its own. Long enough for a cold
  *  API instance to finish booting, short enough that nobody gives up. */
@@ -24,23 +25,23 @@ export function ApiDownRetry() {
   const [attempts, setAttempts] = useState(0);
   const auto = attempts < MAX_AUTO_RETRIES;
 
-  // A page also fails when the cookie names a workspace that was deleted:
-  // every call is refused, and retrying forever just looks slow. Ask once
-  // whether the workspace still exists; if not, forget it and go sign in.
+  // A page also fails when the sign-in names a workspace that was deleted,
+  // or the session has ended: every call is refused, and retrying forever
+  // just looks slow. Ask once; if so, sign out and go to /signin.
   useEffect(() => {
-    const account = readAccount();
-    if (!account) return;
-    fetch(`${API_URL}/accounts/me`, { headers: { "X-Clockwork-Account": account } })
+    accessToken()
+      .then((token) => fetch(`${API_URL}/accounts/me`, { headers: { Authorization: `Bearer ${token}` } }))
       .then((res) => {
-        if (res.status === 401) {
-          clearAccount();
-          router.replace("/signin");
-        }
+        if (res.status === 401) throw new SignedOut();
       })
-      .catch(() => {
-        /* the API itself is unreachable: keep retrying below */
+      .catch((err) => {
+        if (err instanceof SignedOut) {
+          forgetToken();
+          void signOut();
+        }
+        /* otherwise the API itself is unreachable: keep retrying below */
       });
-  }, [router]);
+  }, []);
 
   useEffect(() => {
     if (!auto) return;

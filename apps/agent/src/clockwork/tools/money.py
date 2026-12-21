@@ -213,7 +213,7 @@ def _refuse_second_quote(conn: Conn, deal_id: str, user_id: str) -> None:
 def _load_deal(conn: Conn, deal_id: str, user_id: str) -> dict:
     deal = deals.get(conn, deal_id, user_id=user_id)
     if not deal:
-        raise ValueError(f"deal {deal_id} not found")
+        raise NotFound("deal", deal_id)
     return deal
 
 
@@ -347,7 +347,7 @@ def draft_quote(deal_id: str) -> dict:
     """
     try:
         return {"status": "success", "content": [{"json": draft_quote_for(deal_id)}]}
-    except ValueError as exc:
+    except (ValueError, NotFound) as exc:
         return {"status": "error", "content": [{"text": str(exc)}]}
 
 
@@ -363,10 +363,7 @@ def draft_invoice_for(quote_id: str) -> dict:
     with transaction() as conn:
         profile = _load_profile(conn, user_id)
         # Locked, so a second click waits and then finds the invoice below.
-        try:
-            quote = quotes.lock(conn, quote_id, user_id=user_id)
-        except NotFound as exc:
-            raise ValueError(str(exc)) from exc
+        quote = quotes.lock(conn, quote_id, user_id=user_id)
 
         # The hard guard. "The client sounded keen" is not acceptance, and an
         # agent that infers it will eventually invoice someone who never
@@ -444,7 +441,7 @@ def draft_invoice(quote_id: str) -> dict:
     """
     try:
         return {"status": "success", "content": [{"json": draft_invoice_for(quote_id)}]}
-    except ValueError as exc:
+    except (ValueError, NotFound) as exc:
         return {"status": "error", "content": [{"text": str(exc)}]}
 
 
@@ -476,7 +473,7 @@ def chase_payment_for(invoice_id: str) -> dict:
     with connection() as conn:
         invoice = invoices.get(conn, invoice_id, user_id=user_id)
     if not invoice:
-        raise ValueError(f"invoice {invoice_id} not found")
+        raise NotFound("invoice", invoice_id)
 
     if invoice["status"] != "sent":
         # paid / void / still a draft -- all of them mean "do not chase".
@@ -572,5 +569,5 @@ def chase_payment(invoice_id: str) -> dict:
     """
     try:
         return {"status": "success", "content": [{"json": chase_payment_for(invoice_id)}]}
-    except ValueError as exc:
+    except (ValueError, NotFound) as exc:
         return {"status": "error", "content": [{"text": str(exc)}]}

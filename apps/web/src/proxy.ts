@@ -1,38 +1,59 @@
+import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { COOKIE_OPTIONS, supabaseEnv } from "@/lib/supabase-server";
 
 // Next.js 16 renamed `middleware.ts` to `proxy.ts` (same mechanism,
 // `middleware.js` is deprecated -- see node_modules/next/dist/docs).
 //
-// This does one thing: a browser with no workspace cookie has nothing to
-// look at, so send it to onboarding, which is the front door. It does not
-// verify anything -- the cookie is a workspace id, not a session, and
-// auth.py is explicit that holding one identifies rather than
-// authenticates.
-const ACCOUNT_COOKIE = "cw_account";
+// Two jobs. It keeps the Supabase session fresh: server components cannot
+// set cookies, so an expired access token is refreshed here, before any
+// page renders, and the new cookies go both onward to the page and back to
+// the browser. And it sends a signed-out visitor to /signin. The api checks
+// the token on every call regardless; this gate is for the visitor, not for
+// security.
 
-export function proxy(request: NextRequest) {
+// Pages a signed-out visitor may see. /intake is the public lead-capture
+// form: the person filling it in is a stranger.
+const OPEN = ["/signin", "/auth/", "/intake/"];
+
+export async function proxy(request: NextRequest) {
+  let response = NextResponse.next({ request });
+  const { url, key } = supabaseEnv();
+
+  const supabase = createServerClient(url, key, {
+    cookieOptions: COOKIE_OPTIONS,
+    cookies: {
+      getAll: () => request.cookies.getAll(),
+      setAll(list, headers) {
+        for (const { name, value } of list) request.cookies.set(name, value);
+        response = NextResponse.next({ request });
+        for (const { name, value, options } of list) response.cookies.set(name, value, options);
+        for (const [header, value] of Object.entries(headers ?? {})) {
+          response.headers.set(header, value);
+        }
+      },
+    },
+  });
+
+  // Checks the token's signature against the project's published keys
+  // (fetched once, then cached) and refreshes it when it has expired.
+  const { data } = await supabase.auth.getClaims();
+  const signedIn = Boolean(data?.claims?.sub);
+
   const { pathname } = request.nextUrl;
-
-  // Onboarding is where a cookie-less visitor is supposed to end up, so
-  // it must never redirect to itself. Nor may /signin: someone whose
-  // cookie is gone is *by definition* cookie-less, and gating the one
-  // screen that gets it back would make losing a cookie unrecoverable --
-  // which is the bug this whole route exists to fix. /intake is the
-  // public lead-capture form -- the person filling it in is a stranger
-  // with no workspace, which is the whole point of it.
-  if (
-    pathname.startsWith("/onboarding") ||
-    pathname.startsWith("/signin") ||
-    pathname.startsWith("/intake/")
-  ) {
-    return NextResponse.next();
+  if (!signedIn && !OPEN.some((prefix) => pathname.startsWith(prefix))) {
+    const to = NextResponse.redirect(new URL("/signin", request.url));
+    // Keep whatever the refresh attempt cleared, so a dead session is not
+    // retried on every request.
+    for (const cookie of response.cookies.getAll()) to.cookies.set(cookie);
+    return to;
   }
 
-  if (!request.cookies.get(ACCOUNT_COOKIE)?.value) {
-    return NextResponse.redirect(new URL("/onboarding", request.url));
-  }
+  // The workspace-id cookie from before sign-in existed. Nothing reads it
+  // now; browsers that still carry it drop it on their next visit.
+  if (request.cookies.has("cw_account")) response.cookies.delete("cw_account");
 
-  return NextResponse.next();
+  return response;
 }
 
 export const config = {

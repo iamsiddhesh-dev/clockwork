@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api, type AgentEvent } from "@/lib/api";
-import { readAccount } from "@/lib/account";
+import { accessToken } from "@/lib/account";
 import { Empty } from "@/components/ui";
 import { cleanText, runErrorText, stepLabel } from "@/lib/humanize";
 
@@ -130,30 +130,55 @@ export function RunTrace({ runId, initialStatus }: { runId: string; initialStatu
   const seenIds = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    const account = readAccount();
-    if (!account) return;
+    const stop = new AbortController();
 
-    const source = new EventSource(api.runEventsUrl(account, runId));
-    source.onmessage = (e) => {
-      const event: AgentEvent = JSON.parse(e.data);
+    function take(event: AgentEvent) {
       if (seenIds.current.has(event.id)) return;
       seenIds.current.add(event.id);
       setEvents((prev) => [...prev, event].sort((a, b) => a.seq - b.seq));
-    };
-    source.onerror = () => setConnectionError(true);
+    }
 
-    // Poll the run's own status separately -- the SSE stream only ever
-    // carries agent_event rows, not the parent run's status, and the
-    // stream closes itself once the run finishes (see api.py).
+    // The stream is read with fetch, not EventSource, so the token goes in
+    // a header rather than the url. Server-sent events are lines: each
+    // event is a `data:` line, and a blank line ends it. The api closes
+    // the stream once the run is finished.
+    async function follow() {
+      const res = await api.streamRunEvents(await accessToken(), runId, stop.signal);
+      if (!res.ok || !res.body) throw new Error(`stream ${res.status}`);
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        buffer += value;
+        const blocks = buffer.split("\n\n");
+        buffer = blocks.pop() ?? "";
+        for (const block of blocks) {
+          const data = block
+            .split("\n")
+            .filter((line) => line.startsWith("data: "))
+            .map((line) => line.slice(6))
+            .join("\n");
+          if (data) take(JSON.parse(data) as AgentEvent);
+        }
+      }
+    }
+
+    follow().catch(() => {
+      if (!stop.signal.aborted) setConnectionError(true);
+    });
+
+    // Poll the run's own status separately -- the stream only ever
+    // carries agent_event rows, not the parent run's status.
     const statusPoll = setInterval(() => {
-      api
-        .getRun(account, runId)
+      accessToken()
+        .then((token) => api.getRun(token, runId))
         .then((run) => setStatus(run.status))
         .catch(() => {});
     }, 2000);
 
     return () => {
-      source.close();
+      stop.abort();
       clearInterval(statusPoll);
     };
   }, [runId]);

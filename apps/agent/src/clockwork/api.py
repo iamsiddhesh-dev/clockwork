@@ -79,18 +79,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from . import clock
+from . import clock, demo
 from .agent import Trigger, run_agent
 from .auth import (
-    account_from_query,
-    claim_email,
-    create_account,
+    Caller,
     cron_authorized,
+    current_caller,
     delete_account,
+    ensure_account,
     get_account,
     get_current_user_id,
-    resolve_account,
-    sign_in,
+    require_workspace,
 )
 from .config import parse_origins, settings
 from .db import Conn, close_pool, connection, transaction
@@ -100,6 +99,7 @@ from .overview import overview as build_overview
 from .overview import summary as build_summary
 from .repo import (
     NotFound,
+    accounts,
     approvals,
     deals,
     invoices,
@@ -219,35 +219,39 @@ def health() -> dict:
 
 
 @app.post("/accounts")
-def post_account() -> dict:
-    """Start a workspace. Open by design -- this is the front door, and
-    the caller has nothing to identify themselves with yet. It creates an
-    empty row and nothing else; a workspace with no profile is inert, so
-    the worst an abusive caller achieves is empty rows."""
-    return {"account_id": create_account()}
-
-
-class SignInBody(BaseModel):
-    email: str
-
-
-@app.post("/accounts/signin")
-def post_signin(body: SignInBody) -> dict:
-    """The way back in after a cookie is gone.
-
-    Open, like /accounts, and for the same reason: the caller has nothing
-    to identify themselves with -- that is what they are here to fix. See
-    auth.py on exactly how little this proves about who is asking.
-    """
-    return {"account_id": sign_in(body.email)}
+def post_account(caller: Caller = Depends(current_caller)) -> dict:
+    """Make the signed-in caller's workspace. The web app calls this once
+    sign-in completes; calling it again changes nothing."""
+    created = ensure_account(caller)
+    return {"account_id": caller.user_id, "created": created}
 
 
 @app.get("/accounts/me")
-def get_me(user_id: str = Depends(get_current_user_id)) -> dict:
-    """Which workspace this is. The Settings screen shows the email back
-    so someone can see what they would sign in with, rather than having
-    to remember which address they typed."""
-    return get_account(user_id)
+def get_me(
+    caller: Caller = Depends(current_caller), user_id: str = Depends(get_current_user_id)
+) -> dict:
+    """Which workspace this is, and the email it signs in with (none for
+    the anonymous demo)."""
+    return get_account(caller)
+
+
+@app.post("/demo")
+def post_demo(caller: Caller = Depends(current_caller)) -> dict:
+    """Fill an anonymous visitor's new workspace with the demo freelancer.
+
+    Only for an anonymous sign-in, so a real workspace never gets fictional
+    clients mixed into it, and only once: a workspace with a profile is left
+    as it is. The lock on the account row makes two clicks at once seed once.
+    """
+    if not caller.anonymous:
+        raise HTTPException(403, "The demo is only for the anonymous sign-in")
+    ensure_account(caller)
+    with transaction() as conn:
+        accounts.lock(conn, user_id=caller.user_id)
+        if profiles.get(conn, user_id=caller.user_id):
+            return {"account_id": caller.user_id, "seeded": False}
+        demo.seed(conn, caller.user_id)
+    return {"account_id": caller.user_id, "seeded": True}
 
 
 @app.delete("/accounts/me")
@@ -305,12 +309,12 @@ def get_run(run_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
 
 
 @app.get("/runs/{run_id}/events")
-async def stream_run_events(run_id: str, user_id: str = Depends(account_from_query)):
+async def stream_run_events(run_id: str, user_id: str = Depends(get_current_user_id)):
     """SSE stream of agent_event rows for a run, polling Postgres (no
     Supabase Realtime dependency -- swap for a Realtime subscription
-    if polling latency ever becomes visible). Takes
-    `?account=` rather than a header -- see module docstring; browser
-    EventSource cannot set custom headers."""
+    if polling latency ever becomes visible). The web app reads it with
+    fetch rather than EventSource, so the token travels in the header and
+    never in the url."""
     def read() -> tuple[list[dict], dict | None]:
         # A connection per poll, never held while sleeping.
         with connection() as conn:
@@ -437,17 +441,8 @@ def put_profile(body: ProfileBody, user_id: str = Depends(get_current_user_id)) 
     """Create or update the caller's profile. Upsert rather than separate
     POST/PUT -- there is exactly one profile per user, and the caller
     shouldn't have to know whether it exists yet."""
-    payload = body.model_dump()
-
-    # The address onboarding just collected becomes the way back into
-    # this workspace if the cookie is ever lost. Done on every save, not
-    # only the first: correcting a typo here has to correct what you sign
-    # in with, or the correction is worse than the typo. One transaction, so
-    # a 409 (another workspace already holds the address -- see
-    # auth.claim_email) leaves nothing half-saved.
     with transaction() as conn:
-        claim_email(conn, user_id, payload.get("email"))
-        return profiles.save(conn, user_id=user_id, fields=payload)
+        return profiles.save(conn, user_id=user_id, fields=body.model_dump())
 
 
 # ── opportunities (outbound sourcing) ───────────────────────────────────
@@ -586,6 +581,8 @@ def pitch_opportunity(
     with manual_run(user_id, label="Draft a pitch", trigger_ref=opportunity_id) as run:
         try:
             result = draft_pitch_for(opportunity_id)
+        except NotFound as exc:
+            raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         run.outcome = f"Drafted a pitch for {_opportunity_title(opportunity_id, user_id)} — waiting for your approval, nothing sent"
@@ -821,6 +818,8 @@ def quote_deal(deal_id: str, user_id: str = Depends(get_current_user_id)) -> dic
     with manual_run(user_id, label="Draft a quote", trigger_ref=deal_id) as run:
         try:
             result = draft_quote_for(deal_id)
+        except NotFound as exc:
+            raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         run.outcome = (
@@ -885,6 +884,8 @@ def invoice_quote(quote_id: str, user_id: str = Depends(get_current_user_id)) ->
     with manual_run(user_id, label="Raise an invoice", trigger_ref=quote_id) as run:
         try:
             result = draft_invoice_for(quote_id)
+        except NotFound as exc:
+            raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         run.outcome = f"Raised invoice {result.get('number')} — waiting for your approval"
@@ -932,6 +933,8 @@ def chase_invoice(invoice_id: str, user_id: str = Depends(get_current_user_id)) 
     with manual_run(user_id, label="Chase a payment", trigger_ref=invoice_id) as run:
         try:
             result = chase_payment_for(invoice_id)
+        except NotFound as exc:
+            raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         if result.get("action") == "chase_drafted":
@@ -1064,7 +1067,7 @@ def intake_details(user_id: str) -> dict:
     own landing page anyway (name, headline, one-line overview) and
     nothing about their pipeline, rates or clients.
     """
-    resolve_account(user_id)
+    user_id = require_workspace(user_id)
     with connection() as conn:
         card = profiles.public_card(conn, user_id=user_id)
     if not card:
@@ -1081,7 +1084,7 @@ def intake(user_id: str, req: IntakeRequest) -> dict:
     404 rather than inserting orphan rows keyed to a workspace that does
     not exist.
     """
-    resolve_account(user_id)
+    user_id = require_workspace(user_id)
     with transaction() as conn:
         thread_id = threads.create(
             conn,

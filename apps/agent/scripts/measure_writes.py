@@ -19,6 +19,7 @@ import psycopg
 from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 from rows import insert
+from session import local_headers
 from wire import RoundTrips
 
 from clockwork.api import app
@@ -83,7 +84,7 @@ def main() -> None:
     try:
         print("| action | status | round trips | p50 ms | p95 ms |")
         print("|---|---|---|---|---|")
-        with TestClient(app, headers={"X-Clockwork-Account": account}) as client:
+        with TestClient(app, headers=local_headers(account)) as client:
             for flow in flows:
                 paths = [flow() for _ in range(args.n)]
                 client.post(flow())  # open the connections before timing

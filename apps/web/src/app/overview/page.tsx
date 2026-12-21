@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { api, type Overview } from "@/lib/api";
-import { requireAccount } from "@/lib/account-server";
+import { requireToken } from "@/lib/account-server";
 import { ApiDown, Card, compactMoney, Dot, Metric, SectionHead, TONES } from "@/components/ui";
 import { formatDate } from "@/lib/format";
 import { WelcomeDialog } from "./welcome-dialog";
@@ -82,8 +82,8 @@ function CostChart({ series }: { series: Overview["cost_series"] }) {
 }
 
 export default async function OverviewPage() {
-  const account = await requireAccount();
-  const data = await api.overview(account).catch(() => null);
+  const token = await requireToken();
+  const data = await api.overview(token).catch(() => null);
 
   // A developer instruction ("start it with uvicorn...") used to sit here,
   // shown to anyone -- including judges on the live site -- whose visit

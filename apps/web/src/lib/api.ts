@@ -1,15 +1,10 @@
 /**
  * Thin client for the Clockwork agent API (apps/agent).
  *
- * Every call takes the caller's workspace id as its first argument and
- * sends it as `X-Clockwork-Account`. There is no sign-in and no token:
- * the id comes from a cookie set during onboarding (see lib/account.ts),
- * and apps/agent's auth.py resolves it -- and is explicit that this
- * identifies a workspace rather than authenticating a person.
- *
- * The first parameter is still named `account` everywhere rather than
- * being threaded through some context, so it stays obvious at each call
- * site that a request is scoped to one workspace.
+ * Every call takes the signed-in user's Supabase access token as its first
+ * argument and sends it as `Authorization: Bearer`. Server pages get it from
+ * the session cookie (lib/account-server.ts), client components from
+ * /auth/token (lib/account.ts). apps/agent's auth.py checks it on every call.
  */
 
 // Trailing slash stripped: every path below starts with "/", and a URL
@@ -302,9 +297,10 @@ export type SearchResult = {
 
 export type AccountRecord = {
   id: string;
-  /** The address this workspace can be signed back into with. Null for
-   *  a workspace created before sign-in existed, or by the seed script. */
+  /** The address this workspace signs in with. Null for the anonymous demo. */
   email: string | null;
+  /** Signed in with "Try the demo": no email, gone when the session is. */
+  anonymous: boolean;
   created_at: string;
   last_seen_at: string;
 };
@@ -410,14 +406,14 @@ const TRANSIENT = new Set([502, 503, 504]);
  *  a person is looking at a loading page while these run. */
 const READ_RETRY_DELAYS_MS = [700, 1800];
 
-async function request(path: string, account: string, init?: RequestInit) {
+async function request(path: string, token: string, init?: RequestInit) {
   const method = (init?.method ?? "GET").toUpperCase();
   const send = () =>
     fetch(`${apiBase()}${path}`, {
       ...init,
       headers: {
         "Content-Type": "application/json",
-        "X-Clockwork-Account": account,
+        Authorization: `Bearer ${token}`,
         ...init?.headers,
       },
     });
@@ -481,8 +477,8 @@ function readableError(status: number, body: string): string {
   return "That didn't work. Try again.";
 }
 
-async function apiFetch<T>(path: string, account: string, init?: RequestInit): Promise<T> {
-  const res = await request(path, account, init);
+async function apiFetch<T>(path: string, token: string, init?: RequestInit): Promise<T> {
+  const res = await request(path, token, init);
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
 }
@@ -512,10 +508,10 @@ export function pageQuery({ limit, offset }: PageQuery = {}): string {
  */
 async function apiPage<T>(
   path: string,
-  account: string,
+  token: string,
   init?: RequestInit,
 ): Promise<Page<T>> {
-  const res = await request(path, account, init);
+  const res = await request(path, token, init);
   const items = (await res.json()) as T[];
   const header = res.headers.get("X-Total-Count");
   const total = header === null ? items.length : Number(header);
@@ -524,154 +520,163 @@ async function apiPage<T>(
 
 export const api = {
   /** `status: "decided"` is the history: sent, rejected or failed. */
-  listApprovals: (account: string, status: "pending" | "decided" = "pending") =>
-    apiFetch<Approval[]>(`/approvals?status=${status}`, account, { cache: "no-store" }),
-  approve: (account: string, id: string) =>
-    apiFetch<{ status: string }>(`/approvals/${id}/approve`, account, { method: "POST" }),
-  reject: (account: string, id: string) =>
-    apiFetch<{ status: string }>(`/approvals/${id}/reject`, account, { method: "POST" }),
-  editApproval: (account: string, id: string, payload: Record<string, unknown>) =>
-    apiFetch<Approval>(`/approvals/${id}`, account, {
+  listApprovals: (token: string, status: "pending" | "decided" = "pending") =>
+    apiFetch<Approval[]>(`/approvals?status=${status}`, token, { cache: "no-store" }),
+  approve: (token: string, id: string) =>
+    apiFetch<{ status: string }>(`/approvals/${id}/approve`, token, { method: "POST" }),
+  reject: (token: string, id: string) =>
+    apiFetch<{ status: string }>(`/approvals/${id}/reject`, token, { method: "POST" }),
+  editApproval: (token: string, id: string, payload: Record<string, unknown>) =>
+    apiFetch<Approval>(`/approvals/${id}`, token, {
       method: "PATCH",
       body: JSON.stringify({ payload }),
     }),
 
-  listThreads: (account: string, page?: PageQuery) =>
-    apiPage<Thread>(`/threads${pageQuery(page)}`, account, { cache: "no-store" }),
-  getThread: (account: string, id: string) =>
-    apiFetch<{ thread: Thread; messages: Message[]; deal: Deal | null }>(`/threads/${id}`, account, {
+  listThreads: (token: string, page?: PageQuery) =>
+    apiPage<Thread>(`/threads${pageQuery(page)}`, token, { cache: "no-store" }),
+  getThread: (token: string, id: string) =>
+    apiFetch<{ thread: Thread; messages: Message[]; deal: Deal | null }>(`/threads/${id}`, token, {
       cache: "no-store",
     }),
   /** Paste in what a client wrote back; the agent qualifies it and drafts a reply. */
-  logReply: (account: string, threadId: string, body: string) =>
+  logReply: (token: string, threadId: string, body: string) =>
     apiFetch<{ thread_id: string; run_id: string | null; run_status: string }>(
       `/threads/${threadId}/messages`,
-      account,
+      token,
       { method: "POST", body: JSON.stringify({ body }) },
     ),
 
-  search: (account: string, q: string) =>
-    apiFetch<SearchResult>(`/search?q=${encodeURIComponent(q)}`, account, { cache: "no-store" }),
+  search: (token: string, q: string) =>
+    apiFetch<SearchResult>(`/search?q=${encodeURIComponent(q)}`, token, { cache: "no-store" }),
 
-  summary: (account: string) =>
-    apiFetch<Summary>(`/summary`, account, { cache: "no-store" }),
-  overview: (account: string) =>
-    apiFetch<Overview>(`/overview`, account, { cache: "no-store" }),
+  summary: (token: string) =>
+    apiFetch<Summary>(`/summary`, token, { cache: "no-store" }),
+  overview: (token: string) =>
+    apiFetch<Overview>(`/overview`, token, { cache: "no-store" }),
 
-  listDeals: (account: string, page?: PageQuery) =>
-    apiPage<Deal>(`/deals${pageQuery(page)}`, account, { cache: "no-store" }),
-  quoteDeal: (account: string, dealId: string) =>
+  listDeals: (token: string, page?: PageQuery) =>
+    apiPage<Deal>(`/deals${pageQuery(page)}`, token, { cache: "no-store" }),
+  quoteDeal: (token: string, dealId: string) =>
     apiFetch<{ approval_id: string; quote_id: string; total: number; currency: string; body: string }>(
       `/deals/${dealId}/quote`,
-      account,
+      token,
       { method: "POST" },
     ),
 
-  listQuotes: (account: string) =>
-    apiFetch<Quote[]>(`/quotes`, account, { cache: "no-store" }),
+  listQuotes: (token: string) =>
+    apiFetch<Quote[]>(`/quotes`, token, { cache: "no-store" }),
   /** Human-only: the agent has no tool for these three. */
-  acceptQuote: (account: string, id: string) =>
-    apiFetch<Quote>(`/quotes/${id}/accepted`, account, { method: "POST" }),
-  declineQuote: (account: string, id: string) =>
-    apiFetch<Quote>(`/quotes/${id}/declined`, account, { method: "POST" }),
-  invoiceQuote: (account: string, id: string) =>
+  acceptQuote: (token: string, id: string) =>
+    apiFetch<Quote>(`/quotes/${id}/accepted`, token, { method: "POST" }),
+  declineQuote: (token: string, id: string) =>
+    apiFetch<Quote>(`/quotes/${id}/declined`, token, { method: "POST" }),
+  invoiceQuote: (token: string, id: string) =>
     apiFetch<{ approval_id: string; invoice_id: string; number: string; body: string }>(
       `/quotes/${id}/invoice`,
-      account,
+      token,
       { method: "POST" },
     ),
 
-  listInvoices: (account: string) =>
-    apiFetch<Invoice[]>(`/invoices`, account, { cache: "no-store" }),
-  markInvoicePaid: (account: string, id: string) =>
-    apiFetch<Invoice>(`/invoices/${id}/paid`, account, { method: "POST" }),
-  chaseInvoice: (account: string, id: string) =>
-    apiFetch<ChaseResult>(`/invoices/${id}/chase`, account, { method: "POST" }),
+  listInvoices: (token: string) =>
+    apiFetch<Invoice[]>(`/invoices`, token, { cache: "no-store" }),
+  markInvoicePaid: (token: string, id: string) =>
+    apiFetch<Invoice>(`/invoices/${id}/paid`, token, { method: "POST" }),
+  chaseInvoice: (token: string, id: string) =>
+    apiFetch<ChaseResult>(`/invoices/${id}/chase`, token, { method: "POST" }),
 
-  listOpportunities: (account: string, page?: PageQuery) =>
-    apiPage<Opportunity>(`/opportunities${pageQuery(page)}`, account, { cache: "no-store" }),
+  listOpportunities: (token: string, page?: PageQuery) =>
+    apiPage<Opportunity>(`/opportunities${pageQuery(page)}`, token, { cache: "no-store" }),
   /** Totals across the whole workspace, not across the page on screen --
    *  a count that shrinks as you paginate is worse than no count. */
-  opportunityStats: (account: string) =>
-    apiFetch<OpportunityStats>(`/opportunities/stats`, account, { cache: "no-store" }),
-  listSources: (account: string) =>
-    apiFetch<Source[]>(`/sources`, account, { cache: "no-store" }),
-  syncOpportunities: (account: string) =>
-    apiFetch<SyncReport>(`/opportunities/sync`, account, { method: "POST" }),
-  verifyLinks: (account: string, limit = 40, force = false) =>
-    apiFetch<LinkCheckReport>(`/opportunities/verify`, account, {
+  opportunityStats: (token: string) =>
+    apiFetch<OpportunityStats>(`/opportunities/stats`, token, { cache: "no-store" }),
+  listSources: (token: string) =>
+    apiFetch<Source[]>(`/sources`, token, { cache: "no-store" }),
+  syncOpportunities: (token: string) =>
+    apiFetch<SyncReport>(`/opportunities/sync`, token, { method: "POST" }),
+  verifyLinks: (token: string, limit = 40, force = false) =>
+    apiFetch<LinkCheckReport>(`/opportunities/verify`, token, {
       method: "POST",
       body: JSON.stringify({ limit, force }),
     }),
-  scoreOpportunities: (account: string, limit = 10) =>
+  scoreOpportunities: (token: string, limit = 10) =>
     apiFetch<{
       scored: number;
       failed: number;
       /** Postings ruled out without a model call, by reason. */
       skipped?: Record<string, number>;
       results?: { fit_score: number }[];
-    }>(`/opportunities/score`, account, {
+    }>(`/opportunities/score`, token, {
       method: "POST",
       body: JSON.stringify({ limit }),
     }),
-  pitchOpportunity: (account: string, id: string) =>
+  pitchOpportunity: (token: string, id: string) =>
     apiFetch<{ approval_id: string; opportunity_id: string; body: string }>(
       `/opportunities/${id}/pitch`,
-      account,
+      token,
       { method: "POST" },
     ),
   /** Onboarding's one call: source, score, and pitch the best match. */
-  kickoff: (account: string, scoreLimit = 10, pitchTop = 1) =>
-    apiFetch<KickoffResult>(`/kickoff`, account, {
+  kickoff: (token: string, scoreLimit = 10, pitchTop = 1) =>
+    apiFetch<KickoffResult>(`/kickoff`, token, {
       method: "POST",
       body: JSON.stringify({ score_limit: scoreLimit, pitch_top: pitchTop }),
     }),
-  dismissOpportunity: (account: string, id: string) =>
-    apiFetch<Opportunity>(`/opportunities/${id}/dismiss`, account, { method: "POST" }),
+  dismissOpportunity: (token: string, id: string) =>
+    apiFetch<Opportunity>(`/opportunities/${id}/dismiss`, token, { method: "POST" }),
 
-  /** Reads a GitHub account, a site and a pasted CV into a suggestion.
+  /** Reads a GitHub token, a site and a pasted CV into a suggestion.
    *  Saves nothing -- the caller shows it back for confirmation. */
   importProfile: (
-    account: string,
+    token: string,
     body: { github?: string | null; website?: string | null },
   ) =>
-    apiFetch<ImportedProfileResult>(`/profile/import`, account, {
+    apiFetch<ImportedProfileResult>(`/profile/import`, token, {
       method: "POST",
       body: JSON.stringify(body),
     }),
 
-  getProfile: (account: string) =>
-    apiFetch<Profile | null>(`/profile`, account, { cache: "no-store" }),
-  saveProfile: (account: string, profile: Omit<Profile, "id" | "user_id">) =>
-    apiFetch<Profile>(`/profile`, account, { method: "PUT", body: JSON.stringify(profile) }),
+  getProfile: (token: string) =>
+    apiFetch<Profile | null>(`/profile`, token, { cache: "no-store" }),
+  saveProfile: (token: string, profile: Omit<Profile, "id" | "user_id">) =>
+    apiFetch<Profile>(`/profile`, token, { method: "PUT", body: JSON.stringify(profile) }),
 
-  listRuns: (account: string, page?: PageQuery) =>
-    apiPage<AgentRun>(`/runs${pageQuery({ limit: 20, ...page })}`, account, {
+  listRuns: (token: string, page?: PageQuery) =>
+    apiPage<AgentRun>(`/runs${pageQuery({ limit: 20, ...page })}`, token, {
       cache: "no-store",
     }),
-  getRun: (account: string, id: string) =>
-    apiFetch<AgentRun>(`/runs/${id}`, account, { cache: "no-store" }),
+  getRun: (token: string, id: string) =>
+    apiFetch<AgentRun>(`/runs/${id}`, token, { cache: "no-store" }),
 
-  /** Not an apiFetch call -- EventSource can't send custom headers, so
-   * the workspace id rides in the query string instead (matches
-   * apps/agent's /runs/{id}/events route). */
-  runEventsUrl: (account: string, runId: string) =>
-    `${API_URL}/runs/${runId}/events?account=${encodeURIComponent(account)}`,
+  /** The run's events as they happen. Read with fetch rather than
+   *  EventSource, which cannot send the Authorization header. */
+  streamRunEvents: (token: string, runId: string, signal: AbortSignal) =>
+    fetch(`${API_URL}/runs/${runId}/events`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },
+      cache: "no-store",
+      signal,
+    }),
 
-  /** Who this workspace is -- shown in Settings so someone can see
-   *  which address they would sign back in with. */
-  getAccount: (account: string) =>
-    apiFetch<AccountRecord>(`/accounts/me`, account, { cache: "no-store" }),
+  /** Makes the signed-in user's workspace. Safe to call again. */
+  createAccount: (token: string) =>
+    apiFetch<{ account_id: string; created: boolean }>(`/accounts`, token, { method: "POST" }),
+  /** Fills an anonymous sign-in's new workspace with the demo freelancer. */
+  startDemo: (token: string) =>
+    apiFetch<{ account_id: string; seeded: boolean }>(`/demo`, token, { method: "POST" }),
+
+  /** Who this workspace is -- shown in Settings. */
+  getAccount: (token: string) =>
+    apiFetch<AccountRecord>(`/accounts/me`, token, { cache: "no-store" }),
   /** Deletes the workspace and everything in it. No undo. */
-  deleteAccount: (account: string) =>
-    apiFetch<{ deleted: boolean }>(`/accounts/me`, account, { method: "DELETE" }),
+  deleteAccount: (token: string) =>
+    apiFetch<{ deleted: boolean }>(`/accounts/me`, token, { method: "DELETE" }),
 
-  clock: (account: string) => apiFetch<{ now: string }>(`/clock`, account, { cache: "no-store" }),
-  advanceClock: (account: string, days: number) =>
-    apiFetch<{ now: string; fired: unknown[] }>(`/clock/advance`, account, {
+  clock: (token: string) => apiFetch<{ now: string }>(`/clock`, token, { cache: "no-store" }),
+  advanceClock: (token: string, days: number) =>
+    apiFetch<{ now: string; fired: unknown[] }>(`/clock/advance`, token, {
       method: "POST",
       body: JSON.stringify({ days }),
     }),
-  resetClock: (account: string) =>
-    apiFetch<{ now: string }>(`/clock/reset`, account, { method: "POST" }),
+  resetClock: (token: string) =>
+    apiFetch<{ now: string }>(`/clock/reset`, token, { method: "POST" }),
 };
