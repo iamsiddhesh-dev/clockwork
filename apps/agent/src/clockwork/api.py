@@ -89,10 +89,10 @@ from .auth import (
     ensure_account,
     get_account,
     get_current_user_id,
-    require_workspace,
+    intake_workspace,
 )
 from .config import parse_origins, settings
-from .db import Conn, close_pool, connection, transaction
+from .db import Conn, as_user, close_pool, connection, transaction
 from .executor import NotPending, execute_approval
 from .importer import import_profile
 from .overview import overview as build_overview
@@ -246,7 +246,7 @@ def post_demo(caller: Caller = Depends(current_caller)) -> dict:
     if not caller.anonymous:
         raise HTTPException(403, "The demo is only for the anonymous sign-in")
     ensure_account(caller)
-    with transaction() as conn:
+    with as_user(caller.user_id), transaction() as conn:
         accounts.lock(conn, user_id=caller.user_id)
         if profiles.get(conn, user_id=caller.user_id):
             return {"account_id": caller.user_id, "seeded": False}
@@ -495,8 +495,8 @@ def opportunity_stats(user_id: str = Depends(get_current_user_id)) -> dict:
     is worse than no number. These are counted in the database, over
     everything.
     """
-    sources = ensure_sources(user_id)
     with connection() as conn:
+        sources = ensure_sources(user_id, conn)
         counted = opportunities.counts_by_source(conn, user_id=user_id)
     by_source = {row["source_id"]: row["total"] for row in counted}
 
@@ -1059,7 +1059,7 @@ class IntakeRequest(BaseModel):
 
 
 @app.get("/intake/{user_id}")
-def intake_details(user_id: str) -> dict:
+def intake_details(user_id: str = Depends(intake_workspace)) -> dict:
     """What the public intake form needs to render: who it reaches.
 
     Public by necessity -- the person filling this in is a stranger with
@@ -1067,7 +1067,6 @@ def intake_details(user_id: str) -> dict:
     own landing page anyway (name, headline, one-line overview) and
     nothing about their pipeline, rates or clients.
     """
-    user_id = require_workspace(user_id)
     with connection() as conn:
         card = profiles.public_card(conn, user_id=user_id)
     if not card:
@@ -1076,7 +1075,7 @@ def intake_details(user_id: str) -> dict:
 
 
 @app.post("/intake/{user_id}")
-def intake(user_id: str, req: IntakeRequest) -> dict:
+def intake(req: IntakeRequest, user_id: str = Depends(intake_workspace)) -> dict:
     """Public, unauthenticated -- the point of a lead-capture form is
     that strangers can post to it.
 
@@ -1084,7 +1083,6 @@ def intake(user_id: str, req: IntakeRequest) -> dict:
     404 rather than inserting orphan rows keyed to a workspace that does
     not exist.
     """
-    user_id = require_workspace(user_id)
     with transaction() as conn:
         thread_id = threads.create(
             conn,

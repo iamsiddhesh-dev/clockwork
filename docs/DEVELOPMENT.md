@@ -88,7 +88,7 @@ cd apps/agent && DB_TESTS=1 PYTHONPATH=src python -m unittest discover -s tests 
 
 CI runs both, plus `ruff`, `mypy` (reported, not yet enforced) and the web typecheck, lint and build. The tests cover:
 - approving, rejecting and paying: what each writes, that a failure part way writes nothing, and that simultaneous clicks act once
-- one workspace being unable to read or write another
+- one workspace being unable to read or write another, through any route and, with row level security, through SQL that leaves out its `where`
 - what the dashboard and list routes return, and all table access staying in `repo/`
 - quote arithmetic, invoice numbering and payment-terms parsing
 - link classification, including not marking "applications close on 30 September" as closed
@@ -104,6 +104,8 @@ CI runs both, plus `ruff`, `mypy` (reported, not yet enforced) and the web typec
 Two Vercel projects from this repository. Each needs the other's URL, so order matters.
 
 Apply pending migrations (`python scripts/migrate.py`) before deploying code that uses them.
+
+The API's database blocks run as the `clockwork_user` role that `015_row_level_security.sql` creates, so that migration must be applied before the code that uses it. Code that opens a database block needs a scope: `db.as_user(user_id)` for one workspace, which row level security confines, or `db.as_service()` for the two places that span workspaces (docs/adr/0007-row-level-security.md). A block with neither raises `NoScope`.
 
 1. **Agent API.** New Project → import the repo → Root Directory `apps/agent`. Vercel detects FastAPI and loads `app.py`. Set `DATABASE_URL` (the **transaction** pooler string, port 6543), `SUPABASE_URL` and `GROQ_API_KEY` (plus `GEMINI_API_KEY` and `OPENROUTER_API_KEY` for fallback), deploy, and copy the URL.
 2. **Web app.** New Project → same repo → Root Directory `apps/web`. Set `NEXT_PUBLIC_API_URL` to the API's URL, plus `SUPABASE_URL` and `SUPABASE_ANON_KEY`, and deploy. The build fails if it is missing or points at localhost.

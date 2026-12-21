@@ -11,6 +11,8 @@ import itertools
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+from .db import as_user
+
 _user_id: ContextVar[str | None] = ContextVar("clockwork_user_id", default=None)
 _run_id: ContextVar[str | None] = ContextVar("clockwork_run_id", default=None)
 
@@ -44,10 +46,13 @@ def run_context(*, user_id: str, run_id: str | None):
     # run_id is optional: work triggered directly by the user (syncing
     # sources, scoring a batch) needs the user context so tools and the
     # ledger work, but isn't an agent_run and has nothing to attribute to.
+    # The database blocks inside run as this workspace too, whoever started
+    # the run: a request, the scheduler, the public intake form.
     user_token = _user_id.set(user_id)
     run_token = _run_id.set(run_id)
     try:
-        yield
+        with as_user(user_id):
+            yield
     finally:
         _user_id.reset(user_token)
         _run_id.reset(run_token)

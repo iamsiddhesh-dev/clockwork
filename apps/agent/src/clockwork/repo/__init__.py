@@ -3,12 +3,14 @@
 Rules every function here follows:
 
 - `conn` first, from `db.transaction()` or `db.connection()`. Nothing here
-  opens or commits a transaction; the caller decides what is atomic.
+  opens or commits a transaction; the caller decides what is atomic. The one
+  exception, `accounts.visit`, returns a statement for `db.run_alone`.
 - `user_id` is a required keyword and is part of the WHERE clause or the
   inserted row. A row in another workspace behaves as if it did not exist.
-  The exceptions have no workspace to name yet, or are about all of them:
-  `accounts.create`, `accounts.find_by_email` and
-  `tasks.due_across_workspaces`. tests/test_data_access.py holds the list.
+  The one exception is about all of them: `tasks.due_across_workspaces`.
+  tests/test_data_access.py holds the list.
+- Row level security backs this up: as a workspace, postgres hides the other
+  workspaces' rows even from a query with no `where` (see db.py).
 - An update that matches nothing raises `NotFound`, so a transaction cannot
   commit with one of its steps silently skipped.
 

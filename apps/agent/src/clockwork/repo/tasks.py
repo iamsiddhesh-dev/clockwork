@@ -20,9 +20,10 @@ def arm(
 ) -> str:
     """Schedule a check-in, or move the one that already exists.
 
-    There is one task per (kind, subject). The key is unique across all
-    workspaces, so the conflict branch checks the owner: without that,
-    naming another workspace's subject would hand its task over.
+    There is one task per (kind, subject) in a workspace. The key is unique
+    within the workspace (db/016), so naming another workspace's subject
+    makes a task here that finds nothing when it fires, and never touches
+    the other workspace's task.
     """
     return one(
         conn,
@@ -32,9 +33,8 @@ def arm(
         values
             (%(user_id)s, %(kind)s, %(subject_type)s, %(subject_id)s, %(due_at)s, 'pending',
              %(payload)s, %(key)s)
-        on conflict (idempotency_key) do update
+        on conflict (user_id, idempotency_key) do update
         set due_at = excluded.due_at, status = 'pending', payload = excluded.payload
-        where task.user_id = excluded.user_id
         returning id
         """,
         {
