@@ -13,8 +13,8 @@ made by `POST /accounts` once sign-in completes, so a valid token alone does
 not bring a deleted workspace back.
 
 Three routes take no token: `/health`, the public intake form
-(`/intake/{account_id}`, which strangers post to) and `/tasks/tick`, which
-takes the cron secret instead. The intake form's queries run as the workspace
+(`/intake/{account_id}`, which strangers post to) and `/internal/worker/drain`,
+which takes the cron secret instead. The intake form's queries run as the workspace
 its link names, so row level security still confines them to that one.
 """
 

@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from typing import Iterator
 
 from .audit import log_event
-from .context import event_sequence, next_event_seq, run_context
+from .context import current_job_id, event_sequence, next_event_seq, run_context
 from .db import connection
 from .repo import runs
 
@@ -68,7 +68,11 @@ def manual_run(
     """
     with connection() as conn:
         run_id = runs.start(
-            conn, user_id=user_id, trigger_type=trigger_type, trigger_ref=trigger_ref
+            conn,
+            user_id=user_id,
+            trigger_type=trigger_type,
+            trigger_ref=trigger_ref,
+            job_id=current_job_id(),
         )
 
     record = RunRecord(run_id, user_id)

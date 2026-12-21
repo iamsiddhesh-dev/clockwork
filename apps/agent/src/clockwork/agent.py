@@ -16,7 +16,7 @@ from typing import Literal
 from strands import Agent
 
 from .audit import AuditTrail
-from .context import run_context
+from .context import current_job_id, run_context
 from .db import connection
 from .ledger import record_usage, resolve_role
 from .models import Role, get_model
@@ -78,6 +78,7 @@ def run_agent(trigger: Trigger) -> AgentRun:
             user_id=trigger.user_id,
             trigger_type=trigger.trigger_type,
             trigger_ref=trigger.trigger_ref,
+            job_id=current_job_id(),
         )
 
     try:

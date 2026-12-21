@@ -122,6 +122,21 @@ def decided(conn: Conn, *, user_id: str, statuses: list[str], limit: int) -> lis
     ).fetchall()
 
 
+def has_pending_reminder(conn: Conn, *, user_id: str, invoice_id: str) -> bool:
+    """Whether a payment reminder for this invoice is still waiting for a
+    human decision."""
+    row = conn.execute(
+        """
+        select 1 as found from approval
+        where user_id = %s and status = 'pending' and action_type = 'send_payment_chase'
+          and payload->>'invoice_id' = %s
+        limit 1
+        """,
+        [user_id, invoice_id],
+    ).fetchone()
+    return row is not None
+
+
 def has_pending_reply(conn: Conn, *, user_id: str, thread_id: str) -> bool:
     """Whether a reply drafted on this conversation is still waiting for a
     human decision."""

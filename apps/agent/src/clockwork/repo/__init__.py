@@ -7,8 +7,9 @@ Rules every function here follows:
   exception, `accounts.visit`, returns a statement for `db.run_alone`.
 - `user_id` is a required keyword and is part of the WHERE clause or the
   inserted row. A row in another workspace behaves as if it did not exist.
-  The one exception is about all of them: `tasks.due_across_workspaces`.
-  tests/test_data_access.py holds the list.
+  The exceptions are the job queue's own upkeep, which serves every
+  workspace (`repo/jobs.py` says which). tests/test_data_access.py holds
+  the list.
 - Row level security backs this up: as a workspace, postgres hides the other
   workspaces' rows even from a query with no `where` (see db.py).
 - An update that matches nothing raises `NotFound`, so a transaction cannot

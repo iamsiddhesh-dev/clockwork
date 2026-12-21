@@ -1,4 +1,4 @@
-# local stack: postgres, the migrations, the api and the web app.
+# local stack: postgres, the migrations, the api, the worker and the web app.
 
 services:
   db:
@@ -32,6 +32,17 @@ services:
     environment:
       DATABASE_URL: postgresql://postgres:postgres@db:5432/postgres # over any value in .env
     ports: ["8000:8000"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+  # runs queued jobs and due tasks; woken by NOTIFY when a job is queued
+  worker:
+    build: ./apps/agent
+    command: ["python", "-m", "clockwork.worker"]
+    env_file: ./apps/agent/.env
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/postgres # over any value in .env
+    stop_grace_period: 60s # lets a running job finish; past that its lease runs out and it is retried
     depends_on:
       migrate: {condition: service_completed_successfully}
 

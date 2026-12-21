@@ -38,7 +38,7 @@ from ..greeting import apply_greeting, greeting_instruction, thread_greeting_sou
 from ..ids import clean_id
 from ..ledger import invoke_model
 from ..models import Role
-from ..repo import NotFound, deals, invoices, profiles, quotes, threads
+from ..repo import NotFound, approvals, deals, invoices, profiles, quotes, threads
 from ..schemas import QuoteDraft
 from .approvals import create_approval
 
@@ -497,6 +497,14 @@ def chase_payment_for(invoice_id: str) -> dict:
 
     stage = CHASE_LADDER[min(invoice["chase_count"], len(CHASE_LADDER) - 1)]
     with connection() as conn:
+        # One reminder waiting for approval is enough. This is also what makes
+        # a payment check safe to run again: a job whose worker died after
+        # drafting finds the draft here and stops (scheduler.py).
+        if approvals.has_pending_reminder(conn, user_id=user_id, invoice_id=invoice_id):
+            return {
+                "action": "none",
+                "reason": f"a reminder for invoice {invoice['number']} is already waiting for approval",
+            }
         profile = _load_profile(conn, user_id)
         deal = _load_deal(conn, invoice["deal_id"], user_id)
         contact = _contact_name(conn, deal["thread_id"], user_id)

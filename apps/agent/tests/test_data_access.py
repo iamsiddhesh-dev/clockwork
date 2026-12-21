@@ -1,5 +1,5 @@
 """Table access stays in repo/, every query there names a workspace, and only
-the scheduler's search and workspace deletion bypass row level security.
+the job queue's upkeep and workspace deletion bypass row level security.
 
 Read from the source, so it needs no database and cannot be skipped.
 """
@@ -20,13 +20,22 @@ OTHER_CLIENTS = {"supabase", "postgrest", "sqlalchemy", "asyncpg", "psycopg2"}
 WITHOUT_USER_ID = {
     "page",  # helpers, given a whole statement and its params
     "one",
-    "tasks.due_across_workspaces",
+    # The worker serves every workspace (worker.py). As a workspace, row
+    # level security still limits each of these to its own rows.
+    "jobs.lease",  # takes the next job of any workspace; one with user_id
+    "jobs.promote_due_tasks",  # likewise
+    "jobs.reap",
+    "jobs.durations",
+    "jobs.forget_finished",
+    "jobs.next_run_after",
 }
 
 #: The only functions that may run as the table owner, past row level
 #: security (docs/adr/0007-row-level-security.md).
 AS_SERVICE = {
-    "scheduler.py tick_all_due",  # finds due tasks in every workspace
+    "worker.py _upkeep",  # reaps leases and promotes due tasks in every workspace
+    "worker.py _lease_next",  # takes the next job, whoever it belongs to
+    "worker.py _seconds_to_next_job",  # when the soonest queued job may run
     "auth.py delete_account",  # removes the sign-in from auth.users too
 }
 

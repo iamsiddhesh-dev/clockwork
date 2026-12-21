@@ -35,8 +35,10 @@ Routes:
   POST  /clock/advance             -> demo control: fast-forward + drain
                                        any tasks that become due
   POST  /clock/reset               -> demo control: back to real time
-  POST  /tasks/tick                -> scheduler: drain due tasks (Bearer
-                                       CRON_SECRET; for serverless hosts)
+  GET   /jobs?status=dead          -> jobs that gave up (the dead letter list)
+  POST  /jobs/{id}/retry           -> send a dead job back to the queue
+  POST  /internal/worker/drain     -> run queued jobs and due tasks (Bearer
+                                       CRON_SECRET; pg_cron calls it)
   GET   /health
 
 No email is sent or received: approving a message records it as sent
@@ -48,7 +50,7 @@ an `X-Total-Count` response header rather than wrapped around the body,
 so the shape a caller parses does not change with the feature.
 
 Identity: every route above except /accounts, /accounts/signin, /intake,
-/tasks/tick (which takes the scheduler secret instead) and /health
+/internal/worker/drain (which takes the scheduler secret instead) and /health
 requires an `X-Clockwork-Account: <uuid>` header naming an existing
 workspace (see auth.py, which is explicit that this identifies rather
 than authenticates). Every route that touches one specific resource (a
@@ -58,28 +60,23 @@ SSE route is the one exception to the header rule: browser EventSource
 can't send custom headers, so it takes `?account=` as a query param
 instead, resolved the same way.
 
-Background: when this runs as a long-lived server (uvicorn, locally), an
-APScheduler job polls `scheduler.tick_all_due()` every 30s so tasks fire
-in real time too, not only right after `/clock/advance` (see `lifespan`
-below). On Vercel there is no long-lived process for that timer to live
-in, so the same drain is exposed as `POST /tasks/tick` and called from
-outside on a schedule instead.
+Background work runs as jobs (worker.py), not in this process: locally
+`python -m clockwork.worker` drains them as they are queued; on Vercel, where
+no process outlives a request, pg_cron calls `POST /internal/worker/drain`.
 """
 
 import asyncio
 import json
 import logging
-import os
 from contextlib import asynccontextmanager
 from typing import Any, Callable
 
-from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from . import clock, demo
+from . import clock, demo, worker
 from .agent import Trigger, run_agent
 from .auth import (
     Caller,
@@ -103,6 +100,7 @@ from .repo import (
     approvals,
     deals,
     invoices,
+    jobs,
     opportunities,
     profiles,
     quotes,
@@ -111,7 +109,6 @@ from .repo import (
 )
 from .repo import runs as run_repo
 from .runs import manual_run
-from .scheduler import tick, tick_all_due
 from .search import search as run_search
 from .sources import ensure_sources, sync_sources
 from .sources.checking import verify_opportunities
@@ -119,41 +116,14 @@ from .tools.money import chase_payment_for, draft_invoice_for, draft_quote_for
 from .tools.pitching import draft_pitch_for
 from .tools.sourcing import ProfileMissingError, score_unscored
 
-logger = logging.getLogger("clockwork.scheduler")
-
-
-def _poll_tick() -> None:
-    try:
-        fired = tick_all_due()
-        if fired:
-            logger.info("background tick fired %d task(s)", len(fired))
-    except Exception:
-        # A bad poll must never kill the background job itself -- log and
-        # let the next tick (30s away) try again.
-        logger.exception("background tick_all_due() failed")
-
-
-#: Set by Vercel on every build and invocation.
-ON_SERVERLESS = bool(os.environ.get("VERCEL"))
+logger = logging.getLogger("clockwork.api")
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    # Not on serverless. An instance there is frozen between requests, so a
-    # 30-second timer would fire only in whatever gaps an instance happens
-    # to stay warm, from however many instances exist at once -- neither
-    # reliable nor predictable. POST /tasks/tick replaces it there.
-    if ON_SERVERLESS:
-        yield
-        return
-
-    background_scheduler = BackgroundScheduler()
-    background_scheduler.add_job(_poll_tick, "interval", seconds=30, id="tick_all_due")
-    background_scheduler.start()
     try:
         yield
     finally:
-        background_scheduler.shutdown(wait=False)
         close_pool()
 
 
@@ -1177,6 +1147,10 @@ def log_inbound(
 # and immediately draining their due tasks makes the follow-up ladder
 # fire and become visible in seconds instead of requiring an actual wait.
 
+#: How long /clock/advance runs jobs before it answers. Whatever does not fit
+#: stays queued for the worker. Under Vercel's 300s.
+ADVANCE_BUDGET_SECONDS = 240.0
+
 
 class ClockAdvanceRequest(BaseModel):
     days: float
@@ -1190,7 +1164,7 @@ def get_clock(user_id: str = Depends(get_current_user_id)) -> dict:
 @app.post("/clock/advance")
 def advance_clock(req: ClockAdvanceRequest, user_id: str = Depends(get_current_user_id)) -> dict:
     new_now = clock.advance(user_id, req.days)
-    fired = tick(user_id)
+    fired = worker.drain(ADVANCE_BUDGET_SECONDS, user_id=user_id).ran
     return {"now": new_now.isoformat(), "fired": fired}
 
 
@@ -1200,21 +1174,50 @@ def reset_clock(user_id: str = Depends(get_current_user_id)) -> dict:
     return {"now": new_now.isoformat()}
 
 
-# ── scheduled tick ──────────────────────────────────────────────────────
+# ── jobs ────────────────────────────────────────────────────────────────
+
+
+@app.get("/jobs")
+def list_jobs(
+    response: Response,
+    status: str = "dead",
+    limit: int = 30,
+    offset: int = 0,
+    user_id: str = Depends(get_current_user_id),
+) -> list[dict]:
+    """Jobs in one status, newest first. `dead` is the dead letter list: jobs
+    that failed for good or ran out of attempts, each with why."""
+    if status not in ("queued", "leased", "succeeded", "dead"):
+        raise HTTPException(400, "status must be queued, leased, succeeded or dead")
+    return paginate(jobs.listed, response, limit, offset, user_id=user_id, status=status)
+
+
+@app.post("/jobs/{job_id}/retry")
+def retry_job(job_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
+    with connection() as conn:
+        job = jobs.retry_dead(conn, job_id, user_id=user_id, more_attempts=worker.RETRY_ATTEMPTS)
+        exists = job is not None or jobs.get(conn, job_id, user_id=user_id) is not None
+    if job is None:
+        if exists:
+            raise HTTPException(409, "only a dead job can be retried")
+        raise HTTPException(404, "job not found")
+    return job
+
+
+# ── the worker, for serverless hosting ──────────────────────────────────
 #
-# The serverless replacement for the in-process 30-second poll. Something
-# outside calls this on a schedule -- a GitHub Actions workflow, since the
-# free Vercel plan only runs cron once a day -- and it drains whatever is
-# due across every workspace, exactly as the local timer does.
+# Vercel keeps no process between requests for `python -m clockwork.worker`
+# to live in, so something outside calls this: pg_cron on the database every
+# minute in which there is work (infra/supabase/worker-cron.sql), and a
+# GitHub Action now and then as a backup.
 
-#: Tasks claimed per call. Each is an agent run of anywhere from a few
-#: seconds to about a minute, and a Vercel request is killed at 300s; three
-#: leaves real headroom. Anything past the cap stays pending for next time.
-TICK_LIMIT = 3
+#: How long one call runs jobs. A job is only started if its kind's recent
+#: p95 fits in what is left, so the call answers before Vercel's 300s limit.
+DRAIN_BUDGET_SECONDS = 240.0
 
 
-@app.post("/tasks/tick")
-def scheduled_tick(authorization: str | None = Header(default=None)) -> dict:
+@app.post("/internal/worker/drain")
+def drain_jobs(authorization: str | None = Header(default=None)) -> dict:
     if not settings.cron_secret:
         # 503 rather than 401: the caller did nothing wrong, the deployment
         # is missing a variable, and saying so saves a debugging session.
@@ -1222,5 +1225,10 @@ def scheduled_tick(authorization: str | None = Header(default=None)) -> dict:
     if not cron_authorized(authorization, settings.cron_secret):
         raise HTTPException(401, "Missing or wrong scheduler secret")
 
-    fired = tick_all_due(limit=TICK_LIMIT)
-    return {"fired": len(fired), "limit": TICK_LIMIT, "results": fired}
+    done = worker.drain(DRAIN_BUDGET_SECONDS)
+    return {
+        "ran": len(done.ran),
+        "reaped": done.reaped,
+        "promoted": done.promoted,
+        "results": done.ran,
+    }

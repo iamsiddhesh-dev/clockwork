@@ -1,14 +1,14 @@
 name: Agent tick
 
-# The deployed agent runs on Vercel, which has no long-lived process for the
-# 30-second scheduler to live in, and the free Vercel plan only runs cron
-# once a day. So this wakes the agent from outside: every few minutes it
-# calls POST /tasks/tick, which drains whatever follow-ups and payment
-# chases have come due -- the same thing the local timer does.
+# A backup wake-up for the deployed worker. The deployed api runs on Vercel,
+# which keeps no process alive for `python -m clockwork.worker`, so the
+# database wakes it: pg_cron calls POST /internal/worker/drain in every minute
+# that has work (infra/supabase/worker-cron.sql). This calls the same endpoint
+# now and then, in case that schedule is off.
 #
-# GitHub may start a scheduled run several minutes late under load, and
-# 5 minutes is the shortest interval it allows. For follow-ups measured in
-# days that is plenty.
+# Not the main schedule: GitHub starts scheduled runs late and drops them
+# under load. Asked for every 5 minutes, this ran a median of 4.4 hours apart
+# (docs/perf/jobs.md).
 #
 # Needs two repository secrets:
 #   AGENT_API_URL  the deployed API, e.g. https://clockwork-api.vercel.app
@@ -17,21 +17,21 @@ name: Agent tick
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "17 */2 * * *"
   workflow_dispatch: # run by hand to check the wiring
 
 concurrency:
-  # Never stack ticks. The API claims each task atomically, so an overlap
-  # would not double-run anything, but it would waste a run.
+  # Never stack calls. Two drains at once would not run a job twice (each
+  # job is leased to one of them), but it would waste a run.
   group: agent-tick
   cancel-in-progress: false
 
 jobs:
-  tick:
+  drain:
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
-      - name: Call /tasks/tick
+      - name: Call /internal/worker/drain
         env:
           AGENT_API_URL: ${{ secrets.AGENT_API_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
@@ -41,7 +41,7 @@ jobs:
             exit 0
           fi
 
-          url="${AGENT_API_URL%/}/tasks/tick"
+          url="${AGENT_API_URL%/}/internal/worker/drain"
           status=$(curl -s -o /tmp/body.txt -w "%{http_code}" \
             --max-time 310 \
             -X POST \
@@ -51,6 +51,6 @@ jobs:
           echo "HTTP $status"
           cat /tmp/body.txt | head -c 2000; echo
           if [ "$status" != "200" ]; then
-            echo "::error::Tick failed with HTTP $status"
+            echo "::error::Drain failed with HTTP $status"
             exit 1
           fi

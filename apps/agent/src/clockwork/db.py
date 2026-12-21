@@ -265,3 +265,18 @@ def transaction() -> Iterator[Conn]:
     """
     with _open(atomic=True) as conn:
         yield conn
+
+
+def listen(channel: str) -> Connection[Any]:
+    """A session of its own, outside the pool, LISTENing on `channel`.
+
+    For the long-running worker. LISTEN lasts for the session, which the
+    transaction pooler does not keep: give it a direct connection.
+    """
+    conn = Connection.connect(settings.database_url, autocommit=True, connect_timeout=10)
+    try:
+        conn.execute(sql.SQL("listen {}").format(sql.Identifier(channel)))
+    except BaseException:
+        conn.close()
+        raise
+    return conn

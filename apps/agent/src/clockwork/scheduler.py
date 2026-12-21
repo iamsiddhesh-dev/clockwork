@@ -1,50 +1,31 @@
-"""tick() -- the scheduler's worker loop.
+"""What a scheduled task does when it comes due.
 
-Drains due tasks and fires `run_agent(trigger="schedule")` for each --
-there is no separate code path for a scheduled run versus an inbound
-message, per `run_agent()`'s own single-entry-point contract. The
-orchestrator gets a prompt describing *why* the task exists and decides
-what (if anything) to do using its normal tools; a scheduled run that
-decides to nudge a client still goes through `draft_reply` and the
-approval gate like any other run.
+A task (`repo/tasks.py`) records what should happen and when. When it comes
+due, db/017's `promote_due_tasks` hands it to a job, and the worker
+(worker.py) calls `run_task_job` for it. A scheduled run goes through
+`run_agent(trigger="schedule")` like any inbound message -- there is no
+separate code path -- and a run that decides to nudge a client still goes
+through `draft_reply` and the approval gate.
 
-Two callers:
-  - `tick(user_id)` -- called right after `/clock/advance`, so the demo
-    control shows results for that workspace immediately.
-  - `tick_all_due()` -- called on a background poll (see api.py's
-    lifespan) so real-time firing works without anyone touching the
-    virtual clock at all.
+Safe to run again, as every job must be (worker.py): a job names the task
+and the due date it was queued for, and does nothing once the task has
+moved on. A run that already drafted a reply re-armed the task, so its
+second attempt finds a later due date and stops; one that drafted a payment
+reminder finds it waiting for approval and drafts no second one.
 """
 
-import time
 from datetime import timedelta
-
-from psycopg import OperationalError
 
 from .agent import Trigger, run_agent
 from .clock import now as clock_now
-from .db import as_service, as_user, connection
+from .db import connection
 from .repo import approvals, opportunities, quotes, tasks
-
-# Shared with the retry helper on purpose: both need to see through
-# Strands' EventLoopException wrapper, and two copies of that logic is
-# exactly how one of them silently rots.
-from .retry import root_rate_limit_error
 from .runs import manual_run
 from .tools.money import chase_payment_for
-
-# How many times a task gets requeued after a rate-limit failure before
-# giving up for good. Deliberately not unbounded -- if it's still hitting
-# 429s after this many tries, something structural is wrong (not just a
-# transient TPM blip), and it should surface as `failed` rather than
-# retry forever.
-MAX_TASK_ATTEMPTS = 5
 
 # How far a check-in is pushed back while the reply it would follow up is
 # still waiting for approval.
 RECHECK_DAYS = 3
-
-TRANSIENT_RETRY_SECONDS = 2
 
 
 def _thread_for_quote(quote_id: str, user_id: str) -> str | None:
@@ -68,9 +49,13 @@ def _has_pending_reply(thread_id: str, user_id: str) -> bool:
         return approvals.has_pending_reply(conn, user_id=user_id, thread_id=thread_id)
 
 
-def _set_status(task: dict, status: str) -> None:
+def _finish(task: dict) -> None:
+    """Done, unless something re-armed the task while it ran (the executor
+    arming the next payment check when a reminder is approved, say)."""
     with connection() as conn:
-        tasks.set_status(conn, task["id"], user_id=task["user_id"], status=status)
+        tasks.finish_unless_rearmed(
+            conn, task["id"], user_id=task["user_id"], due_at=task["due_at"]
+        )
 
 
 def _run_payment_check(task: dict) -> dict:
@@ -84,32 +69,20 @@ def _run_payment_check(task: dict) -> dict:
     for an invoice that was overdue.
     """
     task_id = task["id"]
-    try:
-        with manual_run(
-            task["user_id"], label="Payment check", trigger_ref=task_id, trigger_type="schedule"
-        ) as run:
-            try:
-                result = chase_payment_for(task["subject_id"])
-            except Exception as exc:
-                # One quick retry on a database or network hiccup, so a
-                # passing timeout doesn't leave an overdue invoice unchased
-                # until the next tick.
-                if _transient_error(exc) is None:
-                    raise
-                time.sleep(TRANSIENT_RETRY_SECONDS)
-                result = chase_payment_for(task["subject_id"])
-            if result.get("action") == "chase_drafted":
-                run.outcome = (
-                    f"The invoice is {result.get('days_overdue')} days overdue, so a payment "
-                    "reminder was drafted for your approval."
-                )
-            else:
-                run.outcome = f"No reminder needed: {result.get('reason')}."
-            run.step(run.outcome, tool="chase_payment")
-    except Exception as exc:
-        return _task_failed(task, exc)
+    with manual_run(
+        task["user_id"], label="Payment check", trigger_ref=task_id, trigger_type="schedule"
+    ) as run:
+        result = chase_payment_for(task["subject_id"])
+        if result.get("action") == "chase_drafted":
+            run.outcome = (
+                f"The invoice is {result.get('days_overdue')} days overdue, so a payment "
+                "reminder was drafted for your approval."
+            )
+        else:
+            run.outcome = f"No reminder needed: {result.get('reason')}."
+        run.step(run.outcome, tool="chase_payment")
 
-    _set_status(task, "done")
+    _finish(task)
     return {
         "task_id": task_id,
         "kind": task["kind"],
@@ -137,7 +110,7 @@ def _run_task(task: dict) -> dict:
         # known without spending a model call to say so.
         thread_id = _thread_for_opportunity(task["subject_id"], task["user_id"])
         if thread_id is None:
-            _set_status(task, "done")
+            _finish(task)
             return {
                 "task_id": task_id,
                 "kind": task["kind"],
@@ -238,134 +211,52 @@ def _run_task(task: dict) -> dict:
             "needs a nudge, draft one."
         )
 
-    try:
-        run = run_agent(
-            Trigger(
-                user_id=task["user_id"],
-                trigger_type="schedule",
-                trigger_ref=task_id,
-                prompt=prompt,
-            )
+    run = run_agent(
+        Trigger(
+            user_id=task["user_id"],
+            trigger_type="schedule",
+            trigger_ref=task_id,
+            prompt=prompt,
         )
-        # draft_reply schedules its OWN follow-up on the same
-        # (kind, subject_type, subject_id) idempotency key -- so a nudge
-        # this run drafted re-arms this exact task row with a new due_at
-        # (an escalating check-in ladder falls out of that for free: quiet
-        # thread -> nudge -> nudge reschedules another check-in -> ...).
-        # If that happened, the row is already correctly 'pending' with
-        # the new date; blindly stamping 'done' here would clobber that
-        # reschedule. Only mark done when nothing moved the due date.
-        with connection() as conn:
-            tasks.finish_unless_rearmed(
-                conn, task_id, user_id=task["user_id"], due_at=original_due_at
-            )
-        return {
-            "task_id": task_id,
-            "kind": task["kind"],
-            "subject_type": task["subject_type"],
-            "subject_id": task["subject_id"],
-            "run_id": run.id,
-            "run_status": run.status,
-            "outcome": run.outcome,
-        }
-    except Exception as exc:
-        return _task_failed(task, exc)
-
-
-_TRANSIENT_MARKERS = ("Gateway Timeout", "'code': 502", "'code': 503", "'code': 504", "ReadError", "ConnectError", "RemoteProtocolError")
-
-
-def _transient_error(exc: BaseException) -> BaseException | None:
-    """A rate limit, or a database/network hiccup worth trying again.
-
-    A live payment check once failed on a single "504 Gateway Timeout"; the
-    same call succeeded two seconds later. Treated like a rate limit:
-    requeued, not given up on.
-    """
-    rate_limit_exc = root_rate_limit_error(exc)
-    if rate_limit_exc is not None:
-        return rate_limit_exc
-    # Connection lost, no free connection, or a transaction postgres aborted.
-    if isinstance(exc, OperationalError):
-        return exc
-    text = f"{type(exc).__name__}: {exc}"
-    return exc if any(marker in text for marker in _TRANSIENT_MARKERS) else None
-
-
-def _task_failed(task: dict, exc: Exception) -> dict:
-    task_id = task["id"]
-    rate_limit_exc = _transient_error(exc)
-    if rate_limit_exc is not None:
-        # Requeue rather than fail outright -- this is the same
-        # transient TPM blip that's hit repeatedly in testing, and
-        # manually resetting a failed task back to 'pending' recovered
-        # cleanly every time. Automating exactly that recovery is safe
-        # *here* in a way it wouldn't be for the interactive
-        # orchestrator call: a partially completed run could in theory
-        # re-run draft_reply on retry and duplicate an approval card,
-        # but nothing sends without a human clicking approve regardless
-        # -- worst case is a human sees two near-identical drafts and
-        # rejects one, not a duplicate send. Capped so a persistently
-        # throttled account still surfaces as failed instead of
-        # retrying forever.
-        current_attempts = task["attempts"] + 1
-        if current_attempts < MAX_TASK_ATTEMPTS:
-            _set_status(task, "pending")
-            return {
-                "task_id": task_id,
-                "kind": task["kind"],
-                "requeued": True,
-                "attempts": current_attempts,
-                "error": str(rate_limit_exc),
-            }
-        _set_status(task, "failed")
-        return {
-            "task_id": task_id,
-            "kind": task["kind"],
-            "error": f"gave up after {current_attempts} attempts: {rate_limit_exc}",
-        }
-
-    _set_status(task, "failed")
-    return {"task_id": task_id, "kind": task["kind"], "error": str(exc)}
-
-
-def _claim(task: dict) -> bool:
-    """Only one of two overlapping ticks gets a task: without this, a poll
-    landing with a manual /clock/advance ran the same follow-up twice and
-    produced two approval cards."""
+    )
+    # draft_reply schedules its OWN follow-up on the same
+    # (kind, subject_type, subject_id) idempotency key -- so a nudge
+    # this run drafted re-arms this exact task row with a new due_at
+    # (an escalating check-in ladder falls out of that for free: quiet
+    # thread -> nudge -> nudge reschedules another check-in -> ...).
+    # If that happened, the row is already correctly 'pending' with
+    # the new date; blindly stamping 'done' here would clobber that
+    # reschedule. Only mark done when nothing moved the due date.
     with connection() as conn:
-        return tasks.claim(conn, task["id"], user_id=task["user_id"])
+        tasks.finish_unless_rearmed(
+            conn, task_id, user_id=task["user_id"], due_at=original_due_at
+        )
+    return {
+        "task_id": task_id,
+        "kind": task["kind"],
+        "subject_type": task["subject_type"],
+        "subject_id": task["subject_id"],
+        "run_id": run.id,
+        "run_status": run.status,
+        "outcome": run.outcome,
+    }
 
 
-def tick(user_id: str) -> list[dict]:
-    """Run every due task belonging to one user."""
-    with as_user(user_id):
-        with connection() as conn:
-            found = tasks.due(conn, user_id=user_id)
-        return [_run_task(task) for task in found if _claim(task)]
-
-
-def tick_all_due(limit: int | None = None) -> list[dict]:
-    """Run due tasks, for whichever user they belong to, each by that user's
-    own clock (app_setting.clock_offset_seconds).
-
-    `limit` caps how many tasks one call claims. It exists for serverless
-    hosting, where a request is killed at a hard deadline: a task claimed
-    and then cut off mid-run stays `running` forever, because nothing ever
-    comes back to mark it done or failed. Claiming only as many as fit
-    leaves the rest `pending` for the next call, which is exactly where a
-    task that has not started belongs.
-
-    Only the search spans workspaces, so only it runs as the service. Each
-    task then runs as the workspace it belongs to.
-    """
-    with as_service(), connection() as conn:
-        found = tasks.due_across_workspaces(conn)
-    fired: list[dict] = []
-    for task in found:
-        if limit is not None and len(fired) >= limit:
-            break
-        with as_user(task["user_id"]):
-            if _claim(task):
-                fired.append(_run_task(task))
-    return fired
+def run_task_job(job: dict) -> dict:
+    """A `scheduled_run` or `payment_check` job: the task it was queued for,
+    if the task is still waiting on that firing. A failure is raised for the
+    worker to retry or give up on; the task stays `running` meanwhile, and
+    the job records what went wrong."""
+    payload = job["payload"]
+    with connection() as conn:
+        task = tasks.firing(
+            conn, payload["task_id"], user_id=job["user_id"], due_at=payload["due_at"]
+        )
+    if task is None:
+        return {
+            "task_id": payload["task_id"],
+            "run_id": None,
+            "run_status": "skipped",
+            "outcome": "The task was moved, cancelled or finished after this job was queued.",
+        }
+    return _run_task(task)

@@ -47,7 +47,7 @@ Models run on free tiers. If a step reports a rate limit, wait a minute and retr
 
 - **Agent loop.** A client message, a pasted reply and scheduled check-ins call `run_agent()`, where a Strands agent reads the situation and chooses tools.
 - **Buttons.** Setup, find leads, score, pitch, quote, invoice and chase call the same tool code directly. Both paths are recorded as runs.
-- **Time trigger.** Due tasks are picked up every 5 minutes on Vercel (a GitHub Action calls a secret-protected `POST /tasks/tick`) or every 30 seconds locally. Check-ins wake the agent; payment checks call the chase code directly, since there is no decision for a model to make. A virtual clock routes every time read through `clock.now()`, so the demo can move days ahead.
+- **Time trigger.** A due task becomes a job in a postgres queue (leases with `skip locked`, retries with backoff, a dead letter list). On Vercel, pg_cron calls a secret-protected `POST /internal/worker/drain` in any minute with work; locally a worker process is woken by NOTIFY. Check-ins wake the agent; payment checks call the chase code directly, since there is no decision for a model to make. A virtual clock routes every time read through `clock.now()`, so the demo can move days ahead.
 - **Approval gate in code.** Approval-gated tools have no code path that sends. They write a pending `approval` row, and a separate executor acts only after a human approves.
 
 ## How it uses Strands Agents
@@ -100,7 +100,10 @@ Run `apps/agent/db/*.sql` in the Supabase SQL editor, in order. Then, from the r
 cd apps/agent && cp .env.example .env && pip install -r requirements.txt
 PYTHONPATH=src uvicorn clockwork.api:app --port 8000
 
-# terminal 2 — web app
+# terminal 2 — worker (due tasks and queued jobs)
+cd apps/agent && PYTHONPATH=src python -m clockwork.worker
+
+# terminal 3 — web app
 cd apps/web && cp .env.example .env.local && npm install && npm run dev
 ```
 

@@ -12,13 +12,20 @@ _RUN_COST = """
 """
 
 
-def start(conn: Conn, *, user_id: str, trigger_type: str, trigger_ref: str | None) -> str:
+def start(
+    conn: Conn,
+    *,
+    user_id: str,
+    trigger_type: str,
+    trigger_ref: str | None,
+    job_id: str | None = None,
+) -> str:
     row = conn.execute(
         """
-        insert into agent_run (user_id, trigger_type, trigger_ref, status)
-        values (%s, %s, %s, 'running') returning id
+        insert into agent_run (user_id, trigger_type, trigger_ref, status, job_id)
+        values (%s, %s, %s, 'running', %s) returning id
         """,
-        [user_id, trigger_type, trigger_ref],
+        [user_id, trigger_type, trigger_ref, job_id],
     ).fetchone()
     assert row is not None
     return row["id"]

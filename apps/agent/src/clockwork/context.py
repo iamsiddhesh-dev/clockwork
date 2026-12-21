@@ -15,6 +15,8 @@ from .db import as_user
 
 _user_id: ContextVar[str | None] = ContextVar("clockwork_user_id", default=None)
 _run_id: ContextVar[str | None] = ContextVar("clockwork_run_id", default=None)
+#: The job being worked on, if any, so the runs it starts can name it.
+_job_id: ContextVar[str | None] = ContextVar("clockwork_job_id", default=None)
 
 # Event numbering for runs a person starts with a button (see runs.py).
 # The orchestrator's own AuditTrail hook numbers its events itself; this
@@ -67,3 +69,17 @@ def current_user_id() -> str:
 
 def current_run_id() -> str | None:
     return _run_id.get()
+
+
+@contextmanager
+def job_context(job_id: str):
+    """Runs started inside this block record that this job started them."""
+    token = _job_id.set(job_id)
+    try:
+        yield
+    finally:
+        _job_id.reset(token)
+
+
+def current_job_id() -> str | None:
+    return _job_id.get()

@@ -47,8 +47,8 @@ class Settings(BaseSettings):
     # there to check access tokens. Unset means every signed-in route is 503.
     supabase_url: str | None = None
 
-    # Shared secret for POST /tasks/tick, the endpoint an external schedule
-    # calls because a serverless deployment has no process to run a timer in.
+    # Shared secret for POST /internal/worker/drain, which pg_cron calls
+    # because a serverless deployment has no process to run the worker in.
     # Unset means the endpoint refuses everything rather than running open.
     cron_secret: str | None = None
 

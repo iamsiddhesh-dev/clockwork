@@ -39,6 +39,7 @@ FOREIGN = {
     ("PATCH", "/approvals/{approval_id}"): {"payload": {"body": "changed"}},
     ("POST", "/approvals/{approval_id}/approve"): None,
     ("POST", "/approvals/{approval_id}/reject"): None,
+    ("POST", "/jobs/{job_id}/retry"): None,
 }
 
 # Reads of the caller's own workspace. B's answer must not mention A.
@@ -58,6 +59,7 @@ LISTS = {
     ("GET", "/invoices"),
     ("GET", "/approvals"),
     ("GET", "/clock"),
+    ("GET", "/jobs"),
 }
 
 # Writes to the caller's own workspace that take no row id from the caller.
@@ -83,7 +85,7 @@ PUBLIC = {
     ("GET", "/health"),
     ("GET", "/intake/{user_id}"),
     ("POST", "/intake/{user_id}"),
-    ("POST", "/tasks/tick"),
+    ("POST", "/internal/worker/drain"),
 }
 
 
@@ -119,6 +121,8 @@ class CrossWorkspaceTest(DatabaseTest):
         quote = self.quote(a, deal, status="sent")
         invoice = self.invoice(a, deal, status="sent")
         approval = self.approval(a, "send_email", body=MARKER, thread_id=thread)
+        job = self.insert("job", user_id=a, kind="scheduled_run", status="dead",
+                          attempts=1, last_error=MARKER)
         self.ids = {
             "run_id": run,
             "thread_id": thread,
@@ -127,6 +131,7 @@ class CrossWorkspaceTest(DatabaseTest):
             "quote_id": quote,
             "invoice_id": invoice,
             "approval_id": approval,
+            "job_id": job,
         }
 
     def path(self, template: str) -> str:
@@ -141,7 +146,7 @@ class CrossWorkspaceTest(DatabaseTest):
             ).fetchall()
             for table in (
                 "thread", "message", "deal", "opportunity", "quote", "invoice",
-                "approval", "task", "agent_run",
+                "approval", "task", "agent_run", "job",
             )
         }
 
