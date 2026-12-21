@@ -19,8 +19,8 @@ from typing import Iterator
 
 from .audit import log_event
 from .context import event_sequence, next_event_seq, run_context
-from .db import get_client
-from .ledger import total_run_cost_usd
+from .db import connection
+from .repo import runs
 
 
 class RunRecord:
@@ -66,19 +66,10 @@ def manual_run(
     is re-raised, so the audit trail always reaches a terminal status and
     the caller still sees the error. Same contract as `run_agent()`.
     """
-    client = get_client()
-    run_id = (
-        client.table("agent_run")
-        .insert(
-            {
-                "user_id": user_id,
-                "trigger_type": trigger_type,
-                "trigger_ref": trigger_ref,
-                "status": "running",
-            }
+    with connection() as conn:
+        run_id = runs.start(
+            conn, user_id=user_id, trigger_type=trigger_type, trigger_ref=trigger_ref
         )
-        .execute()
-    ).data[0]["id"]
 
     record = RunRecord(run_id, user_id)
     with event_sequence(), run_context(user_id=user_id, run_id=run_id):
@@ -94,24 +85,11 @@ def manual_run(
                     kind="error",
                     rationale=error,
                 )
-                client.table("agent_run").update(
-                    {
-                        "status": "failed",
-                        "completed_at": "now()",
-                        "error": error,
-                        "outcome": label,
-                        "total_cost_usd": total_run_cost_usd(run_id),
-                    }
-                ).eq("id", run_id).execute()
+                with connection() as conn:
+                    runs.fail(conn, run_id, user_id=user_id, error=error, outcome=label)
             except Exception:
                 pass  # never let bookkeeping hide the original failure
             raise
 
-    client.table("agent_run").update(
-        {
-            "status": "completed",
-            "completed_at": "now()",
-            "outcome": record.outcome or label,
-            "total_cost_usd": total_run_cost_usd(run_id),
-        }
-    ).eq("id", run_id).execute()
+    with connection() as conn:
+        runs.complete(conn, run_id, user_id=user_id, outcome=record.outcome or label)

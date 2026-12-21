@@ -6,6 +6,9 @@ Rules every function here follows:
   opens or commits a transaction; the caller decides what is atomic.
 - `user_id` is a required keyword and is part of the WHERE clause or the
   inserted row. A row in another workspace behaves as if it did not exist.
+  The exceptions have no workspace to name yet, or are about all of them:
+  `accounts.create`, `accounts.find_by_email` and
+  `tasks.due_across_workspaces`. tests/test_data_access.py holds the list.
 - An update that matches nothing raises `NotFound`, so a transaction cannot
   commit with one of its steps silently skipped.
 
@@ -32,3 +35,38 @@ def one(conn: Conn, query: str, params: dict[str, Any], *, what: str, row_id: st
     if row is None:
         raise NotFound(what, row_id)
     return row
+
+
+def page(
+    conn: Conn,
+    *,
+    table: str,
+    where: str,
+    order_by: str,
+    params: dict[str, Any],
+    limit: int,
+    offset: int,
+    columns: str = "*",
+    join: str = "",
+) -> tuple[list[dict], int]:
+    """One page of a list, and how many rows the whole list holds.
+
+    The total rides along with the rows, so a page costs one round trip. Only
+    a page past the end needs a second, having no row to carry it.
+    """
+    count = f"select count(*) from {table} where {where}"
+    rows = conn.execute(
+        f"select {columns}, ({count}) as total_rows from {table} {join} "
+        f"where {where} order by {order_by} limit %(limit)s offset %(offset)s",
+        {**params, "limit": limit, "offset": offset},
+    ).fetchall()
+    if rows:
+        total = rows[0]["total_rows"]
+        for row in rows:
+            del row["total_rows"]
+        return rows, total
+    if not offset:
+        return rows, 0
+    found = conn.execute(count, params).fetchone()
+    assert found is not None
+    return rows, found["count"]

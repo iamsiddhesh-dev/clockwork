@@ -11,7 +11,9 @@ import logging
 from typing import Any
 
 from ..clock import now as clock_now
-from ..db import get_client
+from ..db import connection
+from ..repo import opportunities
+from ..repo import sources as source_repo
 from .base import RawOpportunity, SourceAdapter
 from .hacker_news import HackerNewsAdapter
 from .remoteok import RemoteOkAdapter
@@ -36,17 +38,12 @@ def ensure_sources(user_id: str) -> list[dict]:
     """Give a user the default feed set if they have none yet, and return
     their sources. Called before every sync so a fresh account works
     without a separate setup step."""
-    client = get_client()
-    existing = client.table("source").select("*").eq("user_id", user_id).execute()
-    if existing.data:
-        return existing.data
-
-    created = (
-        client.table("source")
-        .insert([{**s, "user_id": user_id} for s in DEFAULT_SOURCES])
-        .execute()
-    )
-    return created.data
+    with connection() as conn:
+        existing = source_repo.list_all(conn, user_id=user_id)
+        if existing:
+            return existing
+        source_repo.add(conn, user_id=user_id, sources=DEFAULT_SOURCES)
+        return source_repo.list_all(conn, user_id=user_id)
 
 
 def _upsert_opportunities(user_id: str, source_id: str, items: list[RawOpportunity]) -> int:
@@ -63,8 +60,6 @@ def _upsert_opportunities(user_id: str, source_id: str, items: list[RawOpportuni
 
     rows = [
         {
-            "user_id": user_id,
-            "source_id": source_id,
             "external_id": item.external_id,
             "title": item.title,
             "body": item.body,
@@ -72,12 +67,12 @@ def _upsert_opportunities(user_id: str, source_id: str, items: list[RawOpportuni
             "author": item.author,
             "posted_at": item.posted_at.isoformat() if item.posted_at else None,
             "raw": item.raw,
-            "updated_at": "now()",
         }
         for item in items
     ]
 
-    get_client().table("opportunity").upsert(rows, on_conflict="user_id,external_id").execute()
+    with connection() as conn:
+        opportunities.upsert(conn, user_id=user_id, source_id=source_id, items=rows)
     return len(rows)
 
 
@@ -85,7 +80,6 @@ def sync_sources(user_id: str, kinds: list[str] | None = None) -> dict[str, Any]
     """Fetch every enabled source for this user and cache the results.
     Returns a per-source report -- the UI shows this so a silent empty
     result is distinguishable from a feed that errored."""
-    client = get_client()
     sources = ensure_sources(user_id)
     report: list[dict[str, Any]] = []
     total = 0
@@ -106,16 +100,21 @@ def sync_sources(user_id: str, kinds: list[str] | None = None) -> dict[str, Any]
             items = adapter.fetch(source.get("config") or {})
             count = _upsert_opportunities(user_id, source["id"], items)
             total += count
-            client.table("source").update(
-                {"last_fetched_at": clock_now(user_id).isoformat(), "last_error": None}
-            ).eq("id", source["id"]).execute()
+            with connection() as conn:
+                source_repo.record_fetch(
+                    conn,
+                    source["id"],
+                    user_id=user_id,
+                    fetched_at=clock_now(user_id, conn).isoformat(),
+                )
             report.append({"kind": kind, "ok": True, "fetched": count})
         except Exception as exc:
             # One bad feed must not sink the sync -- record and continue.
             logger.exception("source %s failed", kind)
-            client.table("source").update({"last_error": str(exc)[:500]}).eq(
-                "id", source["id"]
-            ).execute()
+            with connection() as conn:
+                source_repo.record_error(
+                    conn, source["id"], user_id=user_id, error=str(exc)[:500]
+                )
             report.append({"kind": kind, "ok": False, "error": str(exc)[:300]})
 
     return {"total": total, "sources": report}

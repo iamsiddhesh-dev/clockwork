@@ -233,7 +233,7 @@ export type Quote = {
   exclusions: string[];
   payment_terms: string | null;
   valid_until: string | null;
-  status: "draft" | "sent" | "accepted" | "declined" | "expired";
+  status: "draft" | "sent" | "accepted" | "declined" | "expired" | "void";
   sent_at: string | null;
   decided_at: string | null;
   created_at: string;

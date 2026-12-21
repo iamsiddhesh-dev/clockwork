@@ -16,13 +16,13 @@ every recipient already deletes.
 from strands import tool
 
 from ..context import current_user_id
-from ..db import get_client, transaction
+from ..db import connection, transaction
 from ..evidence import evidence_text, strip_refs
 from ..greeting import apply_greeting, greeting_instruction
 from ..ids import clean_id
 from ..ledger import invoke_model
 from ..models import Role
-from ..repo import opportunities
+from ..repo import opportunities, profiles
 from ..sources.checking import is_dead
 from .approvals import create_approval
 from .scheduling import write_task
@@ -32,31 +32,16 @@ from .scheduling import write_task
 MAX_BODY_CHARS = 1200
 
 
-def _load_profile(user_id: str) -> dict | None:
-    res = (
-        get_client().table("profile").select("*").eq("user_id", user_id).maybe_single().execute()
-    )
-    return res.data if res else None
-
-
 def draft_pitch_for(opportunity_id: str) -> dict:
     """Draft an outbound pitch for one opportunity and queue it for
     approval. Returns the approval id and the drafted text."""
     opportunity_id = clean_id(opportunity_id)
     user_id = current_user_id()
-    client = get_client()
-
-    opp_res = (
-        client.table("opportunity")
-        .select("*")
-        .eq("id", opportunity_id)
-        .eq("user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if not opp_res or not opp_res.data:
+    with connection() as conn:
+        opp = opportunities.get(conn, opportunity_id, user_id=user_id)
+        profile = profiles.get(conn, user_id=user_id)
+    if not opp:
         raise ValueError(f"opportunity {opportunity_id} not found")
-    opp = opp_res.data
 
     # The guard that makes link verification worth having. Writing to a
     # role that was filled three weeks ago wastes the freelancer's time
@@ -69,7 +54,6 @@ def draft_pitch_for(opportunity_id: str) -> dict:
             "Pitching a role that has already closed is worse than not pitching at all."
         )
 
-    profile = _load_profile(user_id)
     if not profile:
         raise ValueError(
             "No profile yet -- a pitch has to be written in your voice and cite your "

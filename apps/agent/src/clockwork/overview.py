@@ -11,16 +11,23 @@ real aggregation, and because the Overview is the screen most likely to
 grow another tile the week after a deadline.
 """
 
-from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from .clock import now as clock_now
-from .db import get_client
-from .ledger import _daily_spend_cap, spent_today_usd
+from .db import Conn, connection
+from .ledger import DEFAULT_DAILY_CAP_USD, start_of_day
+from .repo import dashboard, tasks
 
 # How far back the cost sparkline looks. Two weeks is long enough to show
 # a trend and short enough that every bar is a day the user remembers.
 COST_WINDOW_DAYS = 14
+
+# The success rate and the lanes' timing look at recent history, not all of it.
+RUN_WINDOW = 40
+EVENT_WINDOW = 120
+RECENT_RUNS = 5
+ACTIVITY_ITEMS = 8
+SCHEDULED_ITEMS = 4
 
 # The four stages of the spine, in the order work moves through them.
 # These are lanes of one agent's work, not separate agents -- the names
@@ -58,57 +65,16 @@ WORKFLOWS = [
 ]
 
 
-def _rows(table: str, user_id: str, select: str = "*", **filters) -> list[dict]:
-    q = get_client().table(table).select(select).eq("user_id", user_id)
-    for key, value in filters.items():
-        q = q.eq(key, value)
-    return (q.execute()).data or []
-
-
-def _iso(value) -> datetime | None:
-    if not value:
-        return None
-    try:
-        return datetime.fromisoformat(str(value))
-    except ValueError:
-        return None
-
-
-def summary(user_id: str) -> dict:
-    """The cheap payload the app chrome polls: badge count, spend against
-    the cap, and when the agent next wakes up."""
-    client = get_client()
-    now = clock_now(user_id)
-
-    pending = (
-        client.table("approval")
-        .select("id")
-        .eq("user_id", user_id)
-        .eq("status", "pending")
-        .execute()
-    ).data or []
-
-    running = (
-        client.table("agent_run")
-        .select("id")
-        .eq("user_id", user_id)
-        .eq("status", "running")
-        .execute()
-    ).data or []
-
-    tasks = _rows("task", user_id, "id, kind, due_at, payload", status="pending")
-    upcoming = sorted(
-        (t for t in tasks if _iso(t["due_at"])),
-        key=lambda t: _iso(t["due_at"]),  # type: ignore[arg-type]
-    )
+def _status(conn: Conn, user_id: str, now: datetime, upcoming: list[dict]) -> dict:
+    status = dashboard.status(conn, user_id=user_id, day_start=start_of_day())
+    cap = status["daily_cap"]
     next_task = upcoming[0] if upcoming else None
-
     return {
         "now": now.isoformat(),
-        "pending_approvals": len(pending),
-        "running": len(running) > 0,
-        "spent_today_usd": round(spent_today_usd(user_id), 4),
-        "daily_cap_usd": _daily_spend_cap(user_id),
+        "pending_approvals": status["pending_approvals"],
+        "running": status["running"],
+        "spent_today_usd": round(status["spent_today"], 4),
+        "daily_cap_usd": DEFAULT_DAILY_CAP_USD if cap is None else cap,
         "next_task": (
             {
                 "kind": next_task["kind"],
@@ -118,53 +84,38 @@ def summary(user_id: str) -> dict:
             if next_task
             else None
         ),
-        "pending_tasks": len(tasks),
+        "pending_tasks": status["pending_tasks"],
     }
 
 
-def _cost_series(user_id: str) -> list[dict]:
+def summary(user_id: str) -> dict:
+    """The cheap payload the app chrome polls: badge count, spend against
+    the cap, and when the agent next wakes up."""
+    with connection() as conn:
+        now = clock_now(user_id, conn)
+        upcoming = tasks.upcoming(conn, user_id=user_id, limit=1)
+        return _status(conn, user_id, now, upcoming)
+
+
+def _cost_series(conn: Conn, user_id: str) -> list[dict]:
     """Daily model spend for the last two weeks, zero-filled.
 
     Zero-filling matters: without it a quiet day is simply absent and the
     chart silently compresses time, which makes a sporadic week look like
     a busy one.
     """
-    start = datetime.now(timezone.utc) - timedelta(days=COST_WINDOW_DAYS - 1)
-    start = start.replace(hour=0, minute=0, second=0, microsecond=0)
-    rows = (
-        get_client()
-        .table("token_ledger")
-        .select("cost_usd, created_at")
-        .eq("user_id", user_id)
-        .gte("created_at", start.isoformat())
-        .execute()
-    ).data or []
-
-    per_day: dict[str, float] = defaultdict(float)
-    for row in rows:
-        stamp = _iso(row["created_at"])
-        if stamp:
-            per_day[stamp.date().isoformat()] += float(row["cost_usd"])
-
-    return [
-        {
-            "day": (start + timedelta(days=offset)).date().isoformat(),
-            "usd": round(per_day.get((start + timedelta(days=offset)).date().isoformat(), 0.0), 6),
-        }
-        for offset in range(COST_WINDOW_DAYS)
-    ]
+    start = start_of_day() - timedelta(days=COST_WINDOW_DAYS - 1)
+    per_day = dashboard.daily_costs(conn, user_id=user_id, since=start)
+    days = ((start + timedelta(days=offset)).date().isoformat() for offset in range(COST_WINDOW_DAYS))
+    return [{"day": day, "usd": round(per_day.get(day, 0.0), 6)} for day in days]
 
 
-def _workflow_lanes(
-    user_id: str,
-    events: list[dict],
-    approvals: list[dict],
-    *,
-    opportunities: list[dict],
-    quotes: list[dict],
-    invoices: list[dict],
-) -> list[dict]:
-    """Turn real rows into the four lanes the UI shows.
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+def _workflow_lanes(figures: dict, usage: list[dict]) -> list[dict]:
+    """Turn the pipeline's totals into the four lanes the UI shows.
 
     Counting only `agent_event.tool_name` was the obvious implementation
     and it was wrong: work started from a screen (onboarding's kickoff,
@@ -178,58 +129,41 @@ def _workflow_lanes(
     So each lane is measured by what it actually produced, and the event
     log only supplies cost and timing on top.
     """
-    by_tool: dict[str, list[dict]] = defaultdict(list)
-    for event in events:
-        if event.get("tool_name"):
-            by_tool[event["tool_name"]].append(event)
-
-    pending_by_type: dict[str, int] = defaultdict(int)
-    for approval in approvals:
-        if approval["status"] == "pending":
-            pending_by_type[approval["action_type"]] += 1
-
-    scored = [o for o in opportunities if o.get("fit_score") is not None]
-    pitched = [o for o in opportunities if o.get("status") in ("pitched", "converted")]
-    live_invoices = [i for i in invoices if i["status"] in ("sent", "paid")]
-    chased = [i for i in invoices if (i.get("chase_count") or 0) > 0]
+    by_tool = {row["tool_name"]: row for row in usage}
+    opportunities, scored = figures["opportunities"], figures["scored"]
+    quotes, invoices = figures["quotes"], figures["invoices_issued"]
 
     # What each lane has to show for itself, in its own units.
     produced = {
         "sourcing": (
-            len(opportunities),
-            f"{len(scored)} of {len(opportunities)} scored" if opportunities else None,
+            opportunities,
+            f"{scored} of {opportunities} scored" if opportunities else None,
         ),
-        "pitch": (len(pitched), f"{len(pitched)} pitched" if pitched else None),
+        "pitch": (
+            figures["pitched"],
+            f"{figures['pitched']} pitched" if figures["pitched"] else None,
+        ),
         "quote": (
-            len(quotes) + len(live_invoices),
+            quotes + invoices,
             ", ".join(
-                part
-                for part in (
-                    f"{len(quotes)} quote{'' if len(quotes) == 1 else 's'}" if quotes else "",
-                    f"{len(live_invoices)} invoice{'' if len(live_invoices) == 1 else 's'}"
-                    if live_invoices
-                    else "",
-                )
-                if part
+                _plural(count, noun)
+                for count, noun in ((quotes, "quote"), (invoices, "invoice"))
+                if count
             )
             or None,
         ),
         "collections": (
-            len(chased),
-            (
-                lambda n: f"{n} reminder{'' if n == 1 else 's'} sent"
-            )(sum(i.get("chase_count") or 0 for i in chased))
-            if chased
+            figures["invoices_chased"],
+            f"{_plural(figures['reminders'], 'reminder')} sent"
+            if figures["invoices_chased"]
             else None,
         ),
     }
 
     lanes = []
     for spec in WORKFLOWS:
-        waiting = sum(pending_by_type.get(a, 0) for a in spec["action_types"])
-        calls = [e for tool in spec["tools"] for e in by_tool.get(tool, [])]
-        last = max((e["created_at"] for e in calls), default=None)
-        cost = round(sum(float(e.get("cost_usd") or 0) for e in calls), 4)
+        waiting = sum(figures["pending_by_type"].get(a, 0) for a in spec["action_types"])
+        calls = [by_tool[tool] for tool in spec["tools"] if tool in by_tool]
         count, detail = produced[spec["key"]]
 
         if waiting:
@@ -248,123 +182,72 @@ def _workflow_lanes(
                 "state": state,
                 "tone": tone,
                 "waiting": waiting,
-                "last_at": last,
+                "last_at": max((row["last_at"] for row in calls), default=None),
                 "produced": count,
-                "calls": len(calls),
-                "cost_usd": cost,
+                "calls": sum(row["calls"] for row in calls),
+                "cost_usd": round(sum(row["cost_usd"] for row in calls), 4),
             }
         )
     return lanes
 
 
 def overview(user_id: str) -> dict:
-    """Everything the dashboard renders, in one round trip."""
-    client = get_client()
-    now = clock_now(user_id)
+    """Everything the dashboard renders, read on one connection."""
+    with connection() as conn:
+        now = clock_now(user_id, conn)
+        scheduled = tasks.upcoming(conn, user_id=user_id, limit=SCHEDULED_ITEMS)
+        status = _status(conn, user_id, now, scheduled)
+        figures = dashboard.figures(conn, user_id=user_id, now=now)
+        runs = dashboard.recent_runs(conn, user_id=user_id, window=RUN_WINDOW, show=RECENT_RUNS)
+        usage = dashboard.tool_usage(conn, user_id=user_id, window=EVENT_WINDOW)
+        events = dashboard.activity(conn, user_id=user_id, limit=ACTIVITY_ITEMS)
+        cost_series = _cost_series(conn, user_id)
 
-    runs = (
-        client.table("agent_run")
-        .select("id, trigger_type, status, started_at, outcome, total_cost_usd")
-        .eq("user_id", user_id)
-        .order("started_at", desc=True)
-        .limit(40)
-        .execute()
-    ).data or []
-
-    events = (
-        client.table("agent_event")
-        .select("id, run_id, kind, tool_name, rationale, cost_usd, created_at")
-        .eq("user_id", user_id)
-        .order("created_at", desc=True)
-        .limit(120)
-        .execute()
-    ).data or []
-
-    approvals = _rows("approval", user_id, "id, action_type, status, created_at")
-    opportunities = _rows("opportunity", user_id, "id, status, fit_score")
-    invoices = _rows(
-        "invoice", user_id, "id, amount, status, due_at, paid_at, issued_at, chase_count"
-    )
-    quotes = _rows("quote", user_id, "id, total, status")
-
-    finished = [r for r in runs if r["status"] in ("completed", "failed")]
-    success_rate = (
-        round(len([r for r in finished if r["status"] == "completed"]) / len(finished), 4)
-        if finished
-        else None
-    )
-
-    outstanding = sum(float(i["amount"]) for i in invoices if i["status"] == "sent")
-    collected = sum(float(i["amount"]) for i in invoices if i["status"] == "paid")
-    overdue = [
-        i
-        for i in invoices
-        if i["status"] == "sent" and (_iso(i["due_at"]) or now) < now
-    ]
-
-    # Days from issue to payment, averaged over invoices that actually got
-    # paid. Empty rather than zero when nothing has been paid yet.
-    turnarounds = []
-    for invoice in invoices:
-        issued, paid = _iso(invoice["issued_at"]), _iso(invoice["paid_at"])
-        if issued and paid:
-            turnarounds.append((paid - issued).days)
-    avg_days_to_paid = (
-        round(sum(turnarounds) / len(turnarounds), 1) if turnarounds else None
-    )
-
-    scored = [o for o in opportunities if o.get("fit_score") is not None]
-    strong = [o for o in scored if (o["fit_score"] or 0) >= 60]
-
-    tasks = _rows("task", user_id, "id, kind, subject_type, due_at, payload", status="pending")
-    scheduled = sorted(
-        (t for t in tasks if _iso(t["due_at"])),
-        key=lambda t: _iso(t["due_at"]),  # type: ignore[arg-type]
-    )[:4]
-
-    activity = [
-        {
-            "id": event["id"],
-            "run_id": event["run_id"],
-            "kind": event["kind"],
-            "tool": event["tool_name"],
-            "text": event.get("rationale") or event.get("tool_name") or event["kind"],
-            "cost_usd": float(event["cost_usd"]) if event.get("cost_usd") else None,
-            "at": event["created_at"],
-        }
-        for event in events[:8]
-    ]
+    counted = runs[0] if runs else {"total": 0, "completed": 0, "finished": 0}
+    days_to_paid = figures["avg_days_to_paid"]
 
     return {
-        "summary": summary(user_id),
+        "summary": status,
         "metrics": {
-            "opportunities_scored": len(scored),
-            "opportunities_strong": len(strong),
-            "opportunities_total": len(opportunities),
-            "pending_approvals": len([a for a in approvals if a["status"] == "pending"]),
-            "quotes_out": len([q for q in quotes if q["status"] == "sent"]),
-            "quotes_accepted": len([q for q in quotes if q["status"] == "accepted"]),
-            "outstanding_usd": round(outstanding, 2),
-            "collected_usd": round(collected, 2),
-            "overdue_count": len(overdue),
-            "avg_days_to_paid": avg_days_to_paid,
+            "opportunities_scored": figures["scored"],
+            "opportunities_strong": figures["strong"],
+            "opportunities_total": figures["opportunities"],
+            "pending_approvals": status["pending_approvals"],
+            "quotes_out": figures["quotes_sent"],
+            "quotes_accepted": figures["quotes_accepted"],
+            "outstanding_usd": round(figures["outstanding"], 2),
+            "collected_usd": round(figures["collected"], 2),
+            "overdue_count": figures["overdue"],
+            # None rather than zero when nothing has been paid yet.
+            "avg_days_to_paid": None if days_to_paid is None else round(days_to_paid, 1),
         },
         "runs": {
-            "total": len(runs),
-            "success_rate": success_rate,
+            "total": counted["total"],
+            "success_rate": (
+                round(counted["completed"] / counted["finished"], 4)
+                if counted["finished"]
+                else None
+            ),
             "last_at": runs[0]["started_at"] if runs else None,
-            "recent": runs[:5],
+            "recent": [
+                {k: v for k, v in run.items() if k not in ("total", "completed", "finished")}
+                for run in runs
+            ],
         },
-        "workflows": _workflow_lanes(
-            user_id,
-            events,
-            approvals,
-            opportunities=opportunities,
-            quotes=quotes,
-            invoices=invoices,
-        ),
-        "activity": activity,
-        "cost_series": _cost_series(user_id),
+        "workflows": _workflow_lanes(figures, usage),
+        "activity": [
+            {
+                "id": event["id"],
+                "run_id": event["run_id"],
+                "kind": event["kind"],
+                "tool": event["tool_name"],
+                "text": event.get("rationale") or event.get("tool_name") or event["kind"],
+                "cost_usd": event["cost_usd"] or None,
+                "at": event["created_at"],
+            }
+            for event in events
+        ],
+        "cost_series": cost_series,
         "scheduled": [
             {
                 "kind": task["kind"],

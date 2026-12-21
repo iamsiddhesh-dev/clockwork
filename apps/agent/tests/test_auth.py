@@ -3,7 +3,7 @@
 There is no authentication -- a workspace is identified by an unguessable
 id in a cookie, and `auth.py` says so plainly. What that makes
 load-bearing is the shape check: without it a malformed id reaches
-PostgREST and returns a 500-shaped database error about invalid UUID
+postgres and comes back as a 500-shaped database error about invalid UUID
 syntax, which reads to the user like the server is broken rather than
 like they sent nonsense.
 """

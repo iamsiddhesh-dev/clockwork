@@ -24,10 +24,10 @@ jobs:
       - run: ruff check src tests scripts
       - run: mypy src
         continue-on-error: true
-      - name: start postgres and postgrest, applying the migrations
+      - name: start postgres, applying the migrations
         run: |
           touch .env
-          docker compose up -d --wait gateway
+          docker compose run --rm migrate
       - run: python -m unittest discover -s tests -t .
         env:
           DB_TESTS: "1"

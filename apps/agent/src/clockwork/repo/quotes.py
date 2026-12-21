@@ -58,6 +58,18 @@ def open_for_deal(conn: Conn, deal_id: str, *, user_id: str) -> dict | None:
     ).fetchone()
 
 
+def void_draft(conn: Conn, quote_id: str, *, user_id: str) -> None:
+    """Close a quote that will never be sent. One already sent or decided on
+    is left as it is."""
+    conn.execute(
+        """
+        update quote set status = 'void', updated_at = now()
+        where id = %s and user_id = %s and status = 'draft'
+        """,
+        [quote_id, user_id],
+    )
+
+
 def mark_sent(conn: Conn, quote_id: str, *, user_id: str) -> None:
     one(
         conn,
@@ -80,3 +92,22 @@ def decide(conn: Conn, quote_id: str, *, user_id: str, status: str) -> dict:
         {"id": quote_id, "user_id": user_id, "status": status},
         what="quote", row_id=quote_id,
     )
+
+
+def newest_first(conn: Conn, *, user_id: str) -> list[dict]:
+    return conn.execute(
+        "select * from quote where user_id = %s order by created_at desc, id", [user_id]
+    ).fetchall()
+
+
+def thread_of(conn: Conn, quote_id: str, *, user_id: str) -> str | None:
+    """The conversation a quote belongs to, by way of its deal."""
+    row = conn.execute(
+        """
+        select d.thread_id from quote q
+        join deal d on d.id = q.deal_id and d.user_id = q.user_id
+        where q.id = %s and q.user_id = %s
+        """,
+        [quote_id, user_id],
+    ).fetchone()
+    return row["thread_id"] if row else None

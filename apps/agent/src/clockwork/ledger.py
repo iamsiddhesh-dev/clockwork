@@ -15,9 +15,11 @@ from strands import Agent
 from strands.agent.agent_result import AgentResult
 
 from .context import current_run_id, current_user_id, next_event_seq
-from .db import get_client
+from .db import connection
 from .fallback import Candidate, FallbackModel
 from .models import Role, get_model
+from .repo import ledger as ledger_repo
+from .repo import settings as setting_repo
 from .retry import call_with_retry
 
 
@@ -26,45 +28,19 @@ def _cost_usd(candidate: Candidate, input_tokens: int, output_tokens: int) -> fl
     return (input_tokens / 1_000_000) * price_in + (output_tokens / 1_000_000) * price_out
 
 
-def _daily_spend_cap(user_id: str) -> float:
-    res = (
-        get_client()
-        .table("app_setting")
-        .select("daily_spend_cap_usd")
-        .eq("user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if not res or not res.data:
-        return 5.0
-    return float(res.data["daily_spend_cap_usd"])
+#: For a workspace that has never set one.
+DEFAULT_DAILY_CAP_USD = 5.0
 
 
-def total_run_cost_usd(run_id: str) -> float:
-    """Sum every token_ledger row for a run -- the orchestrator's own call
-    *plus* every tool-invoked sub-call (extractor/writer). The orchestrator
-    call alone understates real cost whenever tools call a model, which is
-    every non-trivial run; this is what `agent_run.total_cost_usd` and the
-    Run Trace view's per-run number must actually use."""
-    res = get_client().table("token_ledger").select("cost_usd").eq("run_id", run_id).execute()
-    rows = res.data or []
-    return sum(float(r["cost_usd"]) for r in rows)
+def start_of_day() -> datetime:
+    """Midnight UTC, when the daily spend starts again. Real time: the demo
+    clock does not move money."""
+    return datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def spent_today_usd(user_id: str) -> float:
-    start_of_day = datetime.now(timezone.utc).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    )
-    res = (
-        get_client()
-        .table("token_ledger")
-        .select("cost_usd")
-        .eq("user_id", user_id)
-        .gte("created_at", start_of_day.isoformat())
-        .execute()
-    )
-    rows = res.data or []
-    return sum(float(r["cost_usd"]) for r in rows)
+    with connection() as conn:
+        return ledger_repo.spent_since(conn, user_id=user_id, since=start_of_day())
 
 
 def resolve_role(user_id: str, role: Role, run_id: str | None = None) -> Role:
@@ -76,8 +52,10 @@ def resolve_role(user_id: str, role: Role, run_id: str | None = None) -> Role:
     if role is not Role.ORCHESTRATOR:
         return role
 
-    cap = _daily_spend_cap(user_id)
-    spent = spent_today_usd(user_id)
+    with connection() as conn:
+        cap = setting_repo.daily_spend_cap(conn, user_id=user_id)
+        spent = ledger_repo.spent_since(conn, user_id=user_id, since=start_of_day())
+    cap = DEFAULT_DAILY_CAP_USD if cap is None else cap
     if spent < cap:
         return role
 
@@ -104,8 +82,6 @@ def record_usage(
     providers. Returns the total cost in USD."""
     rows = [
         {
-            "user_id": user_id,
-            "run_id": run_id,
             "role": role.value,
             "provider": used.candidate.provider,
             "model_id": used.candidate.model_id,
@@ -117,7 +93,8 @@ def record_usage(
         for used in model.usage()
     ]
     if rows:
-        get_client().table("token_ledger").insert(rows).execute()
+        with connection() as conn:
+            ledger_repo.add(conn, user_id=user_id, run_id=run_id, rows=rows)
     return sum(float(row["cost_usd"]) for row in rows)
 
 

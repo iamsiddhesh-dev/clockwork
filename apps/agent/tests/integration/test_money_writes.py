@@ -1,5 +1,6 @@
 """Recording what a client did, and drafting quotes and invoices."""
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -148,3 +149,67 @@ class DraftTest(DatabaseTest):
         codes = self.at_once(*[lambda: self.post(path).status_code] * 4)
         self.assertEqual(len(self.rows("invoice", user_id=self.me)), 1)
         self.assertEqual(sorted(codes), [200, 400, 400, 400])
+
+
+class RejectedDraftTest(DatabaseTest):
+    """Rejecting the card that would have sent a quote or an invoice closes the
+    draft, so the deal can be quoted or invoiced again."""
+
+    def setUp(self):
+        super().setUp()
+        self.insert("profile", user_id=self.me, name="Sam", payment_terms="net 14")
+        _, self.deal = self.conversation(self.me)
+
+    def test_a_deal_can_be_quoted_again_after_its_quote_is_rejected(self):
+        with patch("clockwork.tools.money.invoke_model", quote_draft):
+            first = self.post(f"/deals/{self.deal}/quote").json()
+            self.assertEqual(self.post(f"/approvals/{first['approval_id']}/reject").status_code, 200)
+            again = self.post(f"/deals/{self.deal}/quote")
+        self.assertEqual(again.status_code, 200, again.text)
+        self.assertEqual(self.row("quote", id=first["quote_id"])["status"], "void")
+        self.assertEqual(self.row("quote", id=again.json()["quote_id"])["status"], "draft")
+
+    def test_a_quote_can_be_invoiced_again_after_its_invoice_is_rejected(self):
+        quote = self.quote(self.me, self.deal, status="accepted", line_items=LINES)
+        first = self.post(f"/quotes/{quote}/invoice").json()
+        self.assertEqual(self.post(f"/approvals/{first['approval_id']}/reject").status_code, 200)
+        again = self.post(f"/quotes/{quote}/invoice")
+        self.assertEqual(again.status_code, 200, again.text)
+        self.assertEqual(self.row("invoice", id=first["invoice_id"])["status"], "void")
+        # the number a client may have been shown is not used twice
+        self.assertEqual(again.json()["number"], "INV-0002")
+
+    def test_rejecting_leaves_what_was_already_sent_alone(self):
+        quote = self.quote(self.me, self.deal, status="sent")
+        card = self.approval(self.me, "send_quote", quote_id=quote)
+        self.assertEqual(self.post(f"/approvals/{card}/reject").status_code, 200)
+        self.assertEqual(self.row("quote", id=quote)["status"], "sent")
+
+    def test_a_card_naming_another_workspaces_draft_leaves_it_alone(self):
+        _, theirs = self.conversation(self.other)
+        quote = self.quote(self.other, theirs)
+        card = self.approval(self.me, "send_quote", quote_id=quote)
+        self.assertEqual(self.post(f"/approvals/{card}/reject").status_code, 200)
+        self.assertEqual(self.row("quote", id=quote)["status"], "draft")
+
+    def test_the_migration_closes_drafts_that_were_already_stuck(self):
+        def draft(number: str, *cards: str) -> tuple[str, str]:
+            quote = self.quote(self.me, self.deal)
+            invoice = self.invoice(self.me, self.deal, number=number)
+            for status in cards:
+                for action, key, value in (
+                    ("send_quote", "quote_id", quote), ("send_invoice", "invoice_id", invoice),
+                ):
+                    self.insert("approval", user_id=self.me, action_type=action, risk="high",
+                                status=status, payload={key: value})
+            return quote, invoice
+
+        stuck = [draft("A", "rejected"), draft("B", "failed"), draft("C")]
+        live = [draft("D", "pending"), draft("E", "rejected", "pending")]
+        sql = Path(__file__).parents[2] / "db" / "012_close_rejected_drafts.sql"
+        self.db.execute(sql.read_text(encoding="utf-8"))
+
+        for expected, pairs in (("void", stuck), ("draft", live)):
+            for quote, invoice in pairs:
+                self.assertEqual(self.row("quote", id=quote)["status"], expected)
+                self.assertEqual(self.row("invoice", id=invoice)["status"], expected)

@@ -6,7 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Resolved absolutely, not as the relative ".env" pydantic-settings
 # defaults to: a relative path is read against the *current working
-# directory*, so the app booted fine from apps/agent and died with three
+# directory*, so the app booted fine from apps/agent and died with
 # "field required" errors when uvicorn was launched from the repo root.
 # The file lives next to the package regardless of where the process
 # started, so say that. Real environment variables still win over it,
@@ -21,9 +21,6 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    supabase_url: str
-    supabase_anon_key: str
-    supabase_service_role_key: str
     # Postgres connection string. On a deployment this is Supabase's pooler in
     # transaction mode (port 6543); see db.py.
     database_url: str

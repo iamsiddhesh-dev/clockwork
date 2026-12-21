@@ -1,35 +1,32 @@
 """The pool, and the shape of what comes out of it."""
 
 from threading import Event, Thread
+from unittest.mock import patch
+
+from psycopg_pool import ConnectionPool
 
 from clockwork import clock
-from clockwork.db import connection, get_client, get_pool, transaction
-from clockwork.repo import NotFound, invoices, opportunities, threads
+from clockwork.db import (
+    CHECK_AFTER_IDLE_SECONDS,
+    close_pool,
+    connection,
+    get_pool,
+    transaction,
+)
+from clockwork.repo import NotFound, invoices, threads
 from tests.integration.base import DatabaseTest
 
 
 class PoolTest(DatabaseTest):
-    def test_rows_match_the_rest_client(self):
-        """Both paths are in use at once, so a row must not change type
-        depending on which one read it."""
+    def test_rows_can_go_to_the_browser_as_they_are(self):
         _, deal = self.conversation(self.me)
         invoice = self.invoice(self.me, deal, line_items=[{"amount": 1.5}])
-        opp = self.insert("opportunity", user_id=self.me, external_id="x1", raw={"a": [1, None]})
-
-        for table, row_id, read in (
-            ("invoice", invoice, invoices.lock),
-            ("opportunity", opp, opportunities.lock),
-        ):
-            over_rest = get_client().table(table).select("*").eq("id", row_id).execute().data[0]
-            with transaction() as conn:
-                direct = read(conn, row_id, user_id=self.me)
-            self.assertEqual(direct.keys(), over_rest.keys())
-            for column, value in direct.items():
-                if column.endswith("_at") and value is not None:
-                    value, expected = (clock.datetime.fromisoformat(v) for v in (value, over_rest[column]))
-                    self.assertEqual(value, expected, column)
-                else:
-                    self.assertEqual(value, over_rest[column], column)
+        with transaction() as conn:
+            row = invoices.lock(conn, invoice, user_id=self.me)
+        self.assertEqual((row["id"], row["user_id"]), (invoice, self.me))
+        self.assertEqual(row["amount"], 1200.5)
+        self.assertEqual(row["due_at"], "2026-01-10T00:00:00+00:00")
+        self.assertEqual(row["line_items"], [{"amount": 1.5}])
 
     def test_nothing_is_prepared_on_the_server(self):
         """A transaction pooler may run the next statement on a server
@@ -40,12 +37,37 @@ class PoolTest(DatabaseTest):
             count = conn.execute("select count(*) as n from pg_prepared_statements").fetchone()
         self.assertEqual(count["n"], 0)
 
-    def test_a_dropped_connection_is_replaced(self):
+    def left_idle(self, conn) -> None:
+        conn._used_at -= CHECK_AFTER_IDLE_SECONDS
+
+    def test_a_dropped_connection_is_replaced_after_sitting_idle(self):
         with connection() as conn:
             pid = conn.info.backend_pid
+        self.left_idle(conn)
         self.db.execute("select pg_terminate_backend(%s)", [pid])
         with connection() as conn:
             self.assertNotEqual(conn.info.backend_pid, pid)
+
+    def test_only_an_idle_or_failed_connection_is_tested(self):
+        def tested(after=None) -> bool:
+            with connection() as conn:
+                pass
+            if after:
+                after(conn)
+            with patch.object(ConnectionPool, "check_connection") as check:
+                with connection():
+                    pass
+            return check.called
+
+        def fail(_):
+            with self.assertRaises(ZeroDivisionError):
+                with connection():
+                    1 / 0
+
+        close_pool()  # so there is one connection, not several taken in turn
+        self.assertFalse(tested())
+        self.assertTrue(tested(after=self.left_idle))
+        self.assertTrue(tested(after=fail))
 
     def test_an_exception_undoes_the_block(self):
         with self.assertRaises(NotFound):

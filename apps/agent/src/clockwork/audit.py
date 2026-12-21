@@ -21,7 +21,8 @@ from strands.hooks import (
     HookRegistry,
 )
 
-from .db import get_client
+from .db import connection
+from .repo import runs
 
 
 def log_event(
@@ -38,21 +39,21 @@ def log_event(
     output_tokens: int | None = None,
     cost_usd: float | None = None,
 ) -> None:
-    get_client().table("agent_event").insert(
-        {
-            "run_id": run_id,
-            "user_id": user_id,
-            "seq": seq,
-            "kind": kind,
-            "tool_name": tool_name,
-            "payload": payload or {},
-            "rationale": rationale,
-            "latency_ms": latency_ms,
-            "input_tokens": input_tokens,
-            "output_tokens": output_tokens,
-            "cost_usd": cost_usd,
-        }
-    ).execute()
+    with connection() as conn:
+        runs.log_event(
+            conn,
+            run_id=run_id,
+            user_id=user_id,
+            seq=seq,
+            kind=kind,
+            tool_name=tool_name,
+            payload=payload or {},
+            rationale=rationale,
+            latency_ms=latency_ms,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cost_usd=cost_usd,
+        )
 
 
 class AuditTrail(HookProvider):

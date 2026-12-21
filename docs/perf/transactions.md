@@ -13,6 +13,9 @@ date: 2026-12-21. `scripts/measure_writes.py`, 20 requests per action, api in pr
 
 a first pass gave similar medians after the change (228, 263, 262, 192, 92, 116 ms). in the first pass before the change, one of 20 invoice approvals failed part way on a dropped connection.
 
+## correction, 2026-12-21
+the "after" round trip counts above are too high. the script counted a `commit()` on each connection returned to the pool, which sends nothing. the latencies are unaffected. current counts are in `reads.md`.
+
 ## reading it
 - there are more round trips, not fewer: the connection check, `begin` and `commit` are each one. they are cheaper than an http request through the rest gateway.
 - with 20 samples p95 is close to the slowest request. "accept quote" after is one slow outlier; its first pass was 109 ms.

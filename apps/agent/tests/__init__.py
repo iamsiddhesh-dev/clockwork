@@ -24,20 +24,11 @@ import os
 
 DB_TESTS = os.environ.get("DB_TESTS") == "1"
 
-# Both from compose.yaml: throwaway values that only the local stack accepts.
+# From compose.yaml: throwaway values that only the local stack accepts.
 LOCAL_DATABASE_URL = "postgresql://postgres:postgres@localhost:54322/postgres"
-LOCAL_SUPABASE_URL = "http://localhost:54321"
-LOCAL_SERVICE_KEY = (
-    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
-    "eyJyb2xlIjoic2VydmljZV9yb2xlIiwiaXNzIjoibG9jYWwiLCJleHAiOjQxMDI0NDQ4MDB9."
-    "a8S6QxJ7SGwvGIvss1azLaCK86A7020V-XWROcLfavk"
-)
 
 os.environ.update(
     {
-        "SUPABASE_URL": LOCAL_SUPABASE_URL if DB_TESTS else "https://tests.invalid",
-        "SUPABASE_ANON_KEY": "test-anon-key",
-        "SUPABASE_SERVICE_ROLE_KEY": LOCAL_SERVICE_KEY if DB_TESTS else "test-service-role-key",
         "DATABASE_URL": LOCAL_DATABASE_URL if DB_TESTS else "postgresql://tests.invalid/none",
         "GROQ_API_KEY": "test-groq-key",
     }

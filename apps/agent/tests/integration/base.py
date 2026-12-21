@@ -1,6 +1,6 @@
 """Shared setup for tests that run the api against a real postgres.
 
-    docker compose up -d --wait gateway
+    docker compose run --rm migrate
     DB_TESTS=1 PYTHONPATH=src python -m unittest discover -s tests -t .
 
 Each test gets its own workspaces and deletes them afterwards, so a stack
@@ -12,31 +12,27 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
-import httpx
 import psycopg
 from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from clockwork.api import app
-from tests import DB_TESTS, LOCAL_DATABASE_URL, LOCAL_SERVICE_KEY, LOCAL_SUPABASE_URL
+from tests import DB_TESTS, LOCAL_DATABASE_URL
 
 READY_SECONDS = 30
 
 
 def _wait_for_stack() -> None:
-    headers = {"apikey": LOCAL_SERVICE_KEY, "Authorization": f"Bearer {LOCAL_SERVICE_KEY}"}
     deadline = time.monotonic() + READY_SECONDS
     while True:
         try:
-            r = httpx.get(f"{LOCAL_SUPABASE_URL}/rest/v1/account?limit=1", headers=headers)
-            if r.status_code == 200:
-                return
-            problem = f"{r.status_code} {r.text[:200]}"
-        except httpx.HTTPError as exc:
-            problem = repr(exc)
-        if time.monotonic() > deadline:
-            raise RuntimeError(f"local stack is not ready: {problem}")
+            with psycopg.connect(LOCAL_DATABASE_URL, connect_timeout=2) as conn:
+                conn.execute("select 1 from account limit 1")
+            return
+        except psycopg.Error as exc:
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"local stack is not ready: {exc!r}") from exc
         time.sleep(0.5)
 
 
@@ -93,6 +89,13 @@ class DatabaseTest(unittest.TestCase):
     def invoice(self, user: str, deal: str, **values) -> str:
         values = {"number": "INV-0001", "amount": 1200.5, "due_at": "2026-01-10T00:00:00Z"} | values
         return self.insert("invoice", user_id=user, deal_id=deal, **values)
+
+    def app_setting(self, user: str, **values) -> None:
+        cols = ", ".join(["user_id", *values])
+        marks = ", ".join(["%s"] * (len(values) + 1))
+        self.db.execute(
+            f"insert into app_setting ({cols}) values ({marks})", [user, *values.values()]
+        )
 
     def approval(self, user: str, action_type: str, **payload) -> str:
         return self.insert(

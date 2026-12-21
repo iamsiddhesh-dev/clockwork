@@ -32,8 +32,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from rows import insert  # noqa: E402
+
 from clockwork.auth import create_account  # noqa: E402
-from clockwork.db import get_client  # noqa: E402
+from clockwork.db import close_pool, transaction  # noqa: E402
+from clockwork.repo import profiles  # noqa: E402
 
 DEMO_CHANNEL = "demo_intake"
 DEMO_SOURCE = "demo_intake"
@@ -305,161 +308,115 @@ def price(line_items: list[tuple[str, float, str, float]]) -> tuple[list[dict], 
     return rows, round(total, 2)
 
 
-def wipe(client, account: str) -> None:
+def wipe(conn, account: str) -> None:
     """Remove only what this script created, identified by its own marks."""
-    threads = (
-        client.table("thread").select("id").eq("user_id", account).eq("channel", DEMO_CHANNEL).execute()
-    ).data or []
-    thread_ids = [t["id"] for t in threads]
-
-    deals = (
-        client.table("deal").select("id").eq("user_id", account).eq("source", DEMO_SOURCE).execute()
-    ).data or []
-    deal_ids = [d["id"] for d in deals]
-
-    for deal_id in deal_ids:
-        client.table("invoice").delete().eq("deal_id", deal_id).execute()
-        client.table("quote").delete().eq("deal_id", deal_id).execute()
-    for thread_id in thread_ids:
-        client.table("message").delete().eq("thread_id", thread_id).execute()
-    for deal_id in deal_ids:
-        client.table("deal").delete().eq("id", deal_id).execute()
-    for thread_id in thread_ids:
-        client.table("thread").delete().eq("id", thread_id).execute()
-
-    client.table("opportunity").delete().eq("user_id", account).like(
-        "external_id", f"{DEMO_EXTERNAL_PREFIX}%"
-    ).execute()
-
-    print(f"wiped {len(thread_ids)} threads, {len(deal_ids)} deals and their demo opportunities")
-
-
-def seed(account: str) -> None:
-    client = get_client()
-
-    existing = (
-        client.table("profile").select("id").eq("user_id", account).maybe_single().execute()
+    # Deleting the demo threads takes their messages, deals, quotes and invoices.
+    deals = conn.execute(
+        "select id from deal where user_id = %s and source = %s", [account, DEMO_SOURCE]
+    ).fetchall()
+    threads = conn.execute(
+        "delete from thread where user_id = %s and channel = %s returning id",
+        [account, DEMO_CHANNEL],
+    ).fetchall()
+    conn.execute(
+        "delete from opportunity where user_id = %s and external_id like %s",
+        [account, f"{DEMO_EXTERNAL_PREFIX}%"],
     )
-    payload = {**PROFILE, "user_id": account}
-    if existing and existing.data:
-        client.table("profile").update(payload).eq("user_id", account).execute()
-    else:
-        client.table("profile").insert(payload).execute()
+    print(f"wiped {len(threads)} threads, {len(deals)} deals and their demo opportunities")
+
+
+def seed(conn, account: str) -> None:
+    profiles.save(conn, user_id=account, fields=PROFILE)
     print(f"profile: {PROFILE['name']}")
 
-    source = (
-        client.table("source")
-        .upsert(
-            {"user_id": account, "kind": "hacker_news", "name": "Hacker News", "enabled": True},
-            on_conflict="user_id,kind",
-        )
-        .execute()
-    ).data[0]
+    source_id = insert(
+        conn, "source", on_conflict=("user_id", "kind"),
+        user_id=account, kind="hacker_news", name="Hacker News", enabled=True,
+    )
 
     for item in OPPORTUNITIES:
-        client.table("opportunity").upsert(
-            {
-                **item,
-                "user_id": account,
-                "source_id": source["id"],
-                "posted_at": ago(3),
-                "link_checked_at": ago(0.1),
-                "raw": {"seeded": True},
-            },
-            on_conflict="user_id,external_id",
-        ).execute()
+        insert(
+            conn, "opportunity", on_conflict=("user_id", "external_id"),
+            **item,
+            user_id=account,
+            source_id=source_id,
+            posted_at=ago(3),
+            link_checked_at=ago(0.1),
+            raw={"seeded": True},
+        )
     print(f"opportunities: {len(OPPORTUNITIES)} (one deliberately dead, to show the refusal)")
 
     for spec in THREADS:
-        thread = (
-            client.table("thread")
-            .insert(
-                {
-                    "user_id": account,
-                    "contact_name": spec["contact_name"],
-                    "contact_email": spec["contact_email"],
-                    "channel": DEMO_CHANNEL,
-                    "last_message_at": ago(spec["messages"][-1][1]),
-                }
-            )
-            .execute()
-        ).data[0]
+        thread_id = insert(
+            conn, "thread",
+            user_id=account,
+            contact_name=spec["contact_name"],
+            contact_email=spec["contact_email"],
+            channel=DEMO_CHANNEL,
+            last_message_at=ago(spec["messages"][-1][1]),
+        )
 
         for direction, days, body in spec["messages"]:
-            client.table("message").insert(
-                {
-                    "thread_id": thread["id"],
-                    "user_id": account,
-                    "direction": direction,
-                    "body": body,
-                    "sent_at": ago(days),
-                }
-            ).execute()
-
-        deal = (
-            client.table("deal")
-            .insert(
-                {
-                    "user_id": account,
-                    "thread_id": thread["id"],
-                    "intent": spec["intent"],
-                    "stage": spec["stage"],
-                    "score": spec["score"],
-                    "score_rationale": spec["score_rationale"],
-                    "estimated_value": spec["estimated_value"],
-                    "source": DEMO_SOURCE,
-                }
+            insert(
+                conn, "message",
+                thread_id=thread_id, user_id=account, direction=direction, body=body,
+                sent_at=ago(days),
             )
-            .execute()
-        ).data[0]
+
+        deal_id = insert(
+            conn, "deal",
+            user_id=account,
+            thread_id=thread_id,
+            intent=spec["intent"],
+            stage=spec["stage"],
+            score=spec["score"],
+            score_rationale=spec["score_rationale"],
+            estimated_value=spec["estimated_value"],
+            source=DEMO_SOURCE,
+        )
 
         quote_spec = spec.get("quote")
         quote_id = None
         if quote_spec:
             line_items, total = price(quote_spec["line_items"])
-            quote = (
-                client.table("quote")
-                .insert(
-                    {
-                        "user_id": account,
-                        "deal_id": deal["id"],
-                        "currency": "USD",
-                        "line_items": line_items,
-                        "subtotal": total,
-                        "total": total,
-                        "timeline": quote_spec["timeline"],
-                        "payment_terms": "Net 14",
-                        "status": quote_spec["status"],
-                        "sent_at": ago(quote_spec["sent_days_ago"]),
-                        "decided_at": ago(quote_spec["sent_days_ago"] - 2),
-                        "valid_until": ahead(4),
-                    }
-                )
-                .execute()
-            ).data[0]
-            quote_id = quote["id"]
+            quote_id = insert(
+                conn, "quote",
+                user_id=account,
+                deal_id=deal_id,
+                currency="USD",
+                line_items=line_items,
+                subtotal=total,
+                total=total,
+                timeline=quote_spec["timeline"],
+                payment_terms="Net 14",
+                status=quote_spec["status"],
+                sent_at=ago(quote_spec["sent_days_ago"]),
+                decided_at=ago(quote_spec["sent_days_ago"] - 2),
+                valid_until=ahead(4),
+            )
 
         invoice_spec = spec.get("invoice")
         if invoice_spec:
             line_items, total = price(quote_spec["line_items"])  # type: ignore[index]
-            client.table("invoice").insert(
-                {
-                    "user_id": account,
-                    "deal_id": deal["id"],
-                    "quote_id": quote_id,
-                    "number": invoice_spec["number"],
-                    "currency": "USD",
-                    "amount": total,
-                    "line_items": line_items,
-                    "payment_terms": "Net 14",
-                    "status": invoice_spec["status"],
-                    "issued_at": ago(invoice_spec["issued_days_ago"]),
-                    "due_at": ago(invoice_spec["due_days_ago"]),
-                    "paid_at": ago(invoice_spec["paid_days_ago"]) if "paid_days_ago" in invoice_spec else None,
-                    "chase_count": invoice_spec["chase_count"],
-                    "last_chased_at": ago(invoice_spec["last_chased_days_ago"]),
-                }
-            ).execute()
+            insert(
+                conn, "invoice",
+                user_id=account,
+                deal_id=deal_id,
+                quote_id=quote_id,
+                number=invoice_spec["number"],
+                currency="USD",
+                amount=total,
+                line_items=line_items,
+                payment_terms="Net 14",
+                status=invoice_spec["status"],
+                issued_at=ago(invoice_spec["issued_days_ago"]),
+                due_at=ago(invoice_spec["due_days_ago"]),
+                paid_at=(
+                    ago(invoice_spec["paid_days_ago"]) if "paid_days_ago" in invoice_spec else None
+                ),
+                chase_count=invoice_spec["chase_count"],
+                last_chased_at=ago(invoice_spec["last_chased_days_ago"]),
+            )
 
         print(f"thread: {spec['contact_name']} ({spec['stage']})")
 
@@ -470,18 +427,20 @@ def main() -> None:
     parser.add_argument("--wipe", action="store_true", help="remove this script's rows and stop")
     args = parser.parse_args()
 
+    if args.wipe and not args.account:
+        parser.error("--wipe needs --account: it will not create a workspace just to empty it")
     account = args.account or create_account()
-    client = get_client()
 
+    with transaction() as conn:
+        if args.wipe:
+            wipe(conn, account)
+        else:
+            print(f"workspace {account}")
+            wipe(conn, account)  # idempotent: re-seeding never doubles up
+            seed(conn, account)
+    close_pool()
     if args.wipe:
-        if not args.account:
-            parser.error("--wipe needs --account: it will not create a workspace just to empty it")
-        wipe(client, account)
         return
-
-    print(f"workspace {account}")
-    wipe(client, account)  # idempotent: re-seeding never doubles up
-    seed(account)
     print()
     print("Seeded. To use it, set this cookie on the app's origin:")
     print(f"  document.cookie = 'cw_account={account}; Path=/; Max-Age=31536000; SameSite=Lax'")

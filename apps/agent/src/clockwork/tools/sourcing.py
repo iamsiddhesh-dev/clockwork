@@ -17,12 +17,13 @@ import time
 from strands import tool
 
 from ..context import current_user_id
-from ..db import get_client
+from ..db import connection
 from ..evidence import capped_score, evidence_index, render_index, strip_refs, verify_evidence
 from ..ids import clean_id
 from ..ledger import invoke_model
 from ..models import Role
 from ..prefilter import select
+from ..repo import opportunities, profiles
 from ..schemas import BatchFitScores, PostingScore
 
 # Postings run long (a full job description). The signal for "does this
@@ -50,15 +51,14 @@ class ProfileMissingError(RuntimeError):
 
 
 def _load_profile(user_id: str) -> dict:
-    res = (
-        get_client().table("profile").select("*").eq("user_id", user_id).maybe_single().execute()
-    )
-    if not res or not res.data:
+    with connection() as conn:
+        profile = profiles.get(conn, user_id=user_id)
+    if not profile:
         raise ProfileMissingError(
             "No profile yet. Fit scoring compares a posting against your skills, "
             "positioning and portfolio -- fill in your profile first."
         )
-    return res.data
+    return profile
 
 
 def _experience_line(profile: dict) -> str:
@@ -145,15 +145,15 @@ def _save_score(opportunity_id: str, fit: PostingScore, index: list[dict]) -> di
     if cap_reason and cap_reason not in concerns:
         concerns.append(cap_reason)
 
-    get_client().table("opportunity").update(
-        {
-            "fit_score": score,
-            "fit_rationale": strip_refs(fit.rationale),
-            "fit_evidence": {"evidence": evidence, "concerns": concerns},
-            "status": "scored",
-            "updated_at": "now()",
-        }
-    ).eq("id", opportunity_id).eq("user_id", current_user_id()).execute()
+    with connection() as conn:
+        opportunities.save_score(
+            conn,
+            opportunity_id,
+            user_id=current_user_id(),
+            score=score,
+            rationale=strip_refs(fit.rationale),
+            evidence={"evidence": evidence, "concerns": concerns},
+        )
 
     return {
         "opportunity_id": opportunity_id,
@@ -196,19 +196,12 @@ def score_opportunity(opportunity_id: str) -> dict:
     user_id = current_user_id()
     profile = _load_profile(user_id)
 
-    opp_res = (
-        get_client()
-        .table("opportunity")
-        .select("*")
-        .eq("id", opportunity_id)
-        .eq("user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if not opp_res or not opp_res.data:
+    with connection() as conn:
+        opp = opportunities.get(conn, opportunity_id, user_id=user_id)
+    if not opp:
         raise ValueError(f"opportunity {opportunity_id} not found")
 
-    scored, _ = score_batch([opp_res.data], profile)
+    scored, _ = score_batch([opp], profile)
     if not scored:
         raise ValueError(f"the model returned no score for opportunity {opportunity_id}")
     return scored[0]
@@ -225,19 +218,10 @@ def score_unscored(limit: int = 10) -> dict:
     user_id = current_user_id()
     profile = _load_profile(user_id)
 
-    pending = (
-        get_client()
-        .table("opportunity")
-        .select("id, title, body, author, link_status")
-        .eq("user_id", user_id)
-        .is_("fit_score", "null")
-        .neq("status", "dismissed")
-        .order("posted_at", desc=True, nullsfirst=False)
-        .limit(POOL_SIZE)
-        .execute()
-    )
+    with connection() as conn:
+        pending = opportunities.unscored(conn, user_id=user_id, limit=POOL_SIZE)
 
-    rows, skipped = select(pending.data or [], profile, limit)
+    rows, skipped = select(pending, profile, limit)
     scored, failed = [], []
     for start in range(0, len(rows), BATCH_SIZE):
         if start:

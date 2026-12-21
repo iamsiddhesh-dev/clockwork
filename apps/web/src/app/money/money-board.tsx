@@ -13,6 +13,7 @@ const QUOTE_TONE: Record<Quote["status"], string> = {
   accepted: "var(--ok)",
   declined: "var(--quiet)",
   expired: "var(--warn)",
+  void: "var(--quiet)",
 };
 
 const INVOICE_TONE: Record<Invoice["status"], string> = {

@@ -71,7 +71,7 @@ import json
 import logging
 import os
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Callable
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
@@ -93,12 +93,23 @@ from .auth import (
     sign_in,
 )
 from .config import parse_origins, settings
-from .db import Conn, close_pool, connection, get_client, transaction
+from .db import Conn, close_pool, connection, transaction
 from .executor import NotPending, execute_approval
 from .importer import import_profile
 from .overview import overview as build_overview
 from .overview import summary as build_summary
-from .repo import NotFound, approvals, deals, invoices, quotes, tasks, threads
+from .repo import (
+    NotFound,
+    approvals,
+    deals,
+    invoices,
+    opportunities,
+    profiles,
+    quotes,
+    tasks,
+    threads,
+)
+from .repo import runs as run_repo
 from .runs import manual_run
 from .scheduler import tick, tick_all_due
 from .search import search as run_search
@@ -178,25 +189,23 @@ PAGE_MAX = 200
 def page_window(limit: int, offset: int) -> tuple[int, int]:
     """Clamp what the query string asked for.
 
-    A negative offset makes PostgREST's range nonsensical rather than
-    empty, and an unbounded limit turns one careless URL into a full table
-    scan sent over the wire.
+    A negative offset is an error to postgres, and an unbounded limit turns
+    one careless URL into a full table sent over the wire.
     """
     return max(1, min(int(limit), PAGE_MAX)), max(0, int(offset))
 
 
-def paginate(query, response: Response, limit: int, offset: int) -> list[dict]:
-    """Run a counted query for one page and publish the full total.
-
-    The query must have been built with `select(..., count="exact")` --
-    without it PostgREST returns no count and the total would quietly
-    become "however many rows this page happens to hold", which is the
-    exact bug that makes a pager stop one page early.
-    """
+def paginate(
+    fetch: Callable[..., tuple[list[dict], int]],
+    response: Response,
+    limit: int,
+    offset: int,
+    **kw: Any,
+) -> list[dict]:
+    """Read one page with a repo function and publish the full total."""
     limit, offset = page_window(limit, offset)
-    res = query.range(offset, offset + limit - 1).execute()
-    rows = res.data or []
-    total = res.count if getattr(res, "count", None) is not None else offset + len(rows)
+    with connection() as conn:
+        rows, total = fetch(conn, limit=limit, offset=offset, **kw)
     response.headers["X-Total-Count"] = str(total)
     return rows
 
@@ -283,30 +292,16 @@ def list_runs(
     offset: int = 0,
     user_id: str = Depends(get_current_user_id),
 ) -> list[dict]:
-    query = (
-        get_client()
-        .table("agent_run")
-        .select("*", count="exact")
-        .eq("user_id", user_id)
-        .order("started_at", desc=True)
-    )
-    return paginate(query, response, limit, offset)
+    return paginate(run_repo.newest_first, response, limit, offset, user_id=user_id)
 
 
 @app.get("/runs/{run_id}")
 def get_run(run_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
-    res = (
-        get_client()
-        .table("agent_run")
-        .select("*")
-        .eq("id", run_id)
-        .eq("user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if not res or not res.data:
+    with connection() as conn:
+        run = run_repo.get(conn, run_id, user_id=user_id)
+    if not run:
         raise HTTPException(404, "run not found")
-    return res.data
+    return run
 
 
 @app.get("/runs/{run_id}/events")
@@ -316,10 +311,15 @@ async def stream_run_events(run_id: str, user_id: str = Depends(account_from_que
     if polling latency ever becomes visible). Takes
     `?account=` rather than a header -- see module docstring; browser
     EventSource cannot set custom headers."""
-    client = get_client()
+    def read() -> tuple[list[dict], dict | None]:
+        # A connection per poll, never held while sleeping.
+        with connection() as conn:
+            return (
+                run_repo.events(conn, run_id, user_id=user_id),
+                run_repo.get(conn, run_id, user_id=user_id),
+            )
 
-    run_res = client.table("agent_run").select("user_id").eq("id", run_id).maybe_single().execute()
-    if not run_res or not run_res.data or run_res.data["user_id"] != user_id:
+    if (await asyncio.to_thread(read))[1] is None:
         raise HTTPException(404, "run not found")
 
     async def event_stream():
@@ -328,14 +328,7 @@ async def stream_run_events(run_id: str, user_id: str = Depends(account_from_que
         # events have shown up for a couple of polls.
         idle_polls = 0
         while idle_polls < 5:
-            res = (
-                client.table("agent_event")
-                .select("*")
-                .eq("run_id", run_id)
-                .order("seq")
-                .execute()
-            )
-            rows = res.data or []
+            rows, run = await asyncio.to_thread(read)
             new_rows = [r for r in rows if r["id"] not in seen_ids]
             if new_rows:
                 idle_polls = 0
@@ -345,16 +338,8 @@ async def stream_run_events(run_id: str, user_id: str = Depends(account_from_que
             else:
                 idle_polls += 1
 
-            run_status_res = (
-                client.table("agent_run")
-                .select("status")
-                .eq("id", run_id)
-                .maybe_single()
-                .execute()
-            )
-            if run_status_res and run_status_res.data and run_status_res.data["status"] != "running":
-                if idle_polls >= 1:
-                    break
+            if run and run["status"] != "running" and idle_polls >= 1:
+                break
 
             await asyncio.sleep(1)
 
@@ -371,43 +356,20 @@ def list_threads(
     offset: int = 0,
     user_id: str = Depends(get_current_user_id),
 ) -> list[dict]:
-    query = (
-        get_client()
-        .table("thread")
-        .select("*", count="exact")
-        .eq("user_id", user_id)
-        .order("last_message_at", desc=True, nullsfirst=False)
-    )
-    return paginate(query, response, limit, offset)
+    return paginate(threads.latest_first, response, limit, offset, user_id=user_id)
 
 
 @app.get("/threads/{thread_id}")
 def get_thread_detail(thread_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
-    client = get_client()
-
-    thread_res = (
-        client.table("thread")
-        .select("*")
-        .eq("id", thread_id)
-        .eq("user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if not thread_res or not thread_res.data:
-        raise HTTPException(404, "thread not found")
-
-    messages_res = (
-        client.table("message").select("*").eq("thread_id", thread_id).order("sent_at").execute()
-    )
-    deal_res = (
-        client.table("deal").select("*").eq("thread_id", thread_id).maybe_single().execute()
-    )
-
-    return {
-        "thread": thread_res.data,
-        "messages": messages_res.data or [],
-        "deal": deal_res.data if deal_res else None,
-    }
+    with connection() as conn:
+        thread = threads.get(conn, thread_id, user_id=user_id)
+        if not thread:
+            raise HTTPException(404, "thread not found")
+        return {
+            "thread": thread,
+            "messages": threads.messages(conn, thread_id, user_id=user_id),
+            "deal": deals.on_thread(conn, thread_id, user_id=user_id),
+        }
 
 
 # ── profile ─────────────────────────────────────────────────────────────
@@ -466,10 +428,8 @@ def post_profile_import(
 
 @app.get("/profile")
 def get_profile(user_id: str = Depends(get_current_user_id)) -> dict | None:
-    res = (
-        get_client().table("profile").select("*").eq("user_id", user_id).maybe_single().execute()
-    )
-    return res.data if res else None
+    with connection() as conn:
+        return profiles.get(conn, user_id=user_id)
 
 
 @app.put("/profile")
@@ -477,40 +437,20 @@ def put_profile(body: ProfileBody, user_id: str = Depends(get_current_user_id)) 
     """Create or update the caller's profile. Upsert rather than separate
     POST/PUT -- there is exactly one profile per user, and the caller
     shouldn't have to know whether it exists yet."""
-    client = get_client()
     payload = body.model_dump()
 
     # The address onboarding just collected becomes the way back into
     # this workspace if the cookie is ever lost. Done on every save, not
     # only the first: correcting a typo here has to correct what you sign
-    # in with, or the correction is worse than the typo. Checked before
-    # the profile is written, so a 409 (another workspace already holds
-    # the address -- see auth.claim_email) leaves nothing half-saved.
-    claim_email(user_id, payload.get("email"))
-
-    existing = (
-        client.table("profile").select("id").eq("user_id", user_id).maybe_single().execute()
-    )
-    if existing and existing.data:
-        res = (
-            client.table("profile")
-            .update({**payload, "updated_at": "now()"})
-            .eq("user_id", user_id)
-            .execute()
-        )
-    else:
-        res = client.table("profile").insert({**payload, "user_id": user_id}).execute()
-
-    return res.data[0]
+    # in with, or the correction is worse than the typo. One transaction, so
+    # a 409 (another workspace already holds the address -- see
+    # auth.claim_email) leaves nothing half-saved.
+    with transaction() as conn:
+        claim_email(conn, user_id, payload.get("email"))
+        return profiles.save(conn, user_id=user_id, fields=payload)
 
 
 # ── opportunities (outbound sourcing) ───────────────────────────────────
-
-#: Marks a stats filter as "this column is set" rather than "this column
-#: equals something". A module-level sentinel rather than None, because
-#: None is a perfectly ordinary value to filter a column against.
-NOT_NULL = object()
-
 
 @app.get("/opportunities")
 def list_opportunities(
@@ -538,22 +478,15 @@ def list_opportunities(
     # The deal's thread rides along, so a posting that became a real
     # conversation can link straight to it instead of showing a dead
     # "Draft a pitch" button.
-    query = (
-        get_client()
-        .table("opportunity")
-        .select("*, deal:deal_id(thread_id, stage)", count="exact")
-        .eq("user_id", user_id)
+    return paginate(
+        opportunities.best_first,
+        response,
+        limit,
+        offset,
+        user_id=user_id,
+        status=status,
+        include_dismissed=include_dismissed,
     )
-    if status:
-        query = query.eq("status", status)
-    elif not include_dismissed:
-        query = query.neq("status", "dismissed")
-    query = (
-        query.order("fit_score", desc=True, nullsfirst=False)
-        .order("posted_at", desc=True, nullsfirst=False)
-        .order("id")
-    )
-    return paginate(query, response, limit, offset)
 
 
 @app.get("/opportunities/stats")
@@ -565,29 +498,17 @@ def opportunity_stats(user_id: str = Depends(get_current_user_id)) -> dict:
     Once the list is paged, counting the rows in hand would turn that
     into "20 sourced, 14 scored" -- a number that shrinks as you paginate
     is worse than no number. These are counted in the database, over
-    everything, with `head=True` so no rows come back at all.
+    everything.
     """
-    client = get_client()
-
-    def count(**filters) -> int:
-        query = (
-            client.table("opportunity")
-            .select("id", count="exact", head=True)
-            .eq("user_id", user_id)
-            .neq("status", "dismissed")
-        )
-        for column, value in filters.items():
-            query = query.not_.is_(column, "null") if value is NOT_NULL else query.eq(column, value)
-        return query.execute().count or 0
-
-    by_source: dict[str, int] = {}
-    for source in ensure_sources(user_id):
-        by_source[source["id"]] = count(source_id=source["id"])
+    sources = ensure_sources(user_id)
+    with connection() as conn:
+        counted = opportunities.counts_by_source(conn, user_id=user_id)
+    by_source = {row["source_id"]: row["total"] for row in counted}
 
     return {
-        "total": count(),
-        "scored": count(fit_score=NOT_NULL),
-        "by_source": by_source,
+        "total": sum(row["total"] for row in counted),
+        "scored": sum(row["scored"] for row in counted),
+        "by_source": {source["id"]: by_source.get(source["id"], 0) for source in sources},
     }
 
 
@@ -667,7 +588,7 @@ def pitch_opportunity(
             result = draft_pitch_for(opportunity_id)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        run.outcome = f"Drafted a pitch for {_opportunity_title(opportunity_id)} — waiting for your approval, nothing sent"
+        run.outcome = f"Drafted a pitch for {_opportunity_title(opportunity_id, user_id)} — waiting for your approval, nothing sent"
         run.step(run.outcome, tool="draft_pitch", payload={"approval_id": result.get("approval_id")})
         return result
 
@@ -698,11 +619,10 @@ def _scored_line(result: dict) -> str:
     return line
 
 
-def _opportunity_title(opportunity_id: str) -> str:
-    row = (
-        get_client().table("opportunity").select("title").eq("id", opportunity_id).maybe_single().execute()
-    )
-    title = (row.data or {}).get("title") if row else None
+def _opportunity_title(opportunity_id: str, user_id: str) -> str:
+    with connection() as conn:
+        row = opportunities.get(conn, opportunity_id, user_id=user_id)
+    title = row.get("title") if row else None
     return f"“{title[:80]}”" if title else "this posting"
 
 
@@ -792,17 +712,10 @@ def kickoff(req: KickoffRequest, user_id: str = Depends(get_current_user_id)) ->
         # replace, and it costs a model call to produce something the
         # human should reject anyway.
         try:
-            best = (
-                get_client()
-                .table("opportunity")
-                .select("id,fit_score")
-                .eq("user_id", user_id)
-                .eq("status", "scored")
-                .gte("fit_score", 60)
-                .order("fit_score", desc=True)
-                .limit(req.pitch_top)
-                .execute()
-            ).data or []
+            with connection() as conn:
+                best = opportunities.best_unpitched(
+                    conn, user_id=user_id, min_score=60, limit=max(0, req.pitch_top)
+                )
         except Exception as exc:
             failed("pitching", exc)
             best = []
@@ -812,7 +725,7 @@ def kickoff(req: KickoffRequest, user_id: str = Depends(get_current_user_id)) ->
             try:
                 pitched.append(draft_pitch_for(row["id"]))
                 run.step(
-                    f"Drafted a pitch for {_opportunity_title(row['id'])} (fit {row['fit_score']}) "
+                    f"Drafted a pitch for {_opportunity_title(row['id'], user_id)} (fit {row['fit_score']}) "
                     "— waiting for your approval, nothing sent",
                     tool="draft_pitch",
                 )
@@ -848,17 +761,11 @@ def kickoff(req: KickoffRequest, user_id: str = Depends(get_current_user_id)) ->
 def dismiss_opportunity(
     opportunity_id: str, user_id: str = Depends(get_current_user_id)
 ) -> dict:
-    res = (
-        get_client()
-        .table("opportunity")
-        .update({"status": "dismissed", "updated_at": "now()"})
-        .eq("id", opportunity_id)
-        .eq("user_id", user_id)
-        .execute()
-    )
-    if not res.data:
-        raise HTTPException(404, "opportunity not found")
-    return res.data[0]
+    with connection() as conn:
+        try:
+            return opportunities.dismiss(conn, opportunity_id, user_id=user_id)
+        except NotFound as exc:
+            raise HTTPException(404, "opportunity not found") from exc
 
 
 # ── search ──────────────────────────────────────────────────────────────
@@ -905,14 +812,7 @@ def list_deals(
     which deals are still quotable by comparing every deal against every
     live quote, and a half-read list there would offer to quote something
     already quoted. The pipeline screen asks for a real page size."""
-    query = (
-        get_client()
-        .table("deal")
-        .select("*", count="exact")
-        .eq("user_id", user_id)
-        .order("updated_at", desc=True)
-    )
-    return paginate(query, response, limit, offset)
+    return paginate(deals.recently_updated, response, limit, offset, user_id=user_id)
 
 
 @app.post("/deals/{deal_id}/quote")
@@ -942,15 +842,8 @@ def quote_deal(deal_id: str, user_id: str = Depends(get_current_user_id)) -> dic
 
 @app.get("/quotes")
 def list_quotes(user_id: str = Depends(get_current_user_id)) -> list[dict]:
-    res = (
-        get_client()
-        .table("quote")
-        .select("*")
-        .eq("user_id", user_id)
-        .order("created_at", desc=True)
-        .execute()
-    )
-    return res.data or []
+    with connection() as conn:
+        return quotes.newest_first(conn, user_id=user_id)
 
 
 def _decide_quote(quote_id: str, user_id: str, status: str) -> dict:
@@ -1001,15 +894,8 @@ def invoice_quote(quote_id: str, user_id: str = Depends(get_current_user_id)) ->
 
 @app.get("/invoices")
 def list_invoices(user_id: str = Depends(get_current_user_id)) -> list[dict]:
-    res = (
-        get_client()
-        .table("invoice")
-        .select("*")
-        .eq("user_id", user_id)
-        .order("created_at", desc=True)
-        .execute()
-    )
-    return res.data or []
+    with connection() as conn:
+        return invoices.newest_first(conn, user_id=user_id)
 
 
 @app.post("/invoices/{invoice_id}/paid")
@@ -1073,12 +959,10 @@ def list_approvals(status: str = "pending", user_id: str = Depends(get_current_u
     """`status=decided` returns the history -- everything already approved,
     sent, rejected or failed, newest decision first. Without it, approving
     a card made it disappear with nowhere to see what had happened to it."""
-    query = get_client().table("approval").select("*").eq("user_id", user_id)
-    if status == "decided":
-        query = query.in_("status", DECIDED_STATUSES).order("decided_at", desc=True, nullsfirst=False).limit(30)
-    else:
-        query = query.eq("status", status).order("created_at")
-    return query.execute().data or []
+    with connection() as conn:
+        if status == "decided":
+            return approvals.decided(conn, user_id=user_id, statuses=DECIDED_STATUSES, limit=30)
+        return approvals.waiting(conn, user_id=user_id, status=status)
 
 
 class EditApprovalRequest(BaseModel):
@@ -1137,11 +1021,22 @@ def approve(approval_id: str, user_id: str = Depends(get_current_user_id)) -> di
     return {"status": "executed", "result": result}
 
 
+def _close_draft(conn: Conn, approval: dict, user_id: str) -> None:
+    """A rejected card leaves nothing to send, and a draft left open would
+    stop the deal being quoted, or the quote invoiced, again."""
+    payload = approval["payload"]
+    if approval["action_type"] == "send_quote" and payload.get("quote_id"):
+        quotes.void_draft(conn, payload["quote_id"], user_id=user_id)
+    elif approval["action_type"] == "send_invoice" and payload.get("invoice_id"):
+        invoices.void_draft(conn, payload["invoice_id"], user_id=user_id)
+
+
 @app.post("/approvals/{approval_id}/reject")
 def reject(approval_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
     with transaction() as conn:
         approval = _pending_approval(conn, approval_id, user_id, lock=True)
         approvals.mark_rejected(conn, approval_id, user_id=user_id)
+        _close_draft(conn, approval, user_id)
     verb = ACTION_VERBS.get(approval["action_type"], approval["action_type"])
 
     with manual_run(user_id, label=f"You rejected: {verb}", trigger_ref=approval_id) as run:
@@ -1169,17 +1064,11 @@ def intake_details(user_id: str) -> dict:
     nothing about their pipeline, rates or clients.
     """
     resolve_account(user_id)
-    res = (
-        get_client()
-        .table("profile")
-        .select("name, title, positioning")
-        .eq("user_id", user_id)
-        .maybe_single()
-        .execute()
-    )
-    if not res or not res.data:
+    with connection() as conn:
+        card = profiles.public_card(conn, user_id=user_id)
+    if not card:
         raise HTTPException(404, "this intake link has no profile behind it yet")
-    return res.data
+    return card
 
 
 @app.post("/intake/{user_id}")
