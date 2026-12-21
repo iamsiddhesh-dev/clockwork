@@ -22,6 +22,8 @@ import sys
 import time
 from typing import TYPE_CHECKING, Callable, TypeVar
 
+from psycopg import OperationalError
+
 if TYPE_CHECKING:  # pragma: no cover - for type checkers only
     from litellm.exceptions import RateLimitError
 
@@ -185,3 +187,27 @@ def orchestrator_retry_strategy():
         initial_delay=ORCHESTRATOR_RETRY_DELAY_SECONDS,
         max_delay=60,
     )
+
+
+_TRANSIENT_MARKERS = (
+    "Gateway Timeout", "'code': 502", "'code': 503", "'code': 504",
+    "ReadError", "ConnectError", "RemoteProtocolError",
+)
+
+
+def transient_error(exc: BaseException) -> BaseException | None:
+    """A rate limit, or a database/network hiccup worth trying again.
+
+    A live payment check once failed on a single "504 Gateway Timeout"; the
+    same call succeeded two seconds later. The worker sends a job that fails
+    this way back to the queue; anything else is a real failure and goes
+    straight to the dead letter list.
+    """
+    rate_limit_exc = root_rate_limit_error(exc)
+    if rate_limit_exc is not None:
+        return rate_limit_exc
+    # Connection lost, no free connection, or a transaction postgres aborted.
+    if isinstance(exc, OperationalError):
+        return exc
+    text = f"{type(exc).__name__}: {exc}"
+    return exc if any(marker in text for marker in _TRANSIENT_MARKERS) else None

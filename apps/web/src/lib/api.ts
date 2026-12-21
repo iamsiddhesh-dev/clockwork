@@ -381,6 +381,22 @@ export type AgentRun = {
   outcome: string | null;
   total_cost_usd: number;
   error: string | null;
+  /** The job that started this run, for scheduled work. */
+  job_id?: string | null;
+};
+
+/** One execution of background work: a scheduled check-in or payment check. */
+export type Job = {
+  id: string;
+  kind: string;
+  payload: Record<string, unknown>;
+  status: "queued" | "leased" | "succeeded" | "dead";
+  attempts: number;
+  max_attempts: number;
+  last_error: string | null;
+  run_after: string;
+  finished_at: string | null;
+  created_at: string;
 };
 
 export type AgentEvent = {
@@ -647,6 +663,13 @@ export const api = {
     }),
   getRun: (token: string, id: string) =>
     apiFetch<AgentRun>(`/runs/${id}`, token, { cache: "no-store" }),
+
+  /** Background jobs that gave up, newest first, each with why. */
+  listDeadJobs: (token: string) =>
+    apiPage<Job>(`/jobs?status=dead&limit=20`, token, { cache: "no-store" }),
+  /** Sends a dead job back to the queue; the worker picks it up. */
+  retryJob: (token: string, id: string) =>
+    apiFetch<Job>(`/jobs/${id}/retry`, token, { method: "POST" }),
 
   /** The run's events as they happen. Read with fetch rather than
    *  EventSource, which cannot send the Authorization header. */

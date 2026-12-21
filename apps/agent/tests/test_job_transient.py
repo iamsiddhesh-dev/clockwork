@@ -1,11 +1,11 @@
-"""Which scheduled-task failures are worth trying again."""
+"""Which job failures are worth trying again."""
 
 import unittest
 
 from psycopg.errors import DeadlockDetected, UniqueViolation
 from psycopg_pool import PoolTimeout
 
-from clockwork.scheduler import _transient_error
+from clockwork.retry import transient_error as _transient_error
 
 
 class APIError(Exception):

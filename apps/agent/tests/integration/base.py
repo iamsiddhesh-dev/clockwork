@@ -5,6 +5,10 @@
 
 Each test gets its own workspaces and deletes them afterwards, so a stack
 that already holds data is left as it was.
+
+Stop compose's `worker` first (`docker compose stop worker`). It would take
+the tests' due tasks and run them for real, with the model keys in .env, so
+the tests refuse to start while one is listening.
 """
 
 import time
@@ -23,12 +27,24 @@ from tests import DB_TESTS, LOCAL_DATABASE_URL, tokens
 READY_SECONDS = 30
 
 
+def _no_worker_listening(conn: psycopg.Connection) -> None:
+    listening = conn.execute(
+        "select count(*) from pg_stat_activity where query ilike 'listen%clockwork_job%'"
+    ).fetchone()
+    if listening and listening[0]:
+        raise RuntimeError(
+            "a worker is listening on this database and would run the tests' jobs "
+            "for real: docker compose stop worker"
+        )
+
+
 def _wait_for_stack() -> None:
     deadline = time.monotonic() + READY_SECONDS
     while True:
         try:
             with psycopg.connect(LOCAL_DATABASE_URL, connect_timeout=2) as conn:
                 conn.execute("select 1 from account limit 1")
+                _no_worker_listening(conn)
             return
         except psycopg.Error as exc:
             if time.monotonic() > deadline:

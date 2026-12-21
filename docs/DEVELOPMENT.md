@@ -26,7 +26,7 @@ The runner records what it applied in `schema_migrations`. It is meant for a new
 docker compose up --build
 ```
 
-This runs Postgres, the migrations, the API and the web app. `apps/agent/.env` must exist; only the model keys are needed from it. Postgres is published on port 54322, because an installed Postgres usually holds 5432.
+This runs Postgres, the migrations, the API, the worker and the web app. `apps/agent/.env` must exist; only the model keys are needed from it. Postgres is published on port 54322, because an installed Postgres usually holds 5432.
 
 ### 2. Backend
 
@@ -36,6 +36,7 @@ cp .env.example .env        # DATABASE_URL, model keys
 python -m venv .venv && .venv/Scripts/activate
 pip install -r requirements.txt
 PYTHONPATH=src uvicorn clockwork.api:app --port 8000
+PYTHONPATH=src python -m clockwork.worker   # in a second terminal: runs due tasks and queued jobs
 ```
 
 ### 3. Frontend
@@ -46,7 +47,7 @@ cp .env.example .env.local  # API url, plus SUPABASE_URL and SUPABASE_ANON_KEY
 npm install && npm run dev
 ```
 
-Open `http://localhost:3000` and sign in. A new sign-in goes to onboarding. Locally, an in-process timer checks for due tasks every 30 seconds.
+Open `http://localhost:3000` and sign in. A new sign-in goes to onboarding. Locally, the worker picks up a queued job as soon as it is queued (postgres NOTIFY) and checks for due tasks every 30 seconds.
 
 ### Accounts
 
@@ -83,6 +84,7 @@ No network or database needed. The tests in `tests/integration` are skipped unle
 
 ```bash
 docker compose run --rm migrate
+docker compose stop worker   # it would run the tests' jobs for real; the tests refuse to start while it listens
 cd apps/agent && DB_TESTS=1 PYTHONPATH=src python -m unittest discover -s tests -t .
 ```
 
@@ -105,15 +107,15 @@ Two Vercel projects from this repository. Each needs the other's URL, so order m
 
 Apply pending migrations (`python scripts/migrate.py`) before deploying code that uses them.
 
-The API's database blocks run as the `clockwork_user` role that `015_row_level_security.sql` creates, so that migration must be applied before the code that uses it. Code that opens a database block needs a scope: `db.as_user(user_id)` for one workspace, which row level security confines, or `db.as_service()` for the two places that span workspaces (docs/adr/0007-row-level-security.md). A block with neither raises `NoScope`.
+The API's database blocks run as the `clockwork_user` role that `015_row_level_security.sql` creates, so that migration must be applied before the code that uses it. Code that opens a database block needs a scope: `db.as_user(user_id)` for one workspace, which row level security confines, or `db.as_service()` for the few places that span workspaces: the job queue's upkeep and lease, and deleting a workspace (docs/adr/0007-row-level-security.md). A block with neither raises `NoScope`.
 
 1. **Agent API.** New Project → import the repo → Root Directory `apps/agent`. Vercel detects FastAPI and loads `app.py`. Set `DATABASE_URL` (the **transaction** pooler string, port 6543), `SUPABASE_URL` and `GROQ_API_KEY` (plus `GEMINI_API_KEY` and `OPENROUTER_API_KEY` for fallback), deploy, and copy the URL.
 2. **Web app.** New Project → same repo → Root Directory `apps/web`. Set `NEXT_PUBLIC_API_URL` to the API's URL, plus `SUPABASE_URL` and `SUPABASE_ANON_KEY`, and deploy. The build fails if it is missing or points at localhost.
 3. **Connect them.** In the API project, set `ALLOWED_ORIGINS` to the web app's URL and redeploy. Until then, browsers block the site's API calls.
-4. **The schedule.** Vercel has no always-on process, so the local timer doesn't run there.
+4. **The worker.** Vercel has no always-on process for `python -m clockwork.worker`, so the database wakes the API instead.
    - Set `CRON_SECRET` (a long random string) on the API project.
-   - Add repository secrets `AGENT_API_URL` and `CRON_SECRET` on GitHub.
-   - [`agent-tick.yml`](../.github/workflows/agent-tick.yml) then calls `POST /tasks/tick` every 5 minutes. It handles at most 3 tasks per call to stay inside the 300-second function limit.
+   - In Supabase, store the drain URL and the secret in Vault and schedule the drain with pg_cron and pg_net: [`infra/supabase/worker-cron.sql`](../infra/supabase/worker-cron.sql) has the steps. Every minute it turns due tasks into jobs and, only if there is work, calls `POST /internal/worker/drain`, which runs jobs until its 240-second budget would not fit the next one.
+   - As a backup, add repository secrets `AGENT_API_URL` and `CRON_SECRET` on GitHub; [`agent-tick.yml`](../.github/workflows/agent-tick.yml) calls the same endpoint now and then.
    - The **+3d / +7d** controls in the app run due tasks immediately either way.
 
 ## Implementation notes
@@ -162,9 +164,10 @@ apps/agent/                FastAPI + the Strands agent
     repo/                  all the SQL; user_id required
     retry.py               rate-limit retries
     runs.py                records button-started work as runs
-    scheduler.py           finds due tasks and runs them
+    scheduler.py           what a due task does when its job runs
     sources/               one adapter per job feed, plus link checking
     tools/                 the 12 agent tools
+    worker.py              the job queue's worker: leases, retries, dead letter
   db/                      SQL migrations, applied in order
   scripts/                 migrations, demo data, measurements
   tests/                   unit tests; integration/ needs the local stack

@@ -7,6 +7,7 @@ import { Pager } from "@/components/pager";
 import { offsetFor, PAGE_SIZE, pageFrom } from "@/lib/paging";
 import { cleanText, runErrorText } from "@/lib/humanize";
 import { LocalTime } from "@/components/local-time";
+import { DeadJobs } from "./dead-jobs";
 
 export const dynamic = "force-dynamic";
 
@@ -21,9 +22,11 @@ const STATUS_TONE: Record<string, string> = {
 export default async function RunsPage({ searchParams }: PageProps<"/runs">) {
   const token = await requireToken();
   const page = pageFrom(await searchParams);
-  const result = await api
-    .listRuns(token, { limit: PAGE_SIZE, offset: offsetFor(page) })
-    .catch(() => null);
+  const [result, dead] = await Promise.all([
+    api.listRuns(token, { limit: PAGE_SIZE, offset: offsetFor(page) }).catch(() => null),
+    // Only on the first page, and never in the way of the runs themselves.
+    page === 1 ? api.listDeadJobs(token).catch(() => null) : null,
+  ]);
   if (!result) return <ApiDown what="Runs" />;
 
   const { items: runs, total } = result;
@@ -54,6 +57,8 @@ export default async function RunsPage({ searchParams }: PageProps<"/runs">) {
           </p>
         }
       />
+
+      {dead && dead.items.length > 0 && <DeadJobs jobs={dead.items} total={dead.total} />}
 
       {runs.length === 0 ? (
         <Empty title="Nothing has run yet">Every step of every run lands here.</Empty>

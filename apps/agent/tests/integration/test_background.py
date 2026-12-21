@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from psycopg import OperationalError
 
-from clockwork import db, scheduler
+from clockwork import db, worker
 from clockwork.context import run_context
 from clockwork.ledger import record_usage, resolve_role, spent_today_usd
 from clockwork.models import Role
@@ -43,15 +43,29 @@ def agent_that(outcome="looked", error=None, then=None):
 
 
 class SchedulerTest(ReadTest):
+    """Scheduled tasks, run through the job queue as /clock/advance does."""
+
     def status(self, task: str) -> dict:
         return self.row("task", id=task)
+
+    def tick(self, user: str | None = None) -> list[dict]:
+        return worker.drain(600, user_id=user or self.me).ran
+
+    def job_of(self, task: str) -> dict:
+        return self.db.execute(
+            "select * from job where payload->>'task_id' = %s", [task]
+        ).fetchone()
+
+    def runnable(self, job: dict) -> None:
+        """Skip the backoff a failed attempt waits out."""
+        self.db.execute("update job set run_after = now() where id = %s", [job["id"]])
 
     def test_only_due_tasks_of_this_workspace_fire(self):
         due = self.task(self.me, "follow_up", ago(hours=1))
         later = self.task(self.me, "follow_up", ahead(days=2))
         theirs = self.task(self.other, "follow_up", ago(hours=1))
         with agent_that():
-            fired = scheduler.tick(self.me)
+            fired = self.tick()
         self.assertEqual([f["task_id"] for f in fired], [due])
         self.assertEqual(self.status(due)["status"], "done")
         self.assertEqual(self.status(due)["attempts"], 1)
@@ -62,17 +76,32 @@ class SchedulerTest(ReadTest):
         mine = self.task(self.me, "follow_up", ahead(days=2))
         theirs = self.task(self.other, "follow_up", ahead(days=2))
         self.app_setting(self.me, clock_offset_seconds=3 * 86400)
-        with patch("clockwork.scheduler._run_task", lambda task: task["id"]):
-            fired = scheduler.tick_all_due()
-        self.assertIn(mine, fired)
-        self.assertNotIn(theirs, fired)
+        # Every workspace at once, as the worker promotes; rolled back, so
+        # the stack's own tasks are left as they were.
+        with self.db.transaction(force_rollback=True):
+            self.db.execute("select promote_due_tasks()")
+            queued = {r["payload"]["task_id"] for r in self.db.execute(
+                "select payload from job where user_id in (%s, %s)", [self.me, self.other]
+            )}
+        self.assertEqual(queued, {mine})
+        self.assertIsNone(self.job_of(theirs))
+
+    def test_a_task_becomes_a_job_of_the_kind_that_runs_it(self):
+        follow = self.task(self.me, "follow_up", ago(hours=1))
+        chase = self.task(self.me, "invoice_chase", ago(hours=1), subject_type="invoice")
+        with patch("clockwork.worker.KINDS", {}):  # promote, run nothing
+            self.tick()
+        self.assertEqual(self.job_of(follow)["kind"], "scheduled_run")
+        self.assertEqual(self.job_of(chase)["kind"], "payment_check")
+        self.assertEqual(self.status(follow)["status"], "running")
 
     def test_a_claimed_task_is_not_fired_twice(self):
         task = self.task(self.me, "follow_up", ago(hours=1))
         with agent_that():
-            results = self.at_once(lambda: scheduler.tick(self.me), lambda: scheduler.tick(self.me))
+            results = self.at_once(lambda: self.tick(), lambda: self.tick())
         self.assertEqual(sorted(len(r) for r in results), [0, 1])
         self.assertEqual(self.status(task)["attempts"], 1)
+        self.assertEqual(self.job_of(task)["attempts"], 1)
 
     def test_a_task_rearmed_by_its_own_run_stays_pending(self):
         task = self.task(self.me, "follow_up", ago(hours=1))
@@ -84,32 +113,62 @@ class SchedulerTest(ReadTest):
             )
 
         with agent_that(then=rearm):
-            scheduler.tick(self.me)
+            self.tick()
         self.assertEqual(self.status(task)["status"], "pending")
 
-    def test_failures_requeue_only_when_they_are_passing_ones(self):
+    def test_failures_are_retried_only_when_they_are_passing_ones(self):
         task = self.task(self.me, "follow_up", ago(hours=1))
         with agent_that(error=OperationalError("gone")):
-            result = scheduler.tick(self.me)[0]
-        self.assertTrue(result["requeued"])
-        self.assertEqual(self.status(task)["status"], "pending")
+            result = self.tick()[0]
+        job = self.job_of(task)
+        self.assertEqual((result["status"], job["status"]), ("queued", "queued"))
+        self.assertGreater(job["run_after"], datetime.now(timezone.utc) + timedelta(seconds=4))
+        self.assertEqual(self.tick(), [], "nothing runs before its backoff is over")
 
+        self.runnable(job)
         with agent_that(error=ValueError("broken")):
-            scheduler.tick(self.me)
-        self.assertEqual(self.status(task)["status"], "failed")
-        self.assertEqual(self.status(task)["attempts"], 2)
+            self.tick()
+        job = self.job_of(task)
+        self.assertEqual((job["status"], job["attempts"]), ("dead", 2))
+        self.assertIn("ValueError: broken", job["last_error"])
+        # The task waits on its job; the job holds the failure.
+        self.assertEqual(self.status(task)["status"], "running")
 
     def test_the_last_attempt_gives_up(self):
-        task = self.task(self.me, "follow_up", ago(hours=1), attempts=4)
+        task = self.task(self.me, "follow_up", ago(hours=1))
         with agent_that(error=OperationalError("gone")):
-            scheduler.tick(self.me)
-        self.assertEqual(self.status(task)["status"], "failed")
+            self.tick()
+        self.db.execute("update job set attempts = max_attempts - 1, run_after = now() where payload->>'task_id' = %s", [task])
+        with agent_that(error=OperationalError("gone")):
+            result = self.tick()[0]
+        self.assertEqual((result["status"], self.job_of(task)["status"]), ("dead", "dead"))
+
+    def test_a_retried_dead_job_runs_its_task(self):
+        task = self.task(self.me, "follow_up", ago(hours=1))
+        with agent_that(error=ValueError("broken")):
+            self.tick()
+        job = self.job_of(task)
+        self.assertEqual(self.post(f"/jobs/{job['id']}/retry").status_code, 200)
+        with agent_that():
+            result = self.tick()[0]
+        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual(self.status(task)["status"], "done")
+
+    def test_a_job_for_a_task_that_moved_on_does_nothing(self):
+        task = self.task(self.me, "follow_up", ago(hours=1))
+        with patch("clockwork.worker.KINDS", {}):
+            self.tick()
+        self.db.execute("update task set status = 'pending', due_at = %s where id = %s", [ahead(days=3), task])
+        with agent_that(error=AssertionError("must not run")):
+            result = self.tick()[0]
+        self.assertEqual((result["status"], result["run_status"]), ("succeeded", "skipped"))
+        self.assertEqual(self.status(task)["status"], "pending")
 
     def test_a_pitch_that_never_went_out_has_nobody_to_follow_up(self):
         opp = self.opportunity(self.me, status="pitched")
         task = self.task(self.me, "follow_up", ago(hours=1), subject_type="opportunity",
                          subject_id=opp)
-        result = scheduler.tick(self.me)[0]
+        result = self.tick()[0]
         self.assertEqual(result["run_status"], "skipped")
         self.assertEqual(self.status(task)["status"], "done")
 
@@ -119,7 +178,7 @@ class SchedulerTest(ReadTest):
         self.task(self.me, "follow_up", ago(hours=1), subject_type="opportunity", subject_id=opp)
         prompts = []
         with agent_that(then=lambda t: prompts.append(t.prompt)):
-            scheduler.tick(self.me)
+            self.tick()
         self.assertIn(thread, prompts[0])
 
     def test_a_check_in_waits_while_a_reply_is_unapproved(self):
@@ -129,7 +188,7 @@ class SchedulerTest(ReadTest):
         follow = self.task(self.me, "follow_up", ago(hours=1), subject_id=thread)
         chase = self.task(self.me, "quote_chase", ago(hours=1), subject_type="quote",
                           subject_id=quote)
-        results = scheduler.tick(self.me)
+        results = self.tick()
         self.assertEqual([r["run_status"] for r in results], ["skipped", "skipped"])
         for task in (follow, chase):
             row = self.status(task)
@@ -141,7 +200,7 @@ class SchedulerTest(ReadTest):
         invoice = self.invoice(self.me, deal, status="paid")
         task = self.task(self.me, "invoice_chase", ago(hours=1), subject_type="invoice",
                          subject_id=invoice)
-        result = scheduler.tick(self.me)[0]
+        result = self.tick()[0]
         self.assertEqual(result["run_status"], "completed")
         self.assertIn("No reminder needed", result["outcome"])
         self.assertEqual(self.status(task)["status"], "done")
@@ -303,6 +362,11 @@ class ToolTest(ReadTest):
         card = self.row("approval", id=result["approval_id"])
         self.assertEqual(card["payload"]["thread_id"], thread)
         self.assertEqual(card["user_id"].hex, self.me.replace("-", ""))
+        with patch("clockwork.tools.money.invoke_model", return_value="Please pay"), \
+                as_user(self.me):
+            again = chase_payment_for(invoice)
+        self.assertEqual(again["action"], "none")
+        self.assertEqual(len(self.rows("approval", action_type="send_payment_chase", user_id=self.me)), 1)
         with as_user(self.other), self.assertRaises(NotFound):
             chase_payment_for(invoice)
 
