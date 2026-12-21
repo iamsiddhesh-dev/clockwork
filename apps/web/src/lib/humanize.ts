@@ -29,6 +29,11 @@ const STEP_LABELS: Record<string, string> = {
   send_quote: "Quote approved",
   send_invoice: "Invoice approved",
   send_payment_chase: "Payment reminder approved",
+  reject_send_email: "Reply rejected",
+  reject_send_pitch: "Pitch rejected",
+  reject_send_quote: "Quote rejected",
+  reject_send_invoice: "Invoice rejected",
+  reject_send_payment_chase: "Payment reminder rejected",
   // Structured-output model calls are logged under their schema's name.
   FitScore: "Scored a lead",
   LeadScore: "Qualified a lead",

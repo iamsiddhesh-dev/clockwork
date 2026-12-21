@@ -1041,7 +1041,8 @@ def reject(approval_id: str, user_id: str = Depends(get_current_user_id)) -> dic
 
     with manual_run(user_id, label=f"You rejected: {verb}", trigger_ref=approval_id) as run:
         run.outcome = f"You rejected: {verb} — nothing was sent"
-        run.step(run.outcome, tool=approval["action_type"])
+        # Its own name: the screens read a step named for the action as an approval.
+        run.step(run.outcome, tool=f"reject_{approval['action_type']}")
     return {"status": "rejected"}
 
 
