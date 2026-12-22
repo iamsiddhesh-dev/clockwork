@@ -13,11 +13,11 @@ BROKEN = RuntimeError("the database went away")
 
 
 class InboundTest(DatabaseTest):
-    def queued(self, run_id: str) -> dict:
+    def queued(self, run_id: str, kind: str = "run_agent") -> dict:
         run = self.row("agent_run", id=run_id)
         self.assertEqual((run["status"], run["trigger_type"]), ("running", "message"))
         job = self.row("job", id=run["job_id"])
-        self.assertEqual((job["kind"], job["payload"]["run_id"]), ("run_agent", run_id))
+        self.assertEqual((job["kind"], job["payload"]["run_id"]), (kind, run_id))
         return job
 
     def test_intake_saves_the_enquiry_and_answers_before_the_agent_runs(self):
@@ -28,9 +28,8 @@ class InboundTest(DatabaseTest):
         body = res.json()
         self.assertEqual(res.status_code, 202, res.text)
         self.assertEqual(self.row("message", thread_id=body["thread_id"])["body"], "Need an app")
-        self.assertEqual(str(self.row("deal", user_id=self.me)["id"]), body["deal_id"])
-        job = self.queued(body["run_id"])
-        self.assertIn(body["thread_id"], job["payload"]["prompt"])
+        job = self.queued(body["run_id"], "intake_message")
+        self.assertEqual(job["payload"]["trigger_ref"], body["thread_id"])
 
     def test_a_client_reply_is_logged_on_the_thread(self):
         thread, _ = self.conversation(self.me)

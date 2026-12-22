@@ -66,6 +66,15 @@ Open `http://localhost:3000` and sign in. A new sign-in goes to onboarding. Loca
    - Confirm signup and Magic Link: `{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=email`
    - Change Email Address: `{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=email_change`
 
+### Turnstile on the intake form (optional)
+
+Without this, the form still has its limits and spam triage, but does not ask for proof of a person.
+
+1. In the Cloudflare dashboard, **Turnstile → Add widget**. The free plan needs no card. Add the web app's hostname (and `localhost` to use it locally), mode **Managed**.
+2. On the API, set `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`. The web app needs nothing: the form asks the API for the site key.
+
+To try it without a widget, use Cloudflare's [test keys](https://developers.cloudflare.com/turnstile/troubleshooting/testing/), which work on localhost.
+
 ### Sending from Gmail (optional)
 
 Without this, approving a message only records it, and no replies are read.
@@ -114,6 +123,7 @@ CI runs both, plus `ruff`, `mypy` (reported, not yet enforced) and the web typec
 - rate-limit and transient-error retry detection
 - sending from Gmail: one email however the worker dies, the daily cap, opting out, connecting and disconnecting
 - reading replies: each stored once, other mail left unopened, and emails that give the agent orders getting nothing done
+- the intake form: the limits, Turnstile, and spam costing at most one model call
 - the model gateway: what each provider's refusal means, which one is asked next, and the pre-filter before scoring
 - cleaning ids the model copies back with look-alike dashes
 - workflow counts and page-window arithmetic
@@ -147,7 +157,9 @@ The API's database blocks run as the `clockwork_user` role that `015_row_level_s
 
 **Receiving.** `inbox.py` is the `check_mail` job: every 5 minutes for each connected mailbox (`mail_check_due` in `db/023`), it reads Gmail's history from a stored cursor, keeps the answers to letters sent from that account, and queues the agent. The hosted cron needs no change, since `job_work_waiting` counts a due mailbox. To try the runs against injected instructions: `python scripts/measure_inbox.py`, with `--real` for the free models (`docs/adr/0015-gmail-receive.md`).
 
-**Client email.** Whatever reads a client's email calls `context.note_email()`, as `threads.messages` does; from then on the router only asks providers in `MAY_READ_EMAIL`. A new way to read a received message, or anything written from one, has to note it too.
+**The intake form.** The route only admits and saves (`intake.admit`: size, sender limit, Turnstile, workspace limit). The `intake_message` job sorts the message (`intake.judge`) and runs the agent on what is not spam, as work nobody is waiting for. The limits are `llm_budget` rows named `intake/...`. To measure: `python scripts/measure_intake.py`, with `--real` for the free models (`docs/adr/0016-intake-protection.md`).
+
+**A client's words.** Whatever reads a client's email or form message calls `context.note_email()`, as `threads.messages` does; from then on the router only asks providers in `MAY_READ_EMAIL`. A new way to read a received message, or anything written from one, has to note it too.
 
 **Runs a client set off.** Queue them with `runs.queue_conversation_run`, which limits the run to that thread and the tools in `tools/conversation.py`. A new tool is not given to them unless it is added there; before adding one, ask what an email could make it do, and add a case to `tests/injection_cases.py`.
 
@@ -198,6 +210,7 @@ apps/agent/                FastAPI + the agent
     idempotency.py         Idempotency-Key: one answer per key
     ids.py                 cleans ids the model copies back with look-alike dashes
     inbox.py               reads answers from a connected gmail
+    intake.py              what guards the public form: limits, turnstile, spam triage
     importer.py            reads GitHub and a portfolio site into the profile
     ledger.py              model calls, token costs, daily spend cap
     letters.py             how an approved message goes out, and the email itself

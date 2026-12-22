@@ -130,23 +130,61 @@ def has_received(conn: Conn, gmail_message_id: str, *, user_id: str) -> bool:
     ).fetchone() is not None
 
 
+#: A stranger's own words about themselves: from their email, or typed into
+#: the intake form. Which models may read them is limited (context.note_email).
+_THEIRS = "(m.gmail_message_id is not null or (t.channel = 'intake_form' and m.direction = 'inbound'))"
+
+
 def holds_email(conn: Conn, thread_id: str, *, user_id: str) -> bool:
-    """Whether anything on the conversation came from Gmail."""
+    """Whether anything on the conversation came from Gmail or the intake form."""
     return conn.execute(
-        """
-        select 1 from message
-        where thread_id = %s and user_id = %s and gmail_message_id is not null limit 1
+        f"""
+        select 1 from message m join thread t on t.id = m.thread_id and t.user_id = m.user_id
+        where m.thread_id = %s and m.user_id = %s and {_THEIRS} limit 1
         """,
         [thread_id, user_id],
     ).fetchone() is not None
 
 
-def closed_deals_hold_email(conn: Conn, *, user_id: str) -> bool:
-    """Whether what is known about won and lost work was learnt from email."""
+def sent_before(conn: Conn, thread_id: str, *, user_id: str, body: str) -> bool:
+    """Whether the intake form got these words already, in the day before it
+    opened this conversation."""
     return conn.execute(
         """
-        select 1 from deal d join message m on m.thread_id = d.thread_id and m.user_id = d.user_id
-        where d.user_id = %s and d.stage in ('won', 'lost') and m.gmail_message_id is not null
+        select 1 from thread this
+        join thread t on t.user_id = this.user_id and t.channel = 'intake_form'
+            and t.id <> this.id and t.created_at < this.created_at
+            and t.created_at > this.created_at - interval '1 day'
+        join message m on m.thread_id = t.id and m.user_id = t.user_id
+            and m.direction = 'inbound' and m.body = %s
+        where this.id = %s and this.user_id = %s limit 1
+        """,
+        [body, thread_id, user_id],
+    ).fetchone() is not None
+
+
+def set_spam(conn: Conn, thread_id: str, *, user_id: str, reason: str | None) -> dict:
+    """Why the conversation is held as spam, or None for not."""
+    return one(
+        conn,
+        """
+        update thread set spam_reason = %(reason)s
+        where id = %(id)s and user_id = %(user_id)s returning *
+        """,
+        {"id": thread_id, "user_id": user_id, "reason": reason},
+        what="thread", row_id=thread_id,
+    )
+
+
+def closed_deals_hold_email(conn: Conn, *, user_id: str) -> bool:
+    """Whether what is known about won and lost work was learnt from a
+    client's own words."""
+    return conn.execute(
+        f"""
+        select 1 from deal d
+        join message m on m.thread_id = d.thread_id and m.user_id = d.user_id
+        join thread t on t.id = d.thread_id and t.user_id = d.user_id
+        where d.user_id = %s and d.stage in ('won', 'lost') and {_THEIRS}
         limit 1
         """,
         [user_id],
@@ -154,13 +192,13 @@ def closed_deals_hold_email(conn: Conn, *, user_id: str) -> bool:
 
 
 def messages(conn: Conn, thread_id: str, *, user_id: str) -> list[dict]:
-    """Oldest first. Reading a client's email this way is noted, which decides
-    which models may be asked from then on (context.note_email)."""
+    """Oldest first. Reading a client's own words this way is noted, which
+    decides which models may be asked from then on (context.note_email)."""
     rows = conn.execute(
         "select * from message where thread_id = %s and user_id = %s order by sent_at, id",
         [thread_id, user_id],
     ).fetchall()
-    if any(row["gmail_message_id"] for row in rows):
+    if rows and holds_email(conn, thread_id, user_id=user_id):
         note_email()
     return rows
 

@@ -143,6 +143,7 @@ def queue_run(
     payload: dict[str, Any],
     trigger_type: str = "manual",
     idempotency_key: str | None = None,
+    priority: int = jobs.SOMEONE_IS_WAITING,
 ) -> str:
     """Open a run and queue the job that will carry it on, in the caller's
     transaction. Returns the run's id, which the screen follows.
@@ -153,7 +154,7 @@ def queue_run(
     run_id = str(uuid4())
     job_id = jobs.enqueue(
         conn, user_id=user_id, kind=kind, payload={**payload, "run_id": run_id},
-        priority=jobs.SOMEONE_IS_WAITING, idempotency_key=idempotency_key,
+        priority=priority, idempotency_key=idempotency_key,
     )
     if job_id is None:
         raise RuntimeError(f"job {idempotency_key} was already queued")
@@ -170,6 +171,19 @@ def queue_conversation_run(conn: Conn, *, user_id: str, thread_id: str, prompt: 
         conn, user_id=user_id, kind="run_agent", label="Reading a message",
         trigger_type="message", trigger_ref=thread_id,
         payload={"trigger_type": "message", "trigger_ref": thread_id, "prompt": prompt},
+    )
+    runs.limit_to_thread(conn, run_id, thread_id, user_id=user_id)
+    return run_id
+
+
+def queue_intake_run(conn: Conn, *, user_id: str, thread_id: str, honeypot: bool) -> str:
+    """Queue a message from the public form to be sorted, and answered if it is
+    not spam (requested.intake_message). Anyone can post there, so it goes
+    behind whatever a signed-in person is waiting for."""
+    run_id = queue_run(
+        conn, user_id=user_id, kind="intake_message", label="Reading a message",
+        trigger_type="message", trigger_ref=thread_id, priority=jobs.BACKGROUND,
+        payload={"trigger_type": "message", "trigger_ref": thread_id, "honeypot": honeypot},
     )
     runs.limit_to_thread(conn, run_id, thread_id, user_id=user_id)
     return run_id

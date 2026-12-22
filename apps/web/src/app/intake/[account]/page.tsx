@@ -6,7 +6,12 @@ export const dynamic = "force-dynamic";
 
 export const metadata = { title: "Start a project" };
 
-type Freelancer = { name: string; title: string | null; positioning: string | null };
+type Freelancer = {
+  name: string;
+  title: string | null;
+  positioning: string | null;
+  turnstile_site_key?: string;
+};
 
 /**
  * The public lead-capture form. No sign-in, no app chrome, no
@@ -26,5 +31,7 @@ export default async function IntakePage(props: PageProps<"/intake/[account]">) 
   if (!response || !response.ok) notFound();
 
   const freelancer = (await response.json()) as Freelancer;
-  return <IntakeForm account={account} freelancer={freelancer} />;
+  return (
+    <IntakeForm account={account} freelancer={freelancer} siteKey={freelancer.turnstile_site_key} />
+  );
 }

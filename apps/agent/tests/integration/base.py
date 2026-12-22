@@ -66,6 +66,8 @@ class DatabaseTest(unittest.TestCase):
         cls.http = TestClient(app, raise_server_exceptions=False)
 
     def setUp(self):
+        # Every test posts to the intake form from the same address.
+        self.db.execute("delete from llm_budget where budget like 'intake/%%'")
         self.me = self.workspace()
         self.other = self.workspace()
 

@@ -56,7 +56,7 @@ class Router:
         email_candidates: Sequence[Candidate] | None = None,
     ):
         """`expected_output`: tokens to set aside for the reply.
-        `email_candidates`: who is asked instead once a client's email has
+        `email_candidates`: who is asked instead once a client's words have
         been read. Whatever it says, only `MAY_READ_EMAIL` providers are."""
         if not candidates:
             raise RuntimeError("no model provider is configured for this role")
@@ -75,7 +75,7 @@ class Router:
         allowed = [c for c in self._email_candidates if c.provider in MAY_READ_EMAIL]
         if not allowed:
             raise RuntimeError(
-                "a client's email may only go to Groq or OpenRouter: add GROQ_API_KEY "
+                "what a client wrote may only go to Groq or OpenRouter: add GROQ_API_KEY "
                 "or OPENROUTER_API_KEY to .env"
             )
         return allowed

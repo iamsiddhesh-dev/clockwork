@@ -319,9 +319,11 @@ class CacheTest(DatabaseTest):
             "message", user_id=self.me, thread_id=self.thread, direction="inbound", body="An app?"
         )
         self.asked = 0
-        chain = patch.dict(models.CHAINS, {models.Role.EXTRACTOR: (self.FAKE,)})
-        chain.start()
-        self.addCleanup(chain.stop)
+        # Both lists: the conversation holds a stranger's words (intake form).
+        for chains in (models.CHAINS, models.EMAIL_CHAINS):
+            chain = patch.dict(chains, {models.Role.EXTRACTOR: (self.FAKE,)})
+            chain.start()
+            self.addCleanup(chain.stop)
         model = patch("clockwork.ledger.get_model", return_value=SimpleNamespace(
             complete=self.complete
         ))

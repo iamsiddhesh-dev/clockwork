@@ -61,9 +61,13 @@ export default async function ThreadsPage({ searchParams }: PageProps<"/threads"
               <div style={{ flex: "none", textAlign: "right" }}>
                 <span
                   className="cw-status"
-                  style={{ color: thread.status === "open" ? "var(--ok)" : "var(--quiet)" }}
+                  style={{
+                    color: thread.spam_reason
+                      ? "var(--warn)"
+                      : thread.status === "open" ? "var(--ok)" : "var(--quiet)",
+                  }}
                 >
-                  {thread.status}
+                  {thread.spam_reason ? "likely spam" : thread.status}
                 </span>
                 <div className="cw-mono" style={{ marginTop: 6, fontSize: 11, color: "var(--quiet)" }}>
                   {thread.last_message_at

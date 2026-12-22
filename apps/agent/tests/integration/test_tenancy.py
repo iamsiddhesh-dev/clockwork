@@ -29,6 +29,7 @@ FOREIGN = {
     ("GET", "/threads/{thread_id}"): None,
     ("PATCH", "/threads/{thread_id}"): {"contact_email": "b@example.com"},
     ("POST", "/threads/{thread_id}/messages"): {"body": "hello"},
+    ("POST", "/threads/{thread_id}/not-spam"): None,
     ("POST", "/opportunities/{opportunity_id}/pitch"): None,
     ("POST", "/opportunities/{opportunity_id}/dismiss"): None,
     ("POST", "/deals/{deal_id}/quote"): None,
