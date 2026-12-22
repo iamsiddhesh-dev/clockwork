@@ -45,7 +45,6 @@ PROFILE = {
 def main() -> None:
     if not any(host in settings.database_url for host in ("@localhost", "@127.0.0.1")):
         raise SystemExit("point DATABASE_URL at the local stack")
-    import litellm  # noqa: F401  (its first import takes seconds; not what is measured)
 
     db = psycopg.connect(
         settings.database_url, autocommit=True, row_factory=dict_row, prepare_threshold=None

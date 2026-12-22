@@ -8,7 +8,7 @@ them all at the orchestrator's rate would make the daily spend cap
 meaningless.
 
 Each role has an ordered list of free providers, and a call goes to the
-first that will take it (see fallback.py). A provider with no key in the
+first that will take it (see llm/router.py). A provider with no key in the
 environment is left out.
 
 Every call site goes through `Role`, never a model id: `ledger.invoke_model`
@@ -19,7 +19,9 @@ makes the daily cap, the degrade path and the cost ledger possible at all.
 from enum import Enum
 
 from .config import settings
-from .fallback import Candidate, FallbackModel
+from .llm.providers import Budget, Candidate, api_key
+from .llm.router import Router
+from .llm.strands_model import GatewayModel
 
 
 class Role(str, Enum):
@@ -36,17 +38,41 @@ class Role(str, Enum):
     READER = "reader"
 
 
-# Free-tier limits as of December 2026 (docs/adr/0002-provider-fallback.md):
-#   groq        10 requests/min, 100/day, 8k tokens/min, per model
-#   gemini      per project and per model
-#   openrouter  20 requests/min, 50/day, shared by every ":free" model
+# Free-tier limits, measured 2026-12-22 (docs/adr/0011-llm-gateway.md):
+#   groq        per model. Its reply headers restate the day's requests and the
+#               minute's tokens, and correct these if they change.
+#   gemini      per project and per model. Only refusals name a limit: 15 a
+#               minute was seen on 3.1 and is assumed for 3.5.
+#   openrouter  shared by every ":free" model
 # Prices are the paid list price, so the spend cap means the same thing
 # whichever provider answers. OpenRouter's free models have none.
-GROQ_120B = Candidate("groq", "groq/openai/gpt-oss-120b", (0.15, 0.60))
-GROQ_20B = Candidate("groq", "groq/openai/gpt-oss-20b", (0.075, 0.30))
-GEMINI_LITE = Candidate("gemini", "gemini/gemini-3.5-flash-lite", (0.30, 2.50))
-GEMINI_LITE_OLDER = Candidate("gemini", "gemini/gemini-3.1-flash-lite", (0.25, 1.50))
-OPENROUTER_GLM = Candidate("openrouter", "openrouter/z-ai/glm-5.3:free", (0.0, 0.0))
+def _groq(name: str) -> Budget:
+    return Budget(
+        name, requests_minute=10, tokens_minute=8_000, requests_day=100, tokens_day=200_000
+    )
+
+
+def _gemini(name: str) -> Budget:
+    return Budget(name, requests_minute=15, day_zone="America/Los_Angeles")
+
+
+OPENROUTER_FREE = Budget("openrouter/free", requests_minute=20, requests_day=50, day_zone="UTC")
+
+GROQ_120B = Candidate(
+    "groq", "groq/openai/gpt-oss-120b", (0.15, 0.60), _groq("groq/openai/gpt-oss-120b")
+)
+GROQ_20B = Candidate(
+    "groq", "groq/openai/gpt-oss-20b", (0.075, 0.30), _groq("groq/openai/gpt-oss-20b")
+)
+GEMINI_LITE = Candidate(
+    "gemini", "gemini/gemini-3.5-flash-lite", (0.30, 2.50), _gemini("gemini/gemini-3.5-flash-lite")
+)
+GEMINI_LITE_OLDER = Candidate(
+    "gemini", "gemini/gemini-3.1-flash-lite", (0.25, 1.50), _gemini("gemini/gemini-3.1-flash-lite")
+)
+OPENROUTER_GLM = Candidate(
+    "openrouter", "openrouter/z-ai/glm-5.3:free", (0.0, 0.0), OPENROUTER_FREE
+)
 
 # Groq's two models have separate budgets, so the writer and extractor stay
 # off the one the orchestrator uses. The extractor runs most often, so it
@@ -68,20 +94,20 @@ REASONING_EFFORT = {
     Role.EXTRACTOR: "low",
 }
 
-REQUEST_TIMEOUT_SECONDS = 90
-
-
-def _api_key(provider: str) -> str | None:
-    return {
-        "groq": settings.groq_api_key,
-        "gemini": settings.gemini_api_key,
-        "openrouter": settings.openrouter_api_key,
-    }[provider]
+# Tokens to set aside for the reply when reserving capacity, from what each
+# role's replies have used (docs/perf/llm-fallback.md). A reply that uses more
+# is still allowed; the difference is taken afterwards.
+EXPECTED_OUTPUT = {
+    Role.ORCHESTRATOR: 300,
+    Role.WRITER: 900,
+    Role.EXTRACTOR: 1_200,
+    Role.READER: 1_000,
+}
 
 
 def available(role: Role) -> list[Candidate]:
     """The role's chain, without providers that have no key."""
-    return [c for c in CHAINS[role] if _api_key(c.provider)]
+    return [c for c in CHAINS[role] if api_key(c.provider)]
 
 
 def _params(role: Role, candidate: Candidate, temperature: float) -> dict:
@@ -95,7 +121,7 @@ def _params(role: Role, candidate: Candidate, temperature: float) -> dict:
     return params
 
 
-def get_model(role: Role, *, temperature: float = 0.3) -> FallbackModel:
+def get_model(role: Role, *, temperature: float = 0.3) -> GatewayModel:
     """Build a model for the given role. Callers should prefer going
     through `ledger.invoke_model` rather than using this directly, so the
     daily spend cap and the degrade path are always honoured."""
@@ -105,34 +131,13 @@ def get_model(role: Role, *, temperature: float = 0.3) -> FallbackModel:
             "no model provider key is set: add GROQ_API_KEY, GEMINI_API_KEY "
             "or OPENROUTER_API_KEY to .env"
         )
-    # Imported here, not at the top of the module. LiteLLM takes about
-    # twelve seconds to import, and importing it at module level meant
-    # every cold start of the API paid that before answering anything --
-    # including the dashboard, which never calls a model. On Vercel that
-    # was long enough for the first visitor after a quiet spell to get
-    # "Can't reach the agent". Now only a request that genuinely calls a
-    # model pays it, once per instance.
-    from strands.models.litellm import LiteLLMModel
-
-    # The key is passed in rather than left for LiteLLM to find: settings
-    # reads .env but does not export it, so an environment lookup works
-    # where real variables are set (Vercel) and fails locally. Retries are
-    # off because moving to the next provider beats retrying this one.
-    entries = [
-        (
-            c,
-            LiteLLMModel(
-                client_args={
-                    "api_key": _api_key(c.provider),
-                    "max_retries": 0,
-                    "num_retries": 0,
-                    "timeout": REQUEST_TIMEOUT_SECONDS,
-                },
-                model_id=c.model_id,
-                params=_params(role, c, temperature),
+    return GatewayModel(
+        Router(
+            candidates,
+            expected_output=EXPECTED_OUTPUT[role],
+            params=lambda candidate: _params(role, candidate, temperature),
+            forced_429=frozenset(
+                p.strip() for p in settings.llm_force_429.split(",") if p.strip()
             ),
         )
-        for c in candidates
-    ]
-    forced = frozenset(p.strip() for p in settings.llm_force_429.split(",") if p.strip())
-    return FallbackModel(entries, forced_429=forced)
+    )

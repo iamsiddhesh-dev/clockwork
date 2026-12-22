@@ -21,7 +21,7 @@ from .db import connection
 from .importer import import_profile as read_links
 from .repo import NotFound, approvals, opportunities
 from .repo import runs as run_repo
-from .retry import retry_after_seconds, root_rate_limit_error, transient_error
+from .retry import root_rate_limit_error, transient_error
 from .runs import RunRecord
 from .sources import sync_sources as fetch_sources
 from .sources.checking import verify_opportunities
@@ -94,9 +94,8 @@ def _worth_another_attempt(job: dict, exc: Exception) -> bool:
     passing = transient_error(exc)
     if passing is None or job["attempts"] >= job["max_attempts"]:
         return False
-    if root_rate_limit_error(passing) is None:
-        return True
-    return retry_after_seconds(passing, default=0.0) <= LONGEST_WAIT_SECONDS
+    limited = root_rate_limit_error(passing)
+    return limited is None or limited.retry_after <= LONGEST_WAIT_SECONDS
 
 
 def score_opportunities(job: dict) -> dict:

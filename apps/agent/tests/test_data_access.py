@@ -29,6 +29,9 @@ WITHOUT_USER_ID = {
     "jobs.forget_finished",
     "jobs.seconds_to_next",
     "idempotency.forget_expired",
+    # The free model allowance, which every workspace spends.
+    "llm.reserve",
+    "llm.settle",
 }
 
 #: The only functions that may run as the table owner, past row level
@@ -37,6 +40,8 @@ AS_SERVICE = {
     "worker.py _upkeep",  # reaps leases and promotes due tasks in every workspace
     "worker.py _lease_next",  # takes the next job, whoever it belongs to
     "worker.py _seconds_to_next_job",  # when the soonest queued job may run
+    "llm/capacity.py reserve",  # the free model allowance, which is nobody's row
+    "llm/capacity.py _settle",  # likewise
     "auth.py delete_account",  # removes the sign-in from auth.users too
 }
 
