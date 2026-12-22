@@ -92,17 +92,17 @@ export default async function ThreadDetailPage(props: PageProps<"/threads/[id]">
                 boxShadow: "var(--hi)",
               }}
             >
-              <p
+              <div
                 style={{
-                  margin: 0,
                   whiteSpace: "pre-wrap",
                   fontSize: 13.5,
                   lineHeight: 1.65,
                   color: "var(--sub)",
                 }}
               >
-                <RichText text={message.body} />
-              </p>
+                {/* What a client wrote is shown exactly as they wrote it. */}
+                {inbound ? message.body : <RichText text={message.body} />}
+              </div>
               <p
                 className="cw-mono"
                 style={{ margin: "12px 0 0", fontSize: 11, color: "var(--quiet)" }}

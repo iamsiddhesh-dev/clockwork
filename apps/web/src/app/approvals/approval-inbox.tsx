@@ -330,7 +330,7 @@ export function ApprovalInbox({ initialApprovals }: { initialApprovals: Approval
                       }}
                     />
                   ) : (
-                    <pre
+                    <div
                       style={{
                         margin: "18px 0 0",
                         whiteSpace: "pre-wrap",
@@ -346,7 +346,7 @@ export function ApprovalInbox({ initialApprovals }: { initialApprovals: Approval
                       }}
                     >
                       <RichText text={String(approval.payload.body ?? "(no body)")} />
-                    </pre>
+                    </div>
                   )}
 
                   <div className="cw-row" style={{ gap: 9, marginTop: 18 }}>

@@ -119,10 +119,10 @@ def compose(letter: dict, *, user_id: str, sent_from: str, reply_to_id: str | No
     body = letter["body"].rstrip()
     stop = opt_out_url(user_id, letter["id"])
     message.set_content(f"{formatting.plain(body)}\n\n--\nDon't want email from me? {stop}\n")
-    if formatting.has_marks(body):  # else plain text says it all
+    if formatting.has_markdown(body):  # else plain text says it all
         message.add_alternative(
-            f"<div>{formatting.html(body)}<br>\n<br>\n--<br>\n"
-            f"Don't want email from me? <a href=\"{escape(stop)}\">{escape(stop)}</a></div>\n",
+            f"<div>{formatting.html(body)}<p>--<br>\n"
+            f"Don't want email from me? <a href=\"{escape(stop)}\">{escape(stop)}</a></p></div>\n",
             subtype="html",
         )
     return message.as_bytes()
