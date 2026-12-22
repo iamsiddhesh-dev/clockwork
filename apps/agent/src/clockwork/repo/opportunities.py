@@ -145,7 +145,8 @@ def by_ids(conn: Conn, ids: list[str], *, user_id: str) -> list[dict]:
     """In the order asked for. Ids that are gone are left out."""
     return conn.execute(
         """
-        select id, title, body, author, link_status, fit_score, status from opportunity
+        select id, title, body, author, link_status, fit_score, fit_evidence, status
+        from opportunity
         where user_id = %s and id = any(%s::uuid[])
         order by array_position(%s::uuid[], id)
         """,
@@ -154,11 +155,13 @@ def by_ids(conn: Conn, ids: list[str], *, user_id: str) -> list[dict]:
 
 
 def unscored(conn: Conn, *, user_id: str, limit: int) -> list[dict]:
-    """Newest first."""
+    """Postings no model has scored, newest first. One placed by keyword
+    (tools/sourcing.py) is still among them."""
     return conn.execute(
         """
         select id, title, body, author, link_status from opportunity
-        where user_id = %s and fit_score is null and status <> 'dismissed'
+        where user_id = %s and (fit_score is null or fit_evidence->>'method' = 'keywords')
+          and status <> 'dismissed'
         order by posted_at desc nulls last, id limit %s
         """,
         [user_id, limit],
@@ -195,6 +198,7 @@ def best_unpitched(conn: Conn, *, user_id: str, min_score: int, limit: int) -> l
         """
         select id, fit_score from opportunity
         where user_id = %s and status = 'scored' and fit_score >= %s
+          and fit_evidence->>'method' is distinct from 'keywords'
         order by fit_score desc, id limit %s
         """,
         [user_id, min_score, limit],

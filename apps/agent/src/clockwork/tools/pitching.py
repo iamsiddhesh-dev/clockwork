@@ -82,6 +82,9 @@ def draft_pitch_for(opportunity_id: str) -> dict:
     assert profile is not None
 
     evidence = (opp.get("fit_evidence") or {}).get("evidence") or []
+    # A score no model gave is not one to quote as if it had.
+    by_keyword = (opp.get("fit_evidence") or {}).get("method") == "keywords"
+    scored = "Keyword match, not AI-scored:" if by_keyword else "Fit score"
     voice_samples = profile.get("voice_samples") or []
 
     result = invoke_model(
@@ -142,7 +145,7 @@ def draft_pitch_for(opportunity_id: str) -> dict:
                 "opportunity_url": opp.get("url"),
             },
             rationale=(
-                f"Fit score {opp.get('fit_score')}/100. {strip_refs(opp.get('fit_rationale')) or ''}".strip()
+                f"{scored} {opp.get('fit_score')}/100. {strip_refs(opp.get('fit_rationale')) or ''}".strip()
             ),
             # An opportunity's citation is the posting itself -- there is no
             # thread to point at yet, which is exactly what makes this

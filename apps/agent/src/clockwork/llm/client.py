@@ -40,6 +40,8 @@ class Reply:
     observed: dict[str, dict[str, float]] = field(default_factory=dict)
     #: Who wrote it. The router fills this in.
     candidate: Candidate | None = None
+    #: The candidates ahead of it that did not, each with why. The router's too.
+    passed_over: tuple[str, ...] = ()
 
     @property
     def model_id(self) -> str:

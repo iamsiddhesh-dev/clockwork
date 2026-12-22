@@ -11,6 +11,11 @@ Scoring is *grounded in the real profile*, which is why the Profile
 screen isn't optional decoration: with no skills, positioning or
 portfolio there is nothing to measure a posting against, and this
 returns a hard failure rather than inventing a plausible number.
+
+When no model has room, a posting can still be placed by the words it shares
+with the profile (`score_by_keyword`). Such a score is labelled "not
+AI-scored", cannot reach the range a model's verified score can, and counts as
+unscored until a model has read the posting.
 """
 
 import logging
@@ -19,11 +24,18 @@ from typing import Callable
 
 from ..context import current_user_id
 from ..db import Conn, connection, transaction
-from ..evidence import capped_score, evidence_index, render_index, strip_refs, verify_evidence
+from ..evidence import (
+    UNSUPPORTED_CAP,
+    capped_score,
+    evidence_index,
+    render_index,
+    strip_refs,
+    verify_evidence,
+)
 from ..ids import clean_id
 from ..ledger import invoke_model
 from ..models import Role
-from ..prefilter import select
+from ..prefilter import matched, profile_terms, select
 from ..repo import NotFound, opportunities, profiles
 from ..schemas import BatchFitScores, PostingScore
 from ..steps import save_result
@@ -171,6 +183,36 @@ def _save_score(opportunity_id: str, fit: PostingScore, index: list[dict]) -> di
         )
         save_result(conn, saved)
     return saved
+
+
+#: `fit_evidence["method"]` of a score no model gave (repo/opportunities.py).
+BY_KEYWORD = "keywords"
+
+
+def ai_scored(row: dict) -> bool:
+    """Whether a model has scored this posting."""
+    return row["fit_score"] is not None and (row.get("fit_evidence") or {}).get("method") != BY_KEYWORD
+
+
+def score_by_keyword(rows: list[dict]) -> int:
+    """Place these postings without a model, by how many of the profile's
+    skills each one names. Returns how many were scored."""
+    user_id = current_user_id()
+    terms = profile_terms(_load_profile(user_id))
+    with transaction() as conn:
+        for opp in rows:
+            found = matched(opp, terms)
+            named = ", ".join(found[:5]) if found else "none of your skills"
+            opportunities.save_score(
+                conn,
+                opp["id"],
+                user_id=user_id,
+                # No higher than a score with nothing verified behind it.
+                score=min(UNSUPPORTED_CAP, 10 + 10 * len(found)),
+                rationale=f"Not AI-scored: no model had room. Names {named}.",
+                evidence={"evidence": [], "concerns": [], "method": BY_KEYWORD},
+            )
+    return len(rows)
 
 
 def score_batch(postings: list[dict], profile: dict) -> tuple[list[dict], list[dict]]:

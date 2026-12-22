@@ -34,11 +34,19 @@ from psycopg.errors import UniqueViolation
 from ..clock import now as clock_now
 from ..context import current_user_id
 from ..db import Conn, connection, transaction
-from ..greeting import apply_greeting, greeting_instruction, thread_greeting_source
+from ..greeting import (
+    apply_greeting,
+    greeting_instruction,
+    greeting_line,
+    thread_greeting_source,
+)
 from ..ids import clean_id
 from ..ledger import invoke_model
+from ..llm.errors import ProvidersUnavailable
 from ..models import Role
 from ..repo import NotFound, approvals, deals, invoices, profiles, quotes, threads
+from ..retry import long_wait
+from ..runs import note
 from ..schemas import QuoteDraft
 from ..steps import save_result
 from .approvals import Refused, create_approval
@@ -469,6 +477,30 @@ CHASE_LADDER = [
 ]
 
 
+#: The same ladder with nothing left to write, for when no model has room.
+REMINDER_TEMPLATES = [
+    "A quick reminder that invoice {number} for {amount} was due on {due}. It may simply "
+    "have slipped past; I am happy to send it again if that helps.",
+    "Invoice {number} for {amount} was due on {due} and is still unpaid.{terms} Could you "
+    "let me know the date you expect to pay it?",
+    "Invoice {number} for {amount} was due on {due} and is now well overdue.{terms} Please "
+    "confirm in writing the date it will be paid. Further work is on hold until it is settled.",
+]
+
+
+def _template_reminder(invoice: dict, profile: dict, contact: str | None) -> str:
+    template = REMINDER_TEMPLATES[min(invoice["chase_count"], len(REMINDER_TEMPLATES) - 1)]
+    terms = invoice.get("payment_terms")
+    text = template.format(
+        number=invoice["number"],
+        amount=_money(invoice["amount"], invoice["currency"]),
+        due=str(invoice.get("due_at"))[:10],
+        terms=f" The agreed terms are {terms}." if terms else "",
+    )
+    name = profile.get("name")
+    return f"{greeting_line(contact)}\n\n{text}" + (f"\n\nThank you,\n{name}" if name else "")
+
+
 def chase_payment_for(invoice_id: str) -> dict:
     """Draft the next payment reminder for an overdue invoice and queue it
     for approval. Returns `{"action": "none", ...}` if there is nothing to
@@ -515,30 +547,39 @@ def chase_payment_for(invoice_id: str) -> dict:
         deal = _load_deal(conn, invoice["deal_id"], user_id)
         contact = _contact_name(conn, deal["thread_id"], user_id)
 
-    result = invoke_model(
-        Role.WRITER,
-        (
-            f"Freelancer: {profile.get('name')}\n"
-            f"How they write: {(profile.get('voice_samples') or ['(no samples)'])[0]}\n"
-            f"Client: {contact or '(name unknown)'}\n\n"
-            f"Invoice {invoice['number']} for "
-            f"{_money(invoice['amount'], invoice['currency'])}\n"
-            f"Work: {deal.get('intent') or 'the agreed work'}\n"
-            f"Due: {str(due_at)[:10]} -- {days_overdue} days overdue\n"
-            f"Terms: {invoice.get('payment_terms') or 'not stated'}\n"
-            f"Reminders already sent: {invoice['chase_count']}\n\n"
-            "Write the reminder."
-        ),
-        system_prompt=(
-            "You write payment reminders for a freelancer chasing an unpaid invoice. "
-            "Under 100 words. No grovelling, no apologising for asking to be paid, no "
-            "passive aggression. Reference the invoice number and the amount. Never "
-            "invent fees, interest or legal steps that aren't in the stated terms.\n\n"
-            f"{greeting_instruction(contact)}\n\n"
-            f"{stage}"
-        ),
-    )
-    body = apply_greeting(str(result), contact)
+    by_template = False
+    try:
+        result = invoke_model(
+            Role.WRITER,
+            (
+                f"Freelancer: {profile.get('name')}\n"
+                f"How they write: {(profile.get('voice_samples') or ['(no samples)'])[0]}\n"
+                f"Client: {contact or '(name unknown)'}\n\n"
+                f"Invoice {invoice['number']} for "
+                f"{_money(invoice['amount'], invoice['currency'])}\n"
+                f"Work: {deal.get('intent') or 'the agreed work'}\n"
+                f"Due: {str(due_at)[:10]} -- {days_overdue} days overdue\n"
+                f"Terms: {invoice.get('payment_terms') or 'not stated'}\n"
+                f"Reminders already sent: {invoice['chase_count']}\n\n"
+                "Write the reminder."
+            ),
+            system_prompt=(
+                "You write payment reminders for a freelancer chasing an unpaid invoice. "
+                "Under 100 words. No grovelling, no apologising for asking to be paid, no "
+                "passive aggression. Reference the invoice number and the amount. Never "
+                "invent fees, interest or legal steps that aren't in the stated terms.\n\n"
+                f"{greeting_instruction(contact)}\n\n"
+                f"{stage}"
+            ),
+        )
+        body = apply_greeting(str(result), contact)
+    except ProvidersUnavailable as exc:
+        # A short wait is worth it for a reminder in their own voice: the job
+        # comes back. A long one is not, and this needs no model to be true.
+        if long_wait(exc) is None:
+            raise
+        by_template, body = True, _template_reminder(invoice, profile, contact)
+        note("No model had room, so the standard reminder was used.", tool="chase_payment")
 
     try:
         with transaction() as conn:
@@ -554,6 +595,7 @@ def chase_payment_for(invoice_id: str) -> dict:
                 rationale=(
                     f"Invoice {invoice['number']} ({_money(invoice['amount'], invoice['currency'])}) "
                     f"is {days_overdue} days overdue; {invoice['chase_count']} reminder(s) already sent."
+                    + (" Standard wording, not written by AI: no model had room." if by_template else "")
                 ),
                 citations=[invoice_id],
                 state_diff={
@@ -568,6 +610,7 @@ def chase_payment_for(invoice_id: str) -> dict:
                 "invoice_id": invoice_id,
                 "days_overdue": days_overdue,
                 "body": body,
+                "written_by": "template" if by_template else "model",
             }
             save_result(conn, written)
     except UniqueViolation:

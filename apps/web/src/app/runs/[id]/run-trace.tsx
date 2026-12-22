@@ -18,10 +18,18 @@ const KIND: Record<string, { dot: string; label: string; weight: number }> = {
 /** "writer model · openai/gpt-oss-20b" -> "Writer model (gpt-oss-20b)".
  * More than one is listed when an answer had to be asked for again. */
 function modelLine(rationale: string | null): string | null {
-  const match = rationale?.match(/^(\w+) model · ([\w./:-]+(?:, [\w./:-]+)*)$/);
+  const match = rationale?.match(
+    /^(\w+) model · (cached )?([\w./:-]+(?:, [\w./:-]+)*)(?: · passed over (.+))?$/,
+  );
   if (!match) return null;
-  const models = match[2].split(", ").map((id) => id.slice(id.lastIndexOf("/") + 1)).join(", ");
-  return `${match[1].charAt(0).toUpperCase()}${match[1].slice(1)} model (${models})`;
+  const [, role, cached, served, passed] = match;
+  const short = (id: string) => id.slice(id.lastIndexOf("/") + 1);
+  const models = served.split(", ").map(short).join(", ");
+  const line = `${role.charAt(0).toUpperCase()}${role.slice(1)} model (${models})`;
+  if (cached) return `${line} · answered before, no request made`;
+  if (!passed) return line;
+  // "groq/openai/gpt-oss-20b (day's requests used up); gemini/…"
+  return `${line} · after ${passed.split("; ").map(short).join(", ")}`;
 }
 
 function describe(event: AgentEvent): { title: string; detail: string | null } {

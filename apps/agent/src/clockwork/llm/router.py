@@ -26,6 +26,22 @@ def estimate_tokens(messages: list[dict], tools: list[dict] | None) -> int:
     return 100 + len(json.dumps([messages, tools or []], ensure_ascii=False)) // 4
 
 
+def _plain(reason: str) -> str:
+    """A bucket's reason (db/021) as a person reads it in the run trace."""
+    for metric, words in (
+        ("requests_minute", "minute's requests"), ("tokens_minute", "minute's tokens"),
+        ("requests_day", "day's requests"), ("tokens_day", "day's tokens"),
+    ):
+        reason = reason.replace(metric, words)
+    return reason.replace(" spent", " used up")
+
+
+_FAILED = {
+    "limited": "rate limited", "too_large": "request too large", "down": "down",
+    "unusable": "not usable", "timeout": "no reply", "rejected": "refused it",
+}
+
+
 class Router:
     def __init__(
         self,
@@ -53,9 +69,11 @@ class Router:
         tokens = estimate_tokens(messages, tools) + self._expected_output
         waits: list[float] = []
         last_error: ProviderError | None = None
+        passed_over: list[str] = []
         for candidate in self.candidates:
             if candidate.provider in self._forced_429:
                 waits.append(DEFAULT_WAIT_SECONDS)
+                passed_over.append(f"{candidate.model_id} (turned off)")
                 continue
             grant = self._capacity.reserve(candidate.budget, tokens)
             if not grant.granted:
@@ -63,6 +81,7 @@ class Router:
                     "%s skipped: %s, %.1fs", candidate.model_id, grant.reason, grant.wait_seconds
                 )
                 waits.append(grant.wait_seconds)
+                passed_over.append(f"{candidate.model_id} ({_plain(grant.reason or 'no room')})")
                 continue
             # Anything but a ProviderError is a bug of ours and is raised. The
             # reservation is then left as spent, and refills with time.
@@ -77,14 +96,16 @@ class Router:
                 last_error = exc
                 if exc.kind == "limited":
                     waits.append(exc.retry_after)
+                passed_over.append(f"{candidate.model_id} ({_FAILED[exc.kind]})")
                 continue
             self._capacity.answered(candidate.budget, grant, reply)
-            return replace(reply, candidate=candidate)
+            return replace(reply, candidate=candidate, passed_over=tuple(passed_over))
 
         soonest = min(waits, default=math.inf)
         if soonest < math.inf:
             raise ProvidersUnavailable(
-                "every model provider for this call is out of capacity or down", soonest
+                "every model provider for this call is out of capacity or down", soonest,
+                tuple(passed_over),
             ) from last_error
         if last_error is not None:
             raise last_error

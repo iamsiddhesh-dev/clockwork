@@ -315,12 +315,17 @@ class ScoreTest(AsyncTest):
         self.assertEqual(self.calls, [5, 2, 2])
         self.assertEqual(self.result(run)["scored"], 7)
 
-    def test_a_spent_quota_finishes_with_what_there_is(self):
+    def test_a_spent_quota_keeps_what_it_got_and_waits_for_the_rest(self):
         limited = ProvidersUnavailable("slow down", retry_after=3600)
         run = self.score()
         with self.model(None, limited):
+            [report] = self.drain()
+            self.assertEqual((report["status"], self.scored()), ("queued", 7))
+            self.assertEqual(self.run_of(run)["status"], "running")
+            self.hurry()
             self.drain()
-        self.assertIn("Scored 5 against your profile, 2 failed", self.finished(run)["outcome"])
+        self.assertEqual(self.calls, [5, 2, 2])
+        self.assertEqual(self.finished(run)["outcome"], "Scored 7 against your profile")
 
     def test_the_last_attempt_keeps_what_it_got(self):
         run = self.score()

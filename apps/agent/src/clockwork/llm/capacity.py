@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 import psycopg
 
+from ..context import current_spending
 from ..db import as_service, connection
 from ..repo import llm as llm_repo
 from .client import REQUEST_TIMEOUT_SECONDS, Reply
@@ -16,6 +17,12 @@ from .errors import ProviderError
 from .providers import Budget
 
 logger = logging.getLogger("clockwork.llm")
+
+#: The share of a day's allowance each kind of work leaves behind, so that a
+#: scoring run cannot spend what a reply needs. Of a hundred requests a day, a
+#: check-in stops with 10 left (about three answers to a client) and bulk
+#: scoring with 30 (about ten). Choices, not measurements.
+KEEP_BACK = {"waiting": 0.0, "scheduled": 0.1, "batch": 0.3}
 
 #: Outages in a row that open the breaker. One is not enough: gemini answers
 #: 503 now and then in the middle of a run of good replies.
@@ -39,7 +46,7 @@ def reserve(budget: Budget, tokens: int) -> Grant:
     with as_service(), connection() as conn:
         row = llm_repo.reserve(
             conn, budget=budget.name, limits=budget.limits(), day_zone=budget.day_zone,
-            tokens=tokens, probe_seconds=PROBE_SECONDS,
+            tokens=tokens, probe_seconds=PROBE_SECONDS, keep=KEEP_BACK[current_spending()],
         )
     return Grant(tokens=tokens, **row)
 

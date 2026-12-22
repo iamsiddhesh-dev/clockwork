@@ -485,14 +485,15 @@ class ScheduledRunTest(LoopTest):
                 patch(REPLIER, writes):
             [report] = self.drain()
             self.assertEqual(report["status"], "queued")
-            self.assertEqual(self.runs()[0]["status"], "failed")
+            self.assertEqual(self.runs()[0]["status"], "running", "waiting, not failed")
             self.hurry()
             self.drain()
         [run] = self.runs()
         self.assertEqual((run["status"], run["outcome"]), ("completed", "Drafted a nudge."))
         self.assertEqual(len(model.requests), 3)
         self.assertEqual(status, ["running"])
-        self.assertEqual([s["seq"] for s in self.steps(run["id"])], [2000, 2001, 2002, 2003])
+        waited, *rest = [s["seq"] for s in self.steps(run["id"])]
+        self.assertEqual((waited, rest), (1000, [2000, 2001, 2002, 2003]))
 
     def test_a_worker_that_lost_the_run_does_not_close_it(self):
         def fails(*_, **__):

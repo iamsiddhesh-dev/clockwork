@@ -156,8 +156,11 @@ export async function readLinks(
     if (!result) return { form, note: "Still reading your links. Try again in a moment." };
     const merged = mergeImported(form, result.profile);
     const found = merged.portfolio.length;
+    const asIs = result.summarised === false
+      ? " No model had room to summarise them, so these are your repositories as they are."
+      : "";
     const note = result.read.length
-      ? `Read ${result.read.join(" and ")}${found ? ` · ${found} result${found === 1 ? "" : "s"} found` : ""}.`
+      ? `Read ${result.read.join(" and ")}${found ? ` · ${found} result${found === 1 ? "" : "s"} found` : ""}.${asIs}`
       : result.skipped[0] ?? "Couldn't read those links.";
     return { form: merged, note };
   } catch (err) {

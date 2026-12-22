@@ -93,6 +93,7 @@ def extract_requirements(thread_id: str) -> dict:
         Role.EXTRACTOR,
         f"Extract the client's requirements from this conversation:\n\n{transcript}",
         structured_output_model=ExtractedRequirements,
+        cache=True,
         system_prompt="You extract structured requirements from freelance client conversations.",
     )
     extracted: ExtractedRequirements = result.structured_output
@@ -126,6 +127,7 @@ def qualify_lead(deal_id: str) -> dict:
         Role.EXTRACTOR,
         f"Score this inbound lead for a freelancer:\n\n{transcript}",
         structured_output_model=LeadScore,
+        cache=True,
         system_prompt="You score inbound freelance leads as hot, warm, or cold.",
     )
     score: LeadScore = result.structured_output
