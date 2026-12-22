@@ -33,7 +33,17 @@ the difference is importing litellm. importing strands, about 3.6 s, happens ear
 - estimate against actual input tokens for the 12 tools: 1,745 against 1,187 (groq) and 1,567 (gemini).
 - a client's reply through the whole job, twice, each ending in one draft waiting for approval. in the first, groq's minute ran short after three requests and the run finished on gemini without a refusal. in the second groq was cut off after one request on purpose, and gemini carried on from its transcript.
 
+## on the hosted app
+`89a23be`, a few minutes after the deploy, `scripts/measure_hosted.py` with four chases (one short groq call each). all jobs succeeded on the first attempt.
+
+| chase, click to drafted | before (`docs/perf/idempotent-writes.md`) | after |
+|---|---|---|
+| first after a deploy | 7.5 s | 1.3 s |
+| the others, median | 1.98 s | 1.99 s |
+
+the first is one sample each, and this server had already been up for some minutes, though it had not called a model.
+
 ## not measured
-- the hosted app, where each round trip and cold start differ.
+- what counting costs on the hosted app, by itself.
 - gemini 3.5's limits. 15 a minute is assumed from 3.1.
 - whether openrouter counts a request it refuses.
