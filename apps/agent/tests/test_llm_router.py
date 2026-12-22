@@ -58,6 +58,20 @@ class RouterTest(unittest.TestCase):
             [FIRST, SECOND], expected_output=100, send=send, capacity=self.capacity, **kw
         )
 
+    def test_who_was_passed_over_and_why_goes_with_the_reply(self):
+        router = self.router(reply(), waits={"a": 30.0})
+        self.assertEqual(router.complete(HELLO).passed_over, ("groq/a (spent)",))
+        router = self.router(error("down"), reply())
+        self.assertEqual(router.complete(HELLO).passed_over, ("groq/a (down)",))
+
+    def test_who_was_passed_over_goes_with_the_refusal_too(self):
+        router = self.router(error("limited", 40), waits={"b": 30.0})
+        with self.assertRaises(ProvidersUnavailable) as raised:
+            router.complete(HELLO)
+        self.assertEqual(
+            raised.exception.passed_over, ("groq/a (rate limited)", "gemini/b (spent)")
+        )
+
     def test_the_first_with_room_answers(self):
         router = self.router(reply())
         answer = router.complete(HELLO)

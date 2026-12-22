@@ -32,6 +32,11 @@ TOOL_USE_BACKOFF_SECONDS = 2.0
 MAX_WAIT_SECONDS = 30.0
 
 
+#: A wait longer than this is not worth keeping a person for: work that has a
+#: stand-in that needs no model uses it (docs/adr/0013).
+SHORT_WAIT_SECONDS = 120.0
+
+
 def _chain(exc: BaseException):
     """Yield `exc` and everything it was raised from or while handling."""
     seen: set[int] = set()
@@ -48,6 +53,14 @@ def root_rate_limit_error(exc: BaseException) -> ProvidersUnavailable | None:
         if isinstance(item, ProvidersUnavailable):
             return item
     return None
+
+
+def long_wait(exc: BaseException) -> float | None:
+    """Seconds until a model has room, if that is too long to wait."""
+    limited = root_rate_limit_error(exc)
+    if limited is None or limited.retry_after <= SHORT_WAIT_SECONDS:
+        return None
+    return limited.retry_after
 
 
 def is_tool_use_failure(exc: BaseException) -> bool:

@@ -150,6 +150,8 @@ A 403 or 429 is recorded as "couldn't check", not "gone". Hacker News postings a
 
 **Model capacity.** What is left of each free allowance is in `llm_budget` and `llm_bucket`, shared by every instance. A call reserves its share first and settles up after (`docs/adr/0011-llm-gateway.md`). To see it: `select * from llm_bucket join llm_budget using (budget)`. `remaining` is as of `refilled_at`. Deleting a budget's row resets it. A new provider or model needs a `Budget` in `models.py`; leave a limit as `None` if it is not published.
 
+**When capacity runs low.** A `Kind` in `worker.py` says whose share of a day it spends (`spends`), and `capacity.KEEP_BACK` how much each share leaves behind. A `ProvidersUnavailable` costs a job no attempt for 48 hours. A stand-in that needs no model is used only when `retry.long_wait` says so, and says in what it writes that no model wrote it. `invoke_model(cache=True)` is for a question that only reads and has a schema (`docs/adr/0013-when-capacity-runs-low.md`).
+
 ## Code layout
 
 ```

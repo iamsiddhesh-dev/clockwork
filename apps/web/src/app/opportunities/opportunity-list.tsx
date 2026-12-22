@@ -578,6 +578,15 @@ export function OpportunityList({
                       <div className="cw-mono" style={{ marginTop: 8, fontSize: 11, color: "var(--quiet)" }}>
                         {STATUS_LABEL[opportunity.status]}
                       </div>
+                      {opportunity.fit_evidence?.method === "keywords" && (
+                        <div
+                          className="cw-mono"
+                          style={{ marginTop: 6, fontSize: 11, color: "var(--warn)" }}
+                          title="No model had room to read this one. The score counts the skills it names."
+                        >
+                          not AI-scored
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>

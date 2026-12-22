@@ -41,19 +41,26 @@ export function useWork(onError: (message: string) => void) {
       const signal = leaving.current?.signal;
       const say = (next: string) => setWorking((prev) => ({ ...prev, [key]: next }));
       say(line);
+      // What the run said when it stopped to wait for a model, which can be
+      // hours: a better thing to show than "still working on it".
+      let waiting: string | undefined;
       try {
         await work({
           say,
           signal,
-          follow: (runId, onEvent) =>
-            followResult(runId, {
+          follow: async <T,>(runId: string, onEvent?: (event: AgentEvent) => void) => {
+            const followed = await followResult<T>(runId, {
               signal,
               giveUpAfterMs: WAIT_MS,
               onEvent: (event) => {
-                if (event.kind === "error") say(runErrorText(event.rationale));
+                const wait = event.payload?.waiting;
+                if (typeof wait === "string") say((waiting = wait));
+                else if (event.kind === "error") say(runErrorText(event.rationale));
                 else onEvent?.(event);
               },
-            }),
+            });
+            return { ...followed, run: { ...followed.run, waiting } };
+          },
         });
       } catch (err) {
         if (!signal?.aborted) onError((err as Error).message);
@@ -74,13 +81,13 @@ export function useWork(onError: (message: string) => void) {
 /** What to say about a run that did not finish well, or has not finished:
  *  null for one that did, which the screen words itself. */
 export function unfinished(
-  run: AgentRun,
+  run: AgentRun & { waiting?: string },
   words: { failed: string; waiting: string },
 ): { failed: boolean; text: string } | null {
   if (run.status === "failed") {
     return { failed: true, text: `${words.failed} ${runErrorText(run.error)}` };
   }
-  if (run.status === "running") return { failed: false, text: words.waiting };
+  if (run.status === "running") return { failed: false, text: run.waiting ?? words.waiting };
   return null;
 }
 

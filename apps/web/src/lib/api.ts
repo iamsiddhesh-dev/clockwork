@@ -138,6 +138,8 @@ export type Profile = {
 
 export type ImportedProfileResult = {
   found: boolean;
+  /** False when no model had room and these are the repositories as they are. */
+  summarised?: boolean;
   read: string[];
   skipped: string[];
   profile: {
@@ -160,7 +162,12 @@ export type Opportunity = {
   posted_at: string | null;
   fit_score: number | null;
   fit_rationale: string | null;
-  fit_evidence: { evidence?: (string | EvidenceItem)[]; concerns?: string[] } | null;
+  fit_evidence: {
+    evidence?: (string | EvidenceItem)[];
+    concerns?: string[];
+    /** Set when no model gave the score: it counts shared skill names. */
+    method?: "keywords";
+  } | null;
   status: "new" | "scored" | "pitched" | "dismissed" | "converted";
   /** Whether the posting itself is still real. Checked with a plain HTTP
    *  request, not a browser -- see apps/agent/src/clockwork/sources/verify.py. */

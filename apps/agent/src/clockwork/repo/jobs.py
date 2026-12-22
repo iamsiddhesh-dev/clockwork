@@ -151,23 +151,34 @@ def fail(
     fence: int,
     error: str,
     retry_in_seconds: float | None,
+    spends_attempt: bool = True,
 ) -> str | None:
     """Record a failed attempt: back to the queue after `retry_in_seconds`,
     or dead when that is None or the attempts are used up. Returns the new
-    status, or None if the lease had been lost."""
+    status, or None if the lease had been lost.
+
+    Without `spends_attempt` the job is allowed one attempt more, so a wait
+    for something that is nobody's fault costs it none. `attempts` itself
+    only goes up: it is the fence."""
     row = conn.execute(
         """
         update job set
-            status = case when %(retry)s::float is not null and attempts < max_attempts
+            status = case when %(retry)s::float is not null
+                               and attempts < max_attempts + %(free)s
                           then 'queued' else 'dead' end,
+            max_attempts = max_attempts + %(free)s,
             run_after = now() + make_interval(secs => coalesce(%(retry)s::float, 0)),
-            finished_at = case when %(retry)s::float is not null and attempts < max_attempts
+            finished_at = case when %(retry)s::float is not null
+                                    and attempts < max_attempts + %(free)s
                                then null else now() end,
             lease_until = null, leased_by = null, last_error = %(error)s
         where id = %(id)s and user_id = %(user_id)s and status = 'leased' and attempts = %(fence)s
         returning status
         """,
-        {"retry": retry_in_seconds, "error": error, "id": job_id, "user_id": user_id, "fence": fence},
+        {
+            "retry": retry_in_seconds, "error": error, "id": job_id, "user_id": user_id,
+            "fence": fence, "free": 0 if spends_attempt else 1,
+        },
     ).fetchone()
     return row["status"] if row else None
 

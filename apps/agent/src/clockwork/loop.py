@@ -27,7 +27,7 @@ from uuid import uuid4
 from .audit import log_event
 from .context import next_event_seq
 from .db import transaction
-from .ledger import record_usage
+from .ledger import model_line, record_usage
 from .llm.client import Reply
 from .llm.router import Router
 from .models import Role
@@ -92,7 +92,7 @@ def _ask(
         runs.log_event(
             conn, run_id=steps.run_id, user_id=steps.user_id, seq=next_event_seq() or 0,
             kind="model_call", tool_name=None, payload={"step": len(steps.messages)},
-            rationale=f"{role.value} model · {reply.model_id}",
+            rationale=model_line(role, [reply]),
             latency_ms=int((time.monotonic() - started) * 1000),
             input_tokens=reply.input_tokens, output_tokens=reply.output_tokens, cost_usd=cost,
         )

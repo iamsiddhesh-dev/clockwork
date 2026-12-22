@@ -29,6 +29,7 @@ WITHOUT_USER_ID = {
     "jobs.forget_finished",
     "jobs.seconds_to_next",
     "idempotency.forget_expired",
+    "llm_cache.forget_expired",
     # The free model allowance, which every workspace spends.
     "llm.reserve",
     "llm.settle",

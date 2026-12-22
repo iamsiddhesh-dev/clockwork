@@ -28,12 +28,15 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 
 import httpx
 
 from .ledger import invoke_model
+from .llm.errors import ProvidersUnavailable
 from .models import Role
+from .retry import long_wait
 from .schemas import ImportedProfile
 from .sources.base import strip_html
 from .sources.verify import TIMEOUT_SECONDS, USER_AGENT
@@ -323,6 +326,12 @@ def split_highlight(line: str) -> dict:
     return {"title": title, "summary": text, "tags": []}
 
 
+def _languages(repos: list[dict]) -> list[str]:
+    """What the repositories are written in, most common first."""
+    counted = Counter(repo["tags"][0] for repo in repos if repo.get("tags"))
+    return [language for language, _ in counted.most_common()]
+
+
 def import_profile(
     *,
     github: str | None = None,
@@ -343,30 +352,39 @@ def import_profile(
             "profile": None,
         }
 
-    result = invoke_model(
-        Role.READER,
-        (
-            "Below is a freelancer's own material — their GitHub (repositories and "
-            "READMEs) and/or their portfolio site. Pull out how they would describe "
-            "themselves professionally, and the concrete results their work shows.\n\n"
-            f"{gathered.text()}"
-        ),
-        structured_output_model=ImportedProfile,
-        system_prompt=(
-            "You extract a freelancer's professional profile from material they wrote "
-            "themselves. Rules, in order of importance:\n"
-            "1. Never invent anything. If the material does not show a number, do not "
-            "produce one. An empty highlights list is a correct answer.\n"
-            "2. Keep real numbers exactly as written — a percentage, a user count, a "
-            "time saved. That number is the whole value of a highlight.\n"
-            "3. Skills means concrete technologies and disciplines. Not 'communication', "
-            "not 'problem solving'.\n"
-            "4. Plain language. No marketing voice, no 'passionate about'.\n"
-            "5. Start every highlight with where it came from: '[GitHub]' or '[Portfolio]'. "
-            "Prefer whichever source shows more concrete results."
-        ),
-    )
-    extracted: ImportedProfile = result.structured_output
+    summarised = True
+    try:
+        result = invoke_model(
+            Role.READER,
+            (
+                "Below is a freelancer's own material — their GitHub (repositories and "
+                "READMEs) and/or their portfolio site. Pull out how they would describe "
+                "themselves professionally, and the concrete results their work shows.\n\n"
+                f"{gathered.text()}"
+            ),
+            structured_output_model=ImportedProfile,
+            cache=True,
+            system_prompt=(
+                "You extract a freelancer's professional profile from material they wrote "
+                "themselves. Rules, in order of importance:\n"
+                "1. Never invent anything. If the material does not show a number, do not "
+                "produce one. An empty highlights list is a correct answer.\n"
+                "2. Keep real numbers exactly as written — a percentage, a user count, a "
+                "time saved. That number is the whole value of a highlight.\n"
+                "3. Skills means concrete technologies and disciplines. Not 'communication', "
+                "not 'problem solving'.\n"
+                "4. Plain language. No marketing voice, no 'passionate about'.\n"
+                "5. Start every highlight with where it came from: '[GitHub]' or '[Portfolio]'. "
+                "Prefer whichever source shows more concrete results."
+            ),
+        )
+        extracted: ImportedProfile = result.structured_output
+    except ProvidersUnavailable as exc:
+        # The repositories need no model to be listed. With nothing but a site
+        # or a CV there is nothing to show without one, so the job waits.
+        if long_wait(exc) is None or not gathered.items:
+            raise
+        summarised, extracted = False, ImportedProfile(skills=_languages(gathered.items))
 
     # Results the model found first, tagged with their source and linked
     # back to it; then the repositories themselves, which need no model at
@@ -384,6 +402,8 @@ def import_profile(
 
     return {
         "found": True,
+        #: False: no model had room, and these are the repositories as they are.
+        "summarised": summarised,
         "read": gathered.read,
         "skipped": gathered.skipped,
         "profile": {

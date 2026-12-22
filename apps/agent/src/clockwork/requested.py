@@ -21,20 +21,22 @@ from .db import connection
 from .importer import import_profile as read_links
 from .repo import NotFound, approvals, opportunities
 from .repo import runs as run_repo
-from .retry import root_rate_limit_error, transient_error
+from .retry import long_wait, root_rate_limit_error, transient_error
 from .runs import RunRecord
 from .sources import sync_sources as fetch_sources
 from .sources.checking import verify_opportunities
 from .tools.approvals import Refused
 from .tools.money import chase_payment_for, draft_quote_for
 from .tools.pitching import draft_pitch_for
-from .tools.sourcing import ProfileMissingError, choose_unscored, score_in_batches
+from .tools.sourcing import (
+    ProfileMissingError,
+    ai_scored,
+    choose_unscored,
+    score_by_keyword,
+    score_in_batches,
+)
 
 logger = logging.getLogger("clockwork.requested")
-
-#: A rate limit that clears within this is worth leaving the rest of a scoring
-#: run for. Past it (a spent daily quota), finish with what there is.
-LONGEST_WAIT_SECONDS = 120.0
 
 
 def _record(job: dict) -> RunRecord:
@@ -56,8 +58,9 @@ def chase_invoice(job: dict) -> dict:
     it finds the reminder it drafted waiting for approval and stops."""
     result = chase_payment_for(job["payload"]["invoice_id"])
     if result.get("action") == "chase_drafted":
+        stock = ", standard wording" if result.get("written_by") == "template" else ""
         outcome = (
-            f"Drafted a payment reminder ({result.get('days_overdue')} days overdue) "
+            f"Drafted a payment reminder ({result.get('days_overdue')} days overdue{stock}) "
             "— waiting for your approval"
         )
     else:
@@ -91,11 +94,11 @@ def verify_links(job: dict) -> dict:
 
 
 def _worth_another_attempt(job: dict, exc: Exception) -> bool:
-    passing = transient_error(exc)
-    if passing is None or job["attempts"] >= job["max_attempts"]:
-        return False
-    limited = root_rate_limit_error(passing)
-    return limited is None or limited.retry_after <= LONGEST_WAIT_SECONDS
+    # A wait for a model costs no attempt (worker.py), so it is always worth
+    # coming back from.
+    if root_rate_limit_error(exc) is not None:
+        return True
+    return transient_error(exc) is not None and job["attempts"] < job["max_attempts"]
 
 
 def score_opportunities(job: dict) -> dict:
@@ -105,6 +108,10 @@ def score_opportunities(job: dict) -> dict:
     time, each batch saved as it comes back. Run again, it takes the same
     choice and does what is still unscored, so no posting is paid for twice and
     a retry never picks a second lot.
+
+    If no model will have room for a while, what is left is placed by keyword
+    so the screen has an order to show, and the job waits (worker.py) to have a
+    model score it properly.
     """
     user_id, record = job["user_id"], _record(job)
     with connection() as conn:
@@ -116,7 +123,7 @@ def score_opportunities(job: dict) -> dict:
             return opportunities.by_ids(conn, ids, user_id=user_id)
 
     def unscored(rows: list[dict]) -> list[dict]:
-        return [r for r in rows if r["fit_score"] is None and r["status"] != "dismissed"]
+        return [r for r in rows if not ai_scored(r) and r["status"] != "dismissed"]
 
     try:
         if plan is None:
@@ -127,19 +134,30 @@ def score_opportunities(job: dict) -> dict:
         chosen: list[str] = plan["chosen"]
 
         def progress() -> None:
-            done = sum(r["fit_score"] is not None for r in chosen_rows(chosen))
+            done = sum(map(ai_scored, chosen_rows(chosen)))
             record.step(f"Scored {done} of {len(chosen)}")
 
-        score_in_batches(
-            unscored(chosen_rows(chosen)),
-            retry=lambda exc: _worth_another_attempt(job, exc),
-            after_batch=progress,
-        )
+        try:
+            score_in_batches(
+                unscored(chosen_rows(chosen)),
+                retry=lambda exc: _worth_another_attempt(job, exc),
+                after_batch=progress,
+            )
+        except Exception as exc:
+            # Only the ones with no score at all: a second wait changes nothing.
+            left = [r for r in unscored(chosen_rows(chosen)) if r["fit_score"] is None]
+            if long_wait(exc) is not None and left:
+                count = score_by_keyword(left)
+                record.step(
+                    f"Scored {_plural(count, 'posting')} by keyword only, not AI-scored: "
+                    "no model has room. They will be scored properly when one does."
+                )
+            raise
     except ProfileMissingError as exc:
         return _finish(job, str(exc), tool="score_fit")
 
     rows = chosen_rows(chosen)
-    scores = [r["fit_score"] for r in rows if r["fit_score"] is not None]
+    scores = [r["fit_score"] for r in rows if ai_scored(r)]
     result = {
         "scored": len(scores),
         "failed": len(unscored(rows)),
@@ -167,6 +185,8 @@ def import_profile(job: dict) -> dict:
     found = len((result.get("profile") or {}).get("highlights") or [])
     read = ", ".join(result.get("read") or []) or "nothing readable"
     outcome = f"Read {read} · {_plural(found, 'past result')} found"
+    if result.get("summarised") is False:
+        outcome += " · not summarised, no model had room"
     return _finish(job, outcome, tool="import_profile", result=result)
 
 

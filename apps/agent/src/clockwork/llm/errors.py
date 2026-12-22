@@ -36,9 +36,11 @@ class ProvidersUnavailable(Exception):
     """No provider for a role will take a call now. `retry_after` is how long
     until the first of them should."""
 
-    def __init__(self, message: str, retry_after: float):
+    def __init__(self, message: str, retry_after: float, passed_over: tuple[str, ...] = ()):
         super().__init__(message)
         self.retry_after = retry_after
+        #: Each candidate, with why it did not answer.
+        self.passed_over = passed_over
 
 
 class RequestTooLarge(Exception):

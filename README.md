@@ -73,6 +73,8 @@ The loop is about 150 lines of its own code, with no agent framework ([why](docs
 
 A provider without a key is skipped. What is left of each free allowance is counted in Postgres, so a call goes to a provider with room for it instead of finding out by being refused, and one that is down is left alone until a single test call gets through ([why](docs/adr/0011-llm-gateway.md)).
 
+When the allowance runs low, work nobody is waiting on stops first, and a job with no model to call waits for one instead of using up its retries. A payment reminder falls back to fixed wording and a fit score to keyword matching, each labelled as not written by AI. Replies, pitches and quotes wait ([why](docs/adr/0013-when-capacity-runs-low.md)).
+
 Costs are logged per run. A daily spend cap switches the orchestrator to the writer's cheaper models and records that in the trace. I planned to use Amazon Bedrock, but my AWS account's quota increase wasn't approved during the hackathon, so Clockwork runs on free tiers.
 
 ## Design choices

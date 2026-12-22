@@ -5,6 +5,7 @@ question to a model, which is what the tools ask; the agent's own replies are
 recorded by loop.py, with the step each one makes.
 """
 
+import hashlib
 import json
 import time
 from dataclasses import dataclass
@@ -17,9 +18,9 @@ from .context import current_run_id, current_user_id, next_event_seq
 from .db import Conn, connection
 from .llm import schema
 from .llm.client import Reply
-from .models import Role, get_model
+from .models import Role, available, get_model
 from .repo import ledger as ledger_repo
-from .repo import runs
+from .repo import llm_cache, runs
 from .repo import settings as setting_repo
 from .retry import call_with_retry
 
@@ -113,6 +114,47 @@ class Answer:
         return self.text
 
 
+def model_line(role: Role, replies: list[Reply]) -> str:
+    """For the run trace: who answered, and who was asked first and did not."""
+    served = ", ".join(dict.fromkeys(reply.model_id for reply in replies))
+    passed = "; ".join(dict.fromkeys(name for reply in replies for name in reply.passed_over))
+    return f"{role.value} model · {served}" + (f" · passed over {passed}" if passed else "")
+
+
+# ── answers already paid for ────────────────────────────────────────────
+
+#: A stored answer is used this long, then asked for again.
+CACHE_DAYS = 7
+
+
+def _cache_key(role: Role, messages: list[dict], wanted: type[BaseModel]) -> str:
+    """Everything that decides the answer but the model, which is checked
+    against the role's chain when looked up."""
+    asked = [role.value, messages, wanted.model_json_schema()]
+    return hashlib.sha256(json.dumps(asked, sort_keys=True).encode()).hexdigest()
+
+
+def _cached(user_id: str, run_id: str | None, role: Role, key: str,
+            wanted: type[BaseModel]) -> Answer | None:
+    with connection() as conn:
+        found = llm_cache.find(
+            conn, user_id=user_id, key=key,
+            model_ids=[c.model_id for c in available(role)], max_age_days=CACHE_DAYS,
+        )
+        if found is None:
+            return None
+        answer = Answer("", wanted.model_validate(found["answer"]))
+        seq = next_event_seq()
+        if run_id and seq is not None:
+            runs.log_event(
+                conn, run_id=run_id, user_id=user_id, seq=seq, kind="model_call",
+                tool_name=wanted.__name__, payload={},
+                rationale=f"{role.value} model · cached {found['model_id']}",
+                latency_ms=0, input_tokens=0, output_tokens=0, cost_usd=0,
+            )
+    return answer
+
+
 def _ask(model: Any, messages: list[dict], replies: list[Reply]) -> Answer:
     reply = call_with_retry(lambda: model.complete(messages))
     replies.append(reply)
@@ -157,10 +199,14 @@ def invoke_model(
     *,
     structured_output_model: type[BaseModel] | None = None,
     system_prompt: str | None = None,
+    cache: bool = False,
 ) -> Answer:
     """Ask one question under the given role, honouring the daily spend cap
     (orchestrator only) and recording usage to the ledger. This is the only
-    path tools should use to call a model -- never `get_model` directly."""
+    path tools should use to call a model -- never `get_model` directly.
+
+    With `cache`, for a question that only reads and has a schema: asked
+    before in this workspace, it is answered without a model."""
     user_id = current_user_id()
     run_id = current_run_id()
 
@@ -169,12 +215,25 @@ def invoke_model(
     messages = [{"role": "system", "content": system_prompt}] if system_prompt else []
     messages.append({"role": "user", "content": prompt})
 
+    key = None
+    if cache and structured_output_model is not None:
+        key = _cache_key(resolved_role, messages, structured_output_model)
+        if stored := _cached(user_id, run_id, resolved_role, key, structured_output_model):
+            return stored
+
     started = time.monotonic()
     replies: list[Reply] = []
     try:
         if structured_output_model is None:
             return _ask(model, messages, replies)
-        return _ask_for(structured_output_model, model, messages, replies)
+        answer = _ask_for(structured_output_model, model, messages, replies)
+        if key is not None:
+            with connection() as conn:
+                llm_cache.store(
+                    conn, user_id=user_id, key=key, model_id=replies[-1].model_id,
+                    answer=answer.structured_output.model_dump(mode="json"),
+                )
+        return answer
     finally:
         # Also when the answer was no use: the tokens were spent all the same,
         # and the ledger and the trace should both say so.
@@ -185,13 +244,12 @@ def invoke_model(
                 )
                 seq = next_event_seq()
                 if run_id and seq is not None:
-                    served = ", ".join(dict.fromkeys(reply.model_id for reply in replies))
                     runs.log_event(
                         conn, run_id=run_id, user_id=user_id, seq=seq, kind="model_call",
                         tool_name=(
                             structured_output_model.__name__ if structured_output_model else None
                         ),
-                        payload={}, rationale=f"{resolved_role.value} model · {served}",
+                        payload={}, rationale=model_line(resolved_role, replies),
                         latency_ms=int((time.monotonic() - started) * 1000),
                         input_tokens=sum(reply.input_tokens for reply in replies),
                         output_tokens=sum(reply.output_tokens for reply in replies),

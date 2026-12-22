@@ -63,9 +63,13 @@ def _mentions(text: str, term: str) -> bool:
     )
 
 
-def overlap(posting: dict, terms: list[str]) -> int:
+def matched(posting: dict, terms: list[str]) -> list[str]:
     text = f"{posting.get('title') or ''}\n{posting.get('body') or ''}".lower()
-    return sum(_mentions(text, term) for term in terms)
+    return [term for term in terms if _mentions(text, term)]
+
+
+def overlap(posting: dict, terms: list[str]) -> int:
+    return len(matched(posting, terms))
 
 
 def _money(digits: str, thousands: str | None) -> float:

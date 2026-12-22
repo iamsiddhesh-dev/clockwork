@@ -11,13 +11,15 @@ from ..db import Conn
 
 
 def reserve(
-    conn: Conn, *, budget: str, limits: dict, day_zone: str | None, tokens: int, probe_seconds: int
+    conn: Conn, *, budget: str, limits: dict, day_zone: str | None, tokens: int, probe_seconds: int,
+    keep: float = 0.0,
 ) -> dict:
-    """Take one request and `tokens`, or nothing.
+    """Take one request and `tokens`, or nothing, leaving the share `keep` of
+    each day's limit behind.
     Returns granted, wait_seconds, reason, probe."""
     row = conn.execute(
-        "select * from llm_reserve(%s, %s, %s, %s, %s)",
-        [budget, Jsonb(limits), day_zone, tokens, probe_seconds],
+        "select * from llm_reserve(%s, %s, %s, %s, %s, p_keep => %s)",
+        [budget, Jsonb(limits), day_zone, tokens, probe_seconds, keep],
     ).fetchone()
     assert row is not None
     return row

@@ -31,6 +31,11 @@ far, and the job is run again. So every kind must be safe to run again, which
 each handler says how it is. An agent run goes on from its last saved step
 (steps.py); the rest start from the top. See docs/adr/0008-job-queue.md.
 
+A job that found no model with room is not spending an attempt: it waits
+for as long as the providers say and goes again, for up to `DEFER_FOR`. Each
+kind also says whose share of a day's allowance it may eat into
+(llm/capacity.py). See docs/adr/0013-when-capacity-runs-low.md.
+
 A job queued by a route names the run the screen is following
 (`payload.run_id`, from `runs.queue_run`). Every attempt writes to that run.
 It closes in the transaction that closes the job, so the two always agree and
@@ -50,15 +55,17 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterator
 
 import psycopg
 
 from . import delivery, requested
 from .config import settings
-from .context import event_sequence, job_context, next_event_seq, run_context
+from .context import event_sequence, job_context, next_event_seq, run_context, spending
 from .db import Conn, as_service, as_user, close_pool, connection, listen, transaction
-from .repo import idempotency, jobs, runs
+from .ledger import CACHE_DAYS
+from .repo import idempotency, jobs, llm_cache, runs, steps
 from .retry import root_rate_limit_error, transient_error
 from .runs import record_step
 from .scheduler import run_task_job
@@ -76,6 +83,10 @@ POLL_SECONDS = 30.0
 #: each with jitter.
 BACKOFF_BASE_SECONDS = 10.0
 BACKOFF_CAP_SECONDS = 900.0
+#: How long after it was queued a job may go on waiting for a model without
+#: spending attempts. Two days see every daily allowance start again; past
+#: that something else is wrong.
+DEFER_FOR = timedelta(hours=48)
 #: Successful runs of a kind before its measured p95 replaces the guess.
 MIN_SAMPLES = 5
 #: The p95 is taken over this many of the kind's latest successful runs.
@@ -103,20 +114,29 @@ class Kind:
     #: Called in the transaction that makes the job dead, to record that on
     #: whatever else was waiting for it.
     gave_up: Callable[[Conn, dict, str], None] | None = None
+    #: Whose share of a day's model allowance it may use (llm/capacity.py).
+    #: Most jobs were asked for by someone watching.
+    spends: str = "waiting"
 
 
 KINDS: dict[str, Kind] = {
     # An agent run: several model calls and tools. Under Vercel's 300s.
-    "scheduled_run": Kind(run_task_job, expect_seconds=60, timeout_seconds=280),
+    "scheduled_run": Kind(
+        run_task_job, expect_seconds=60, timeout_seconds=280, spends="scheduled"
+    ),
     # One model call and a few reads.
-    "payment_check": Kind(run_task_job, expect_seconds=20, timeout_seconds=120),
+    "payment_check": Kind(
+        run_task_job, expect_seconds=20, timeout_seconds=120, spends="scheduled"
+    ),
     # The same work, asked for with "Chase now".
     "chase_invoice": Kind(requested.chase_invoice, expect_seconds=20, timeout_seconds=120),
     # The other buttons. Three job boards, then links checked a host at a time.
     "sync_sources": Kind(requested.sync_sources, expect_seconds=20, timeout_seconds=200),
     "verify_links": Kind(requested.verify_links, expect_seconds=40, timeout_seconds=240),
     # A model call per five postings, with a pause between them.
-    "score_opportunities": Kind(requested.score_opportunities, expect_seconds=60, timeout_seconds=280),
+    "score_opportunities": Kind(
+        requested.score_opportunities, expect_seconds=60, timeout_seconds=280, spends="batch"
+    ),
     "import_profile": Kind(requested.import_profile, expect_seconds=20, timeout_seconds=180),
     "draft_pitch": Kind(requested.draft_pitch, expect_seconds=20, timeout_seconds=120),
     "draft_quote": Kind(requested.draft_quote, expect_seconds=20, timeout_seconds=120),
@@ -225,6 +245,33 @@ def _record_failure(conn: Conn, job: dict, run_id: str, error: str, retry_in: fl
         runs.fail(conn, run_id, user_id=job["user_id"], error=error)
 
 
+def _span(seconds: float) -> str:
+    if seconds < 90:
+        return f"{seconds:.0f} seconds"
+    if seconds < 90 * 60:
+        return f"{seconds / 60:.0f} minutes"
+    return f"{seconds / 3600:.0f} hours"
+
+
+def _record_deferral(
+    conn: Conn, job: dict, run_id: str | None, passed_over: tuple[str, ...], retry_in: float
+) -> None:
+    """On the run: that it is waiting for a model, and for about how long."""
+    if run_id is None:
+        # A run the job opened itself (a check-in) was closed as failed on the
+        # way out. It has not failed: the next attempt carries it on.
+        run_id = steps.run_begun_by(conn, job["id"], user_id=job["user_id"])
+        if run_id is None:
+            return
+        runs.reopen(conn, run_id, user_id=job["user_id"])
+    waiting = f"No model has room right now. This carries on by itself in about {_span(retry_in)}."
+    tried = f" Tried: {'; '.join(passed_over)}." if passed_over else ""
+    record_step(
+        conn, run_id, user_id=job["user_id"], seq=next_event_seq() or 0,
+        text=waiting + tried, payload={"waiting": waiting},
+    )
+
+
 def run_one(job: dict) -> dict:
     """Run a leased job and close it. Returns what happened, for the caller."""
     kind = KINDS[job["kind"]]
@@ -232,22 +279,28 @@ def run_one(job: dict) -> dict:
     report = {"job_id": job["id"], "job_kind": job["kind"], "attempt": fence}
     started = time.monotonic()
     with as_user(user_id), job_context(job["id"], fence), _run_of(job) as run_id, \
-            _Lease(job, kind.timeout_seconds):
+            spending(kind.spends), _Lease(job, kind.timeout_seconds):
         try:
             result = kind.run(job)
         except Exception as exc:
             error = _error_text(exc)
             passing = transient_error(exc)
-            delay = None
+            delay, limited, deferred = None, None, False
             if passing is not None:
                 limited = root_rate_limit_error(passing)
                 delay = backoff_seconds(fence, at_least=limited.retry_after if limited else 0.0)
+                deferred = (
+                    limited is not None
+                    and datetime.now(timezone.utc) - datetime.fromisoformat(job["created_at"]) < DEFER_FOR
+                )
             with transaction() as conn:
                 status = jobs.fail(
                     conn, job["id"], user_id=user_id, fence=fence,
-                    error=error, retry_in_seconds=delay,
+                    error=error, retry_in_seconds=delay, spends_attempt=not deferred,
                 )
-                if run_id and status:
+                if limited and delay and deferred and status == "queued":
+                    _record_deferral(conn, job, run_id, limited.passed_over, delay)
+                elif run_id and status:
                     _record_failure(conn, job, run_id, error, delay if status == "queued" else None)
                 if status == "dead":
                     _gave_up(conn, job, error)
@@ -288,6 +341,7 @@ def _upkeep() -> tuple[int, int, dict[str, float]]:
         promoted = jobs.promote_due_tasks(conn)
         jobs.forget_finished(conn, days=KEEP_SUCCEEDED_DAYS)
         idempotency.forget_expired(conn)
+        llm_cache.forget_expired(conn, days=CACHE_DAYS)
         measured = jobs.durations(conn, kinds=list(KINDS), last=SAMPLE_RUNS)
     for job in reaped:
         logger.warning("job %s (%s): lease ran out, now %s", job["id"], job["kind"], job["status"])

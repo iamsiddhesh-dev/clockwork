@@ -85,6 +85,24 @@ def current_job() -> tuple[str, int] | None:
     return _job.get()
 
 
+#: Whose allowance the work being done may eat into (llm/capacity.py):
+#: "waiting" a person on a screen, "scheduled" a check-in, "batch" bulk work.
+_spending: ContextVar[str] = ContextVar("clockwork_spending", default="waiting")
+
+
+@contextmanager
+def spending(work: str):
+    token = _spending.set(work)
+    try:
+        yield
+    finally:
+        _spending.reset(token)
+
+
+def current_spending() -> str:
+    return _spending.get()
+
+
 def current_job_id() -> str | None:
     job = _job.get()
     return job[0] if job else None

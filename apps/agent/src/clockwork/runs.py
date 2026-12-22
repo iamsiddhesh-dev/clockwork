@@ -22,7 +22,14 @@ from typing import Any, Iterator
 from uuid import uuid4
 
 from .audit import log_event
-from .context import current_job_id, event_sequence, next_event_seq, run_context
+from .context import (
+    current_job_id,
+    current_run_id,
+    current_user_id,
+    event_sequence,
+    next_event_seq,
+    run_context,
+)
 from .db import Conn, connection
 from .repo import jobs, runs
 
@@ -47,6 +54,18 @@ class RunRecord:
             rationale=text,
             payload=payload,
         )
+
+
+def note(text: str, *, tool: str | None = None) -> None:
+    """A step on the run being worked on, for code that was not handed it.
+    Nothing when there is no run."""
+    run_id = current_run_id()
+    if run_id is None:
+        return
+    log_event(
+        run_id=run_id, user_id=current_user_id(), seq=next_event_seq() or 0,
+        kind="decision", tool_name=tool, rationale=text,
+    )
 
 
 def _error_text(exc: BaseException) -> str:
