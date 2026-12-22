@@ -252,14 +252,17 @@ def get(conn: Conn, job_id: str, *, user_id: str) -> dict | None:
     ).fetchone()
 
 
-def run_in_progress(conn: Conn, *, user_id: str, kind: str, trigger_ref: str) -> str | None:
-    """The run of a job of this kind, about this thing, that is not finished.
-    Hold a lock on the thing, or two callers can both find none."""
+def run_in_progress(
+    conn: Conn, *, user_id: str, kind: str, trigger_ref: str | None
+) -> str | None:
+    """The run of a job of this kind, about this thing (None: the workspace as
+    a whole), that is not finished. Hold a lock on the thing, or two callers
+    can both find none."""
     row = conn.execute(
         """
         select r.id from job j join agent_run r on r.job_id = j.id
         where j.user_id = %s and j.status in ('queued', 'leased') and j.kind = %s
-          and r.trigger_ref = %s and r.id::text = j.payload->>'run_id'
+          and r.trigger_ref is not distinct from %s and r.id::text = j.payload->>'run_id'
         limit 1
         """,
         [user_id, kind, trigger_ref],

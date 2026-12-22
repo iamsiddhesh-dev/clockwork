@@ -1,7 +1,7 @@
 """FastAPI app -- API + agent host.
 
 Routes:
-  POST  /runs                      -> run_agent(), returns run_id
+  POST  /runs                      -> 202 + a run: ask the agent
   GET   /runs                      -> list recent runs (Run Trace panel)
   POST  /accounts                  -> create a workspace (onboarding step 1)
   POST  /accounts/signin           -> find the workspace behind an email
@@ -10,12 +10,12 @@ Routes:
   GET   /runs/{id}/events?account= -> SSE stream of agent_event rows
   GET   /threads                   -> list threads (Threads view)
   GET   /threads/{id}              -> thread + messages + its deal
-  POST  /threads/{id}/messages     -> log a client's reply, fires a run
+  POST  /threads/{id}/messages     -> log a client's reply, 202 + a run
   GET   /search?q=                 -> one ranked list across every entity
   GET   /summary                   -> chrome poll: badge, spend, next wake
   GET   /overview                  -> everything the dashboard renders
   GET   /deals                     -> list deals (pipeline table)
-  POST  /deals/{id}/quote          -> price the deal, queue a send_quote
+  POST  /deals/{id}/quote          -> 202 + a run: price the deal
   GET   /quotes                    -> list quotes (Money screen)
   POST  /quotes/{id}/accepted      -> human records the client said yes
   POST  /quotes/{id}/declined      -> human records the client said no
@@ -30,7 +30,12 @@ Routes:
   POST  /approvals/{id}/reject     -> reject, no side effect
   GET   /intake/{id}               -> public: who this intake link reaches
   POST  /intake/{id}               -> public, no auth -- creates thread +
-                                       message, fires a run
+                                       message, 202 + a run
+  POST  /profile/import            -> 202 + a run: read GitHub and a site
+  POST  /opportunities/sync        -> 202 + a run: fetch the job boards
+  POST  /opportunities/verify      -> 202 + a run: check the links
+  POST  /opportunities/score       -> 202 + a run: score leads for fit
+  POST  /opportunities/{id}/pitch  -> 202 + a run: draft a pitch
   GET   /clock                     -> current virtual time
   POST  /clock/advance             -> demo control: fast-forward + drain
                                        any tasks that become due
@@ -45,8 +50,12 @@ No email is sent or received: approving a message records it as sent
 (see delivery.py), and a client's reply comes back in through
 POST /threads/{id}/messages or the public intake form.
 
-A `202` names a run (`run_id`) that a job is carrying on. Follow it on
-GET /runs/{id}/events, which ends with the finished run.
+No route waits for a model or anyone else's server. One that needs either
+answers `202` with a run (`run_id`) that a job is carrying on: follow it on
+GET /runs/{id}/events, which ends with the finished run. Its `outcome` says
+what came of it, and a step's `payload.result` holds what a screen shows.
+The one exception is /clock/advance, the demo's fast-forward, which runs the
+jobs it makes due before it answers.
 
 The routes that take `once` are one transaction each and accept an
 `Idempotency-Key` header: the same request sent again with the same key
@@ -73,19 +82,18 @@ no process outlives a request, pg_cron calls `POST /internal/worker/drain`.
 """
 
 import asyncio
+import hashlib
 import json
-import logging
 import time
 from contextlib import asynccontextmanager
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import clock, demo, worker
-from .agent import Trigger, run_agent
 from .auth import (
     Caller,
     cron_authorized,
@@ -101,7 +109,6 @@ from .context import run_context
 from .db import Conn, as_user, close_pool, connection, transaction
 from .executor import ACTION_VERBS, NotPending, approval_label, execute_approval
 from .idempotency import REPLAYED, Once, once
-from .importer import import_profile
 from .overview import overview as build_overview
 from .overview import summary as build_summary
 from .repo import (
@@ -118,15 +125,13 @@ from .repo import (
     threads,
 )
 from .repo import runs as run_repo
-from .runs import manual_run, queue_run, record_failure, record_step
+from .runs import queue_run, record_failure, record_step
 from .search import search as run_search
-from .sources import ensure_sources, sync_sources
-from .sources.checking import verify_opportunities
-from .tools.money import draft_quote_for, raise_invoice
-from .tools.pitching import draft_pitch_for
-from .tools.sourcing import ProfileMissingError, score_unscored
-
-logger = logging.getLogger("clockwork.api")
+from .sources import ensure_sources
+from .tools.approvals import Refused
+from .tools.money import check_quotable, raise_invoice
+from .tools.pitching import check_pitchable
+from .tools.sourcing import ProfileMissingError, require_profile
 
 
 @asynccontextmanager
@@ -195,6 +200,41 @@ def health() -> dict:
     return {"status": "ok"}
 
 
+# ── background work ─────────────────────────────────────────────────────
+
+
+def _queued(
+    conn: Conn,
+    *,
+    user_id: str,
+    kind: str,
+    label: str,
+    trigger_ref: str | None = None,
+    payload: dict[str, Any] | None = None,
+) -> dict:
+    """The run of the job doing this, queued now unless one is already under
+    way. Hold a lock on what it is about first, or two clicks queue one each."""
+    run_id = jobs.run_in_progress(
+        conn, user_id=user_id, kind=kind, trigger_ref=trigger_ref
+    ) or queue_run(
+        conn, user_id=user_id, kind=kind, label=label,
+        trigger_ref=trigger_ref, payload=payload or {},
+    )
+    return {"run_id": run_id}
+
+
+def _agent_job(
+    conn: Conn, *, user_id: str, trigger_type: str, trigger_ref: str | None, prompt: str
+) -> str:
+    """Queue the orchestrator. One job each time: every message is its own."""
+    return queue_run(
+        conn, user_id=user_id, kind="run_agent",
+        label="Reading a message" if trigger_type == "message" else "Working on it",
+        trigger_type=trigger_type, trigger_ref=trigger_ref,
+        payload={"trigger_type": trigger_type, "trigger_ref": trigger_ref, "prompt": prompt},
+    )
+
+
 # ── workspace ───────────────────────────────────────────────────────────
 
 
@@ -246,27 +286,24 @@ def delete_me(user_id: str = Depends(get_current_user_id)) -> dict:
 
 
 class RunRequest(BaseModel):
-    trigger_type: str = "manual"
+    trigger_type: Literal["message", "schedule", "manual"] = "manual"
     trigger_ref: str | None = None
     prompt: str
 
 
-@app.post("/runs")
-def create_run(req: RunRequest, user_id: str = Depends(get_current_user_id)) -> dict:
-    run = run_agent(
-        Trigger(
-            user_id=user_id,
-            trigger_type=req.trigger_type,  # type: ignore[arg-type]
-            trigger_ref=req.trigger_ref,
-            prompt=req.prompt,
-        )
-    )
-    return {
-        "id": run.id,
-        "status": run.status,
-        "outcome": run.outcome,
-        "total_cost_usd": run.total_cost_usd,
-    }
+@app.post("/runs", status_code=202)
+def create_run(
+    req: RunRequest, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
+    def act(conn: Conn) -> dict:
+        return {
+            "run_id": _agent_job(
+                conn, user_id=user_id, trigger_type=req.trigger_type,
+                trigger_ref=req.trigger_ref, prompt=req.prompt,
+            )
+        }
+
+    return once.do(act, status_code=202)
 
 
 @app.get("/runs")
@@ -399,26 +436,27 @@ class ImportRequest(BaseModel):
     resume_text: str | None = None
 
 
-@app.post("/profile/import")
+@app.post("/profile/import", status_code=202)
 def post_profile_import(
-    req: ImportRequest, user_id: str = Depends(get_current_user_id)
-) -> dict:
+    req: ImportRequest, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
     """Read a GitHub account, a portfolio site and a pasted CV into a
-    profile suggestion. Saves nothing -- the caller shows the result back
-    for confirmation first. See importer.py for what is and is not
-    actually fetchable."""
-    with manual_run(user_id, label="Read GitHub and portfolio") as run:
-        result = import_profile(
-            github=req.github,
-            website=req.website,
-            linkedin=req.linkedin,
-            resume_text=req.resume_text,
+    profile suggestion. Saves nothing: the run's last step holds it
+    (`payload.result`), and the caller shows it back for confirmation. See
+    importer.py for what is and is not actually fetchable."""
+    inputs = req.model_dump()
+    # The same links asked for again while being read follow the same run;
+    # different ones are a different read.
+    asked = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+
+    def act(conn: Conn) -> dict:
+        accounts.lock(conn, user_id=user_id)
+        return _queued(
+            conn, user_id=user_id, kind="import_profile", label="Read GitHub and portfolio",
+            trigger_ref=asked, payload={"inputs": inputs},
         )
-        found = len((result.get("profile") or {}).get("highlights") or [])
-        read = ", ".join(result.get("read") or []) or "nothing readable"
-        run.outcome = f"Read {read} · {found} past result{'' if found == 1 else 's'} found"
-        run.step(run.outcome, tool="import_profile", payload={"skipped": result.get("skipped")})
-        return result
+
+    return once.do(act, status_code=202)
 
 
 @app.get("/profile")
@@ -504,225 +542,94 @@ def list_sources(user_id: str = Depends(get_current_user_id)) -> list[dict]:
     return ensure_sources(user_id)
 
 
-@app.post("/opportunities/sync")
-def sync_opportunities(user_id: str = Depends(get_current_user_id)) -> dict:
-    """Pull every enabled feed and cache the results. Per-source result is
-    returned so a feed that errored is visible rather than silently
-    looking like 'no new leads'."""
-    with manual_run(user_id, label="Find leads") as run:
-        result = sync_sources(user_id)
-        per_source = " · ".join(
-            f"{s['kind']} {s.get('fetched', 0)}" if s.get("ok") else f"{s['kind']} failed"
-            for s in result.get("sources", [])
-        )
-        run.outcome = f"Found {result.get('total', 0)} postings ({per_source})"
-        run.step(run.outcome, tool="sync_sources")
-        return result
+def _for_workspace(
+    once: Once, user_id: str, *, kind: str, label: str, payload: dict | None = None,
+    check: Callable[[Conn], Any] = lambda conn: None,
+) -> Response:
+    """Queue work on the workspace as a whole. While a job of this kind is
+    under way, asking again answers with its run."""
+    def act(conn: Conn) -> dict:
+        accounts.lock(conn, user_id=user_id)
+        check(conn)
+        return _queued(conn, user_id=user_id, kind=kind, label=label, payload=payload)
+
+    return once.do(act, status_code=202)
+
+
+@app.post("/opportunities/sync", status_code=202)
+def sync_opportunities(
+    once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
+    """Pull every enabled feed and cache the results. The run's result says
+    what each source returned, so a feed that errored is visible rather than
+    silently looking like 'no new leads'."""
+    return _for_workspace(once, user_id, kind="sync_sources", label="Find leads")
 
 
 class ScoreRequest(BaseModel):
-    limit: int = 10
+    limit: int = Field(10, ge=1, le=50)
 
 
-@app.post("/opportunities/score")
+@app.post("/opportunities/score", status_code=202)
 def score_opportunities(
-    req: ScoreRequest, user_id: str = Depends(get_current_user_id)
-) -> dict:
-    """Score a batch of unscored opportunities against the caller's
-    profile. Batched on purpose -- see score_unscored's docstring."""
-    with manual_run(user_id, label="Score opportunities") as run:
+    req: ScoreRequest, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
+    """Score a batch of unscored opportunities against the caller's profile.
+    Batched on purpose: see requested.score_opportunities."""
+    def has_profile(conn: Conn) -> None:
         try:
-            result = score_unscored(limit=req.limit)
+            require_profile(conn, user_id)
         except ProfileMissingError as exc:
             raise HTTPException(400, str(exc)) from exc
-        run.outcome = _scored_line(result)
-        run.step(run.outcome, tool="score_fit")
-        return result
+
+    return _for_workspace(
+        once, user_id, kind="score_opportunities", label="Score opportunities",
+        payload={"limit": req.limit}, check=has_profile,
+    )
 
 
 class VerifyRequest(BaseModel):
-    limit: int = 40
+    limit: int = Field(40, ge=1, le=100)
     force: bool = False
 
 
-@app.post("/opportunities/verify")
-def verify_links(req: VerifyRequest, user_id: str = Depends(get_current_user_id)) -> dict:
+@app.post("/opportunities/verify", status_code=202)
+def verify_links(
+    req: VerifyRequest, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
     """Check that each sourced posting still resolves and is still open.
 
     Results are stored, not recomputed per page load -- a check is a
     round trip to someone else's server. See sources/verify.py for why
     this is plain HTTP and not a headless browser.
     """
-    with manual_run(user_id, label="Check links") as run:
-        result = verify_opportunities(user_id, limit=req.limit, force=req.force)
-        dead = result.get("gone", 0) + result.get("closed", 0)
-        run.outcome = (
-            f"Checked {result.get('checked', 0)} links — {result.get('live', 0)} live"
-            + (f", {dead} no longer open and set aside" if dead else "")
-        )
-        run.step(run.outcome, tool="verify_links")
-        return result
+    return _for_workspace(
+        once, user_id, kind="verify_links", label="Check links",
+        payload={"limit": req.limit, "force": req.force},
+    )
 
 
-@app.post("/opportunities/{opportunity_id}/pitch")
+@app.post("/opportunities/{opportunity_id}/pitch", status_code=202)
 def pitch_opportunity(
-    opportunity_id: str, user_id: str = Depends(get_current_user_id)
-) -> dict:
+    opportunity_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
     """Draft outbound outreach for one opportunity. Queues an approval --
     nothing is sent here."""
-    with manual_run(user_id, label="Draft a pitch", trigger_ref=opportunity_id) as run:
+    def act(conn: Conn) -> dict:
         try:
-            result = draft_pitch_for(opportunity_id)
+            # Locked, so of two clicks at once the second sees the first's job.
+            opportunity = opportunities.lock(conn, opportunity_id, user_id=user_id)
+            check_pitchable(opportunity, profiles.get(conn, user_id=user_id))
         except NotFound as exc:
-            raise HTTPException(404, str(exc)) from exc
-        except ValueError as exc:
+            raise HTTPException(404, "opportunity not found") from exc
+        except Refused as exc:
             raise HTTPException(400, str(exc)) from exc
-        run.outcome = f"Drafted a pitch for {_opportunity_title(opportunity_id, user_id)} — waiting for your approval, nothing sent"
-        run.step(run.outcome, tool="draft_pitch", payload={"approval_id": result.get("approval_id")})
-        return result
-
-
-# ── run narration ───────────────────────────────────────────────────────
-#
-# One line per step, for the Run Trace and the Runs list. Written as what
-# happened, not as function names -- the trace is read by the person whose
-# work it is, and by judges who have never seen the code.
-
-
-def _scored_line(result: dict) -> str:
-    failed = result.get("failed", 0)
-    skipped = sum(result.get("skipped", {}).values())
-    line = f"Scored {result.get('scored', 0)} against your profile"
-    if failed:
-        line += f", {failed} failed (usually a rate limit)"
-    if skipped:
-        line += f", {skipped} set aside without a model call (no skill match, budget or dead link)"
-    return line
-
-
-def _opportunity_title(opportunity_id: str, user_id: str) -> str:
-    with connection() as conn:
-        row = opportunities.get(conn, opportunity_id, user_id=user_id)
-    title = row.get("title") if row else None
-    return f"“{title[:80]}”" if title else "this posting"
-
-
-class KickoffRequest(BaseModel):
-    score_limit: int = 6
-    # No pitch unless asked for. Someone who has just set up wants to look
-    # at their leads and choose; a pitch drafted on their behalf for a lead
-    # they may not want spends writer tokens on text most people reject.
-    pitch_top: int = 0
-
-
-@app.post("/kickoff")
-def kickoff(req: KickoffRequest, user_id: str = Depends(get_current_user_id)) -> dict:
-    """Everything a freshly-onboarded user should get without asking:
-    pull the feeds, score what came back against their new profile, and
-    draft a pitch for the best match.
-
-    Deliberately one call rather than making someone press three buttons
-    in order -- the product claim is an agent that does the work, and a
-    first run that ends in "here is outreach ready to send" demonstrates
-    that in a way a list of jobs behind two buttons does not.
-
-    Each stage degrades independently: sourcing can succeed while scoring
-    is rate-limited, and the response says exactly what happened at each
-    step rather than collapsing to a single success/failure.
-    """
-    # Stage failures are recorded here and returned, not raised. This used
-    # to promise independent stages while only the pitch step kept it: a
-    # failure while checking links or scoring discarded everything
-    # already done -- including the postings it had just fetched -- and
-    # answered a bare 500, which left a new user on a dead-end error screen
-    # with no idea which part broke. The full traceback goes to the log;
-    # the response names the exception so the screen can say something.
-    errors: dict[str, str] = {}
-
-    def failed(stage: str, exc: Exception) -> None:
-        logger.exception("kickoff stage %r failed for %s", stage, user_id)
-        errors[stage] = f"{type(exc).__name__}: {exc}"[:300]
-
-    with manual_run(user_id, label="Onboarding: find, check, score and pitch") as run:
-        sync = sync_sources(user_id)
-        per_source = " · ".join(
-            f"{s['kind']} {s.get('fetched', 0)}" if s.get("ok") else f"{s['kind']} failed"
-            for s in sync.get("sources", [])
-        )
-        run.step(f"Sourced {sync.get('total', 0)} postings ({per_source})", tool="sync_sources")
-
-        # Check the links before spending model calls on them. Scoring a
-        # posting that was filled last month costs real tokens to produce
-        # a number nobody should act on.
-        try:
-            links = verify_opportunities(user_id, limit=req.score_limit * 3)
-        except Exception as exc:
-            failed("links", exc)
-            links = {"checked": 0, "live": 0, "closed": 0, "gone": 0, "unreachable": 0, "skipped": 0}
-        dead = links.get("gone", 0) + links.get("closed", 0)
-        run.step(
-            f"Checked {links.get('checked', 0)} links — {links.get('live', 0)} live"
-            + (f", {dead} no longer open and excluded" if dead else ""),
-            tool="verify_links",
+        return _queued(
+            conn, user_id=user_id, kind="draft_pitch", label="Draft a pitch",
+            trigger_ref=opportunity_id, payload={"opportunity_id": opportunity_id},
         )
 
-        try:
-            scoring = score_unscored(limit=req.score_limit)
-        except ProfileMissingError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        except Exception as exc:
-            failed("scoring", exc)
-            scoring = {"scored": 0, "failed": 0}
-        run.step(_scored_line(scoring), tool="score_fit")
-
-        # Pitch only genuinely good matches. Drafting outreach for a
-        # 20/100 lead would be the exact generic spam this is supposed to
-        # replace, and it costs a model call to produce something the
-        # human should reject anyway.
-        try:
-            with connection() as conn:
-                best = opportunities.best_unpitched(
-                    conn, user_id=user_id, min_score=60, limit=max(0, req.pitch_top)
-                )
-        except Exception as exc:
-            failed("pitching", exc)
-            best = []
-
-        pitched, pitch_errors = [], []
-        for row in best:
-            try:
-                pitched.append(draft_pitch_for(row["id"]))
-                run.step(
-                    f"Drafted a pitch for {_opportunity_title(row['id'], user_id)} (fit {row['fit_score']}) "
-                    "— waiting for your approval, nothing sent",
-                    tool="draft_pitch",
-                )
-            except Exception as exc:
-                pitch_errors.append({"opportunity_id": row["id"], "error": str(exc)[:200]})
-        if not best:
-            run.step(
-                "No lead scored 60 or more, so no pitch was drafted — writing to a weak match is spam",
-                tool="draft_pitch",
-            )
-
-        run.outcome = (
-            f"Sourced {sync.get('total', 0)}, checked {links.get('checked', 0)}, "
-            f"scored {scoring['scored']}, pitched {len(pitched)}"
-        )
-        run_id = run.id
-
-    return {
-        "run_id": run_id,
-        "sourced": sync,
-        "links": links,
-        "scored": {"scored": scoring["scored"], "failed": scoring["failed"]},
-        "pitched": [
-            {"opportunity_id": p["opportunity_id"], "approval_id": p["approval_id"]}
-            for p in pitched
-        ],
-        "pitch_errors": pitch_errors,
-        "errors": errors,
-    }
+    return once.do(act, status_code=202)
 
 
 @app.post("/opportunities/{opportunity_id}/dismiss")
@@ -782,22 +689,25 @@ def list_deals(
     return paginate(deals.recently_updated, response, limit, offset, user_id=user_id)
 
 
-@app.post("/deals/{deal_id}/quote")
-def quote_deal(deal_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
+@app.post("/deals/{deal_id}/quote", status_code=202)
+def quote_deal(
+    deal_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
     """Price one deal. Queues a send_quote approval -- nothing is sent."""
-    with manual_run(user_id, label="Draft a quote", trigger_ref=deal_id) as run:
+    def act(conn: Conn) -> dict:
         try:
-            result = draft_quote_for(deal_id)
+            deals.lock(conn, deal_id, user_id=user_id)
+            check_quotable(conn, deal_id, user_id)
         except NotFound as exc:
-            raise HTTPException(404, str(exc)) from exc
-        except ValueError as exc:
+            raise HTTPException(404, "deal not found") from exc
+        except Refused as exc:
             raise HTTPException(400, str(exc)) from exc
-        run.outcome = (
-            f"Priced the deal at {result.get('currency', '')} {result.get('total')} "
-            "— quote waiting for your approval"
+        return _queued(
+            conn, user_id=user_id, kind="draft_quote", label="Draft a quote",
+            trigger_ref=deal_id, payload={"deal_id": deal_id},
         )
-        run.step(run.outcome, tool="draft_quote", payload={"approval_id": result.get("approval_id")})
-        return result
+
+    return once.do(act, status_code=202)
 
 
 # ── money ───────────────────────────────────────────────────────────────
@@ -941,13 +851,10 @@ def chase_invoice(
             invoices.lock(conn, invoice_id, user_id=user_id)
         except NotFound as exc:
             raise HTTPException(404, "invoice not found") from exc
-        run_id = jobs.run_in_progress(
-            conn, user_id=user_id, kind="chase_invoice", trigger_ref=invoice_id
-        ) or queue_run(
+        return _queued(
             conn, user_id=user_id, kind="chase_invoice", label="Chase a payment",
             trigger_ref=invoice_id, payload={"invoice_id": invoice_id},
         )
-        return {"run_id": run_id}
 
     return once.do(act, status_code=202)
 
@@ -1090,7 +997,7 @@ def intake_details(user_id: str = Depends(intake_workspace)) -> dict:
     return card
 
 
-@app.post("/intake/{user_id}")
+@app.post("/intake/{user_id}", status_code=202)
 def intake(req: IntakeRequest, user_id: str = Depends(intake_workspace)) -> dict:
     """Public, unauthenticated -- the point of a lead-capture form is
     that strangers can post to it.
@@ -1098,6 +1005,11 @@ def intake(req: IntakeRequest, user_id: str = Depends(intake_workspace)) -> dict
     The workspace id is checked first so a mistyped link fails as a clean
     404 rather than inserting orphan rows keyed to a workspace that does
     not exist.
+
+    The message and the job that will read it are saved together, and the
+    sender is answered at once. Whether the agent then manages is the
+    freelancer's business: a run that fails says so on their Runs screen, and
+    the conversation is waiting for them either way.
     """
     with transaction() as conn:
         thread_id = threads.create(
@@ -1111,79 +1023,58 @@ def intake(req: IntakeRequest, user_id: str = Depends(intake_workspace)) -> dict
             conn, thread_id, user_id=user_id, direction="inbound", body=req.message
         )
         deal_id = deals.create(conn, user_id=user_id, thread_id=thread_id, source="intake_form")
-
-    # The client's message is saved above, whatever happens next -- so the
-    # person who filled in the form is told it arrived even if the agent's
-    # own run fails. That run used to raise straight through to a 500, and
-    # a stranger sending a real enquiry saw an error for a message the
-    # freelancer had in fact received. The failure isn't hidden: run_agent
-    # has already recorded the run as failed with its reason, where the
-    # freelancer can see it, and the thread is waiting for them.
-    try:
-        run = run_agent(
-            Trigger(
-                user_id=user_id,
-                trigger_type="message",
-                trigger_ref=thread_id,
-                prompt=(
-                    f"A new inbound message just arrived on thread {thread_id} "
-                    f"(deal {deal_id}). Qualify the lead and draft a reply."
-                ),
-            )
+        run_id = _agent_job(
+            conn, user_id=user_id, trigger_type="message", trigger_ref=thread_id,
+            prompt=(
+                f"A new inbound message just arrived on thread {thread_id} "
+                f"(deal {deal_id}). Qualify the lead and draft a reply."
+            ),
         )
-    except Exception:
-        logger.exception("intake run failed for thread %s", thread_id)
-        return {"thread_id": thread_id, "deal_id": deal_id, "run_id": None, "run_status": "failed"}
 
-    return {"thread_id": thread_id, "deal_id": deal_id, "run_id": run.id, "run_status": run.status}
+    return {"thread_id": thread_id, "deal_id": deal_id, "run_id": run_id}
 
 
 class InboundMessage(BaseModel):
     body: str
 
 
-@app.post("/threads/{thread_id}/messages")
+@app.post("/threads/{thread_id}/messages", status_code=202)
 def log_inbound(
-    thread_id: str, req: InboundMessage, user_id: str = Depends(get_current_user_id)
-) -> dict:
+    thread_id: str,
+    req: InboundMessage,
+    once: Once = Depends(once),
+    user_id: str = Depends(get_current_user_id),
+) -> Response:
     """Record a client's answer on an existing conversation.
 
     Clockwork doesn't read anyone's inbox: a pitch goes out through the
     board or the address the freelancer applied with, so the answer lands
     there too. This is how it comes back in -- paste it, and the agent
     wakes on it exactly as it does for an intake message: qualify the
-    lead, then draft the next reply for approval. Saved first, so a failed
-    run never loses what the client wrote.
+    lead, then draft the next reply for approval. Saved with the job that
+    reads it, so a failed run never loses what the client wrote.
     """
     body = req.body.strip()
     if not body:
         raise HTTPException(422, "Paste the client's message first")
 
-    with transaction() as conn:
+    def act(conn: Conn) -> dict:
         try:
             threads.add_message(conn, thread_id, user_id=user_id, direction="inbound", body=body)
         except NotFound as exc:
             raise HTTPException(404, "thread not found") from exc
         deal_id = deals.for_thread(conn, thread_id, user_id=user_id)
-    deal_note = f" (deal {deal_id})" if deal_id else ""
-
-    try:
-        run = run_agent(
-            Trigger(
-                user_id=user_id,
-                trigger_type="message",
-                trigger_ref=thread_id,
-                prompt=(
-                    f"The client just replied on thread {thread_id}{deal_note}. "
-                    "Read the whole conversation, qualify the lead, and draft a reply."
-                ),
-            )
+        deal_note = f" (deal {deal_id})" if deal_id else ""
+        run_id = _agent_job(
+            conn, user_id=user_id, trigger_type="message", trigger_ref=thread_id,
+            prompt=(
+                f"The client just replied on thread {thread_id}{deal_note}. "
+                "Read the whole conversation, qualify the lead, and draft a reply."
+            ),
         )
-    except Exception:
-        logger.exception("reply run failed for thread %s", thread_id)
-        return {"thread_id": thread_id, "run_id": None, "run_status": "failed"}
+        return {"thread_id": thread_id, "run_id": run_id}
 
-    return {"thread_id": thread_id, "run_id": run.id, "run_status": run.status}
+    return once.do(act, status_code=202)
 
 
 # ── virtual clock ───────────────────────────────────────────────────────

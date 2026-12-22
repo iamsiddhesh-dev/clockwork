@@ -42,6 +42,28 @@ def add_message(conn: Conn, thread_id: str, *, user_id: str, direction: str, bod
     )
 
 
+def lock(conn: Conn, thread_id: str, *, user_id: str) -> None:
+    """Hold the conversation until the transaction ends."""
+    one(
+        conn,
+        "select id from thread where id = %(id)s and user_id = %(user_id)s for no key update",
+        {"id": thread_id, "user_id": user_id},
+        what="thread", row_id=thread_id,
+    )
+
+
+def find_message(
+    conn: Conn, thread_id: str, *, user_id: str, direction: str, body: str
+) -> dict | None:
+    return conn.execute(
+        """
+        select * from message
+        where thread_id = %s and user_id = %s and direction = %s and body = %s limit 1
+        """,
+        [thread_id, user_id, direction, body],
+    ).fetchone()
+
+
 def remove_message(conn: Conn, message_id: str, *, user_id: str) -> None:
     """Take back a message that was recorded but never went out."""
     conn.execute("delete from message where id = %s and user_id = %s", [message_id, user_id])

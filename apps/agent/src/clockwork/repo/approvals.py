@@ -164,6 +164,35 @@ def has_live_reminder(conn: Conn, *, user_id: str, invoice_id: str) -> bool:
     return row is not None
 
 
+def made_by_run(
+    conn: Conn, *, user_id: str, run_id: str, action_type: str, thread_id: str | None = None
+) -> dict | None:
+    """The card of this kind that a run has already queued, so a job that is
+    run again does not queue a second."""
+    return conn.execute(
+        """
+        select * from approval
+        where user_id = %(user_id)s and run_id = %(run_id)s and action_type = %(action_type)s
+          and (%(thread_id)s::text is null or payload->>'thread_id' = %(thread_id)s::text)
+        order by created_at desc, id limit 1
+        """,
+        {"user_id": user_id, "run_id": run_id, "action_type": action_type, "thread_id": thread_id},
+    ).fetchone()
+
+
+def standing_pitch(conn: Conn, *, user_id: str, opportunity_id: str) -> dict | None:
+    """A pitch for this posting that was not turned down: waiting, approved or sent."""
+    return conn.execute(
+        """
+        select * from approval
+        where user_id = %s and action_type = 'send_pitch' and status <> 'rejected'
+          and payload->>'opportunity_id' = %s
+        order by created_at desc, id limit 1
+        """,
+        [user_id, opportunity_id],
+    ).fetchone()
+
+
 def has_pending_reply(conn: Conn, *, user_id: str, thread_id: str) -> bool:
     """Whether a reply drafted on this conversation is still waiting for a
     human decision."""

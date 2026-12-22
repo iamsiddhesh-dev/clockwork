@@ -22,9 +22,6 @@ SEND = "clockwork.delivery.send"
 
 
 class RequestedTest(ReadTest):
-    def drain(self) -> list[dict]:
-        return worker.drain(600, user_id=self.me).ran
-
     def hurry(self) -> None:
         """Skip the backoff a failed attempt waits out."""
         self.db.execute(

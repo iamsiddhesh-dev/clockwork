@@ -141,6 +141,18 @@ def thread_of(conn: Conn, opportunity_id: str, *, user_id: str) -> str | None:
     return row["thread_id"] if row else None
 
 
+def by_ids(conn: Conn, ids: list[str], *, user_id: str) -> list[dict]:
+    """In the order asked for. Ids that are gone are left out."""
+    return conn.execute(
+        """
+        select id, title, body, author, link_status, fit_score, status from opportunity
+        where user_id = %s and id = any(%s::uuid[])
+        order by array_position(%s::uuid[], id)
+        """,
+        [user_id, ids, ids],
+    ).fetchall()
+
+
 def unscored(conn: Conn, *, user_id: str, limit: int) -> list[dict]:
     """Newest first."""
     return conn.execute(

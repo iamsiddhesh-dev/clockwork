@@ -2,8 +2,20 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useState } from "react";
-import { api, type EvidenceItem, type Opportunity, type Source } from "@/lib/api";
+import { useCallback, useRef, useState } from "react";
+import {
+  api,
+  type EvidenceItem,
+  type Opportunity,
+  type Source,
+  type Accepted,
+  type AgentEvent,
+  type AgentRun,
+  type LinkCheckReport,
+  type ScoreReport,
+  type SyncReport,
+} from "@/lib/api";
+import { outcomeOf, unfinished, useWork } from "@/lib/use-work";
 import { formatDate } from "@/lib/format";
 import { accessToken } from "@/lib/account";
 import { Empty } from "@/components/ui";
@@ -112,9 +124,13 @@ export function OpportunityList({
   // place; navigating to change page would throw that away and re-run
   // the server render underneath it.
   const [page, setPage] = useState(1);
-  const [busy, setBusy] = useState<string | null>(null);
+  /** The page on screen, for a refresh that lands after it was changed. */
+  const shown = useRef(1);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Fetching, scoring, checking and writing under way, each with a word on
+   *  how it is going. */
+  const { working, track } = useWork(setError);
 
   const sourceKind = useCallback(
     (id: string | null) => sources.find((s) => s.id === id)?.kind ?? "",
@@ -148,6 +164,7 @@ export function OpportunityList({
         setItems(result.items);
         setTotal(result.total);
         setPage(want);
+        shown.current = want;
         // The header's counts are server-rendered from the whole
         // workspace, so they go stale whenever this changes the data.
         router.refresh();
@@ -157,25 +174,104 @@ export function OpportunityList({
     [pageSize, router],
   );
 
-  const refresh = useCallback(() => load(page), [load, page]);
+  const refresh = useCallback(() => load(shown.current), [load]);
 
-  const run = useCallback(
-    async (key: string, fn: (account: string) => Promise<string | null>) => {
-      setBusy(key);
-      setError(null);
+  /** Queue one piece of work, follow it, and re-read the list. `say` words a
+   *  run that finished; one that failed or is still going words itself. */
+  const start = useCallback(
+    <T,>(
+      key: string,
+      line: string,
+      queue: (token: string) => Promise<Accepted>,
+      words: { failed: string; waiting: string },
+      say: (run: AgentRun, result: T | null) => string,
+      onStep?: (event: AgentEvent, say: (line: string) => void) => void,
+    ) => {
       setNote(null);
-      try {
-        const message = await fn(await accessToken());
-        if (message) setNote(message);
+      setError(null);
+      return track(key, line, async (work) => {
+        const { run_id } = await queue(await accessToken());
+        const { run, result } = await work.follow<T>(run_id, (event) => onStep?.(event, work.say));
+        const trouble = unfinished(run, words);
+        if (trouble?.failed) setError(trouble.text);
+        else setNote(trouble?.text ?? say(run, result));
         await refresh();
-      } catch (err) {
-        setError((err as Error).message);
-      } finally {
-        setBusy(null);
-      }
+      });
     },
-    [refresh],
+    [refresh, track],
   );
+
+  const fetchLeads = () =>
+    start<SyncReport>(
+      "sync",
+      "Fetching…",
+      (token) => api.syncOpportunities(token),
+      { failed: "Couldn't fetch leads.", waiting: "Still fetching. New leads will show up here." },
+      (run, report) => {
+        if (!report) return outcomeOf(run);
+        // Report per source rather than a bare total: a feed that errored
+        // otherwise looks identical to one with nothing new.
+        const parts = report.sources.map((s) =>
+          s.ok
+            ? `${SOURCE_LABEL[s.kind] ?? s.kind} ${s.fetched}`
+            : `${SOURCE_LABEL[s.kind] ?? s.kind} failed`,
+        );
+        return `Fetched ${report.total} — ${parts.join(" · ")}`;
+      },
+    );
+
+  const scoreFit = () =>
+    start<ScoreReport>(
+      "score",
+      "Scoring…",
+      (token) => api.scoreOpportunities(token, 10),
+      { failed: "Couldn't score them.", waiting: "Still scoring. Scores will show up here." },
+      (run, report) => {
+        if (!report) return outcomeOf(run);
+        const skipped = Object.values(report.skipped).reduce((a, b) => a + b, 0);
+        const aside = skipped > 0 ? ` ${skipped} set aside: no skill match, budget or dead link.` : "";
+        return (
+          (report.failed > 0
+            ? `Scored ${report.scored}, ${report.failed} failed (usually a rate limit — try again).`
+            : `Scored ${report.scored}.`) + aside
+        );
+      },
+      (event, say) => {
+        // Each batch is saved as it comes back, so show it as it does.
+        if (event.kind === "decision" && event.rationale?.startsWith("Scored ")) {
+          say(`${event.rationale}…`);
+          void refresh();
+        }
+      },
+    );
+
+  const checkLinks = () =>
+    start<LinkCheckReport>(
+      "verify",
+      "Checking…",
+      (token) => api.verifyLinks(token, 40, true),
+      { failed: "Couldn't check the links.", waiting: "Still checking links." },
+      (run, report) => {
+        if (!report) return outcomeOf(run);
+        if (report.checked === 0) return "Every link was checked recently.";
+        const dead = report.gone + report.closed;
+        return dead > 0
+          ? `Checked ${report.checked} — ${report.live} live, ${dead} no longer open.`
+          : `Checked ${report.checked} — all still live.`;
+      },
+    );
+
+  const pitch = (id: string) =>
+    start(
+      `pitch-${id}`,
+      "Writing…",
+      (token) => api.pitchOpportunity(token, id),
+      {
+        failed: "Couldn't draft the pitch.",
+        waiting: "Still writing. The pitch will appear in the Approval Inbox.",
+      },
+      (run) => outcomeOf(run),
+    );
 
   async function handleDismiss(id: string) {
     // Optimistic: the card goes immediately, then the page is re-read so
@@ -204,27 +300,15 @@ export function OpportunityList({
       <div className="cw-row">
         <button
           className="cw-btn cw-btn-primary"
-          disabled={busy !== null}
-          onClick={() =>
-            run("sync", async (account) => {
-              const report = await api.syncOpportunities(account);
-              // Report per source rather than a bare total: a feed that
-              // errored otherwise looks identical to one with nothing new.
-              const parts = report.sources.map((s) =>
-                s.ok
-                  ? `${SOURCE_LABEL[s.kind] ?? s.kind} ${s.fetched}`
-                  : `${SOURCE_LABEL[s.kind] ?? s.kind} failed`,
-              );
-              return `Fetched ${report.total} — ${parts.join(" · ")}`;
-            })
-          }
+          disabled={working.sync !== undefined}
+          onClick={() => void fetchLeads()}
         >
-          {busy === "sync" ? "Fetching…" : "Fetch leads"}
+          {working.sync ?? "Fetch leads"}
         </button>
 
         <button
           className="cw-btn"
-          disabled={busy !== null || hasProfile === false || unscored === 0}
+          disabled={working.score !== undefined || hasProfile === false || unscored === 0}
           title={
             hasProfile === false
               ? "Fill in your profile first — scoring compares postings against it"
@@ -232,38 +316,18 @@ export function OpportunityList({
                 ? "Nothing left to score"
                 : undefined
           }
-          onClick={() =>
-            run("score", async (account) => {
-              const res = await api.scoreOpportunities(account, 10);
-              const skipped = Object.values(res.skipped ?? {}).reduce((a, b) => a + b, 0);
-              const aside = skipped > 0 ? ` ${skipped} set aside: no skill match, budget or dead link.` : "";
-              return (
-                (res.failed > 0
-                  ? `Scored ${res.scored}, ${res.failed} failed (usually a rate limit — try again).`
-                  : `Scored ${res.scored}.`) + aside
-              );
-            })
-          }
+          onClick={() => void scoreFit()}
         >
-          {busy === "score" ? "Scoring…" : `Score fit${unscored ? ` (${unscored} left)` : ""}`}
+          {working.score ?? `Score fit${unscored ? ` (${unscored} left)` : ""}`}
         </button>
 
         <button
           className="cw-btn"
-          disabled={busy !== null || total === 0}
+          disabled={working.verify !== undefined || total === 0}
           title="Check every posting still resolves and is still open"
-          onClick={() =>
-            run("verify", async (account) => {
-              const report = await api.verifyLinks(account, 40, true);
-              if (report.checked === 0) return "Every link was checked recently.";
-              const dead = report.gone + report.closed;
-              return dead > 0
-                ? `Checked ${report.checked} — ${report.live} live, ${dead} no longer open.`
-                : `Checked ${report.checked} — all still live.`;
-            })
-          }
+          onClick={() => void checkLinks()}
         >
-          {busy === "verify" ? "Checking…" : "Check links"}
+          {working.verify ?? "Check links"}
         </button>
 
         {note && <span style={{ fontSize: 12.5, color: "var(--dim)" }}>{note}</span>}
@@ -450,7 +514,7 @@ export function OpportunityList({
                       ) : (
                         <button
                           className="cw-btn cw-btn-sm cw-btn-primary"
-                          disabled={!canPitch || busy !== null}
+                          disabled={!canPitch || working[`pitch-${opportunity.id}`] !== undefined}
                           title={
                             link.dead
                               ? opportunity.link_note ??
@@ -461,14 +525,9 @@ export function OpportunityList({
                                   ? "Score it first, so the pitch has evidence to cite"
                                   : undefined
                           }
-                          onClick={() =>
-                            run(`pitch-${opportunity.id}`, async (account) => {
-                              await api.pitchOpportunity(account, opportunity.id);
-                              return "Pitch drafted — waiting in the Approval Inbox. Nothing was sent.";
-                            })
-                          }
+                          onClick={() => void pitch(opportunity.id)}
                         >
-                          {busy === `pitch-${opportunity.id}` ? "Writing…" : "Draft a pitch"}
+                          {working[`pitch-${opportunity.id}`] ?? "Draft a pitch"}
                         </button>
                       )}
 
@@ -531,7 +590,6 @@ export function OpportunityList({
         pageSize={pageSize}
         total={total}
         noun="posting"
-        busy={busy !== null}
         onPage={(n) => {
           void load(n);
           // A tall card list leaves you halfway down the previous page

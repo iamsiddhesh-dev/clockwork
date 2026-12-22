@@ -3,15 +3,17 @@ drafted -> appears in the Approval Inbox. All hit real Postgres; no mocked
 data.
 """
 
+from contextlib import nullcontext
+
 from strands import tool
 
-from ..context import current_user_id
-from ..db import connection, transaction
+from ..context import current_run_id, current_user_id
+from ..db import Conn, connection, transaction
 from ..greeting import apply_greeting, greeting_instruction, thread_greeting_source
 from ..ids import clean_id
 from ..ledger import invoke_model
 from ..models import Role
-from ..repo import NotFound, deals, profiles, threads
+from ..repo import NotFound, approvals, deals, profiles, threads
 from ..schemas import ExtractedRequirements, LeadScore
 from .approvals import create_approval
 from .scheduling import write_task
@@ -78,8 +80,13 @@ def log_message(thread_id: str, direction: str, body: str) -> dict:
 
     try:
         with connection() as conn:
-            message = threads.add_message(
-                conn, thread_id, user_id=current_user_id(), direction=direction, body=body
+            user_id = current_user_id()
+            # A run that is tried again must not log the same message twice.
+            message = current_run_id() and threads.find_message(
+                conn, thread_id, user_id=user_id, direction=direction, body=body
+            )
+            message = message or threads.add_message(
+                conn, thread_id, user_id=user_id, direction=direction, body=body
             )
     except NotFound as exc:
         return {"status": "error", "content": [{"text": str(exc)}]}
@@ -157,6 +164,26 @@ def qualify_lead(deal_id: str) -> dict:
     return {"status": "success", "content": [{"json": score.model_dump()}]}
 
 
+def _drafted_already(thread_id: str, conn: Conn | None = None) -> dict | None:
+    """The answer for a reply this run has already drafted on this thread: an
+    earlier attempt's, or the model asking twice. One run, one card."""
+    run_id = current_run_id()
+    if run_id is None:
+        return None
+    with connection() if conn is None else nullcontext(conn) as open_conn:
+        card = approvals.made_by_run(
+            open_conn, user_id=current_user_id(), run_id=run_id,
+            action_type="send_email", thread_id=thread_id,
+        )
+    if card is None:
+        return None
+    body = card["payload"].get("body")
+    return {
+        "status": "success",
+        "content": [{"json": {"approval_id": card["id"], "queued": True, "body": body}}],
+    }
+
+
 @tool
 def draft_reply(thread_id: str) -> dict:
     """Draft a reply to the client, grounded in the freelancer's profile
@@ -173,6 +200,8 @@ def draft_reply(thread_id: str) -> dict:
         thread_id: The conversation to reply within.
     """
     thread_id = clean_id(thread_id)
+    if drafted := _drafted_already(thread_id):
+        return drafted
     thread = get_thread(thread_id)
     messages = thread["content"][0]["json"]["messages"]
     transcript = "\n".join(f"[{m['direction']}] {m['body']}" for m in messages)
@@ -202,6 +231,9 @@ def draft_reply(thread_id: str) -> dict:
 
     citations = [m["id"] for m in messages]
     with transaction() as conn:
+        threads.lock(conn, thread_id, user_id=current_user_id())
+        if drafted := _drafted_already(thread_id, conn):
+            return drafted
         approval_id = create_approval(
             conn,
             action_type="send_email",

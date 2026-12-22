@@ -21,7 +21,7 @@ from clockwork.sources.checking import verify_opportunities
 from clockwork.sources.verify import Verification
 from clockwork.tools.batch_a import get_thread, qualify_lead, recall
 from clockwork.tools.money import chase_payment_for
-from clockwork.tools.sourcing import ProfileMissingError, score_unscored
+from clockwork.tools.sourcing import ProfileMissingError, choose_unscored, score_in_batches
 from tests.integration.test_reads import ReadTest, ago, ahead
 
 
@@ -301,7 +301,7 @@ class SourcingTest(ReadTest):
     def test_scoring_saves_onto_the_posting(self):
         with as_user(self.me):
             with self.assertRaises(ProfileMissingError):
-                score_unscored()
+                choose_unscored(5)
         self.insert("profile", user_id=self.me, name="Dana", skills="{python}")
         opp = self.opportunity(self.me, title="python work", body="python contract")
         scores = BatchFitScores(scores=[PostingScore(
@@ -309,8 +309,9 @@ class SourcingTest(ReadTest):
         )])
         with patch("clockwork.tools.sourcing.invoke_model",
                    return_value=SimpleNamespace(structured_output=scores)), as_user(self.me):
-            result = score_unscored(limit=5)
-        self.assertEqual(result["scored"], 1, result)
+            rows, _ = choose_unscored(5)
+            score_in_batches(rows)
+        self.assertEqual([r["id"] for r in rows], [opp])
         row = self.row("opportunity", id=opp)
         self.assertEqual((row["fit_score"], row["status"]), (40, "scored"))
         self.assertEqual(row["fit_evidence"]["concerns"][0], "c")

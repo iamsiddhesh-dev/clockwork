@@ -41,7 +41,7 @@ from ..ledger import invoke_model
 from ..models import Role
 from ..repo import NotFound, approvals, deals, invoices, profiles, quotes, threads
 from ..schemas import QuoteDraft
-from .approvals import create_approval
+from .approvals import Refused, create_approval
 
 # How long a quote stands before it goes stale. Long enough not to feel
 # like pressure, short enough that a price from two months ago isn't
@@ -205,7 +205,7 @@ def _next_invoice_number(conn: Conn, user_id: str) -> str:
 def _refuse_second_quote(conn: Conn, deal_id: str, user_id: str) -> None:
     existing = quotes.open_for_deal(conn, deal_id, user_id=user_id)
     if existing:
-        raise ValueError(
+        raise Refused(
             f"deal {deal_id} already has a quote in status "
             f"{existing['status']!r} -- decide on that one before writing another."
         )
@@ -221,22 +221,28 @@ def _load_deal(conn: Conn, deal_id: str, user_id: str) -> dict:
 # ── quote ───────────────────────────────────────────────────────────────
 
 
+def check_quotable(conn: Conn, deal_id: str, user_id: str) -> tuple[dict, dict]:
+    """The deal and the profile to price it from, or why it cannot be quoted."""
+    deal = _load_deal(conn, deal_id, user_id)
+    profile = _load_profile(conn, user_id)
+    if not profile:
+        raise Refused(
+            "No profile yet -- a quote has to be priced off your real rates, so there is "
+            "nothing to base one on."
+        )
+    _refuse_second_quote(conn, deal_id, user_id)
+    return deal, profile
+
+
 def draft_quote_for(deal_id: str) -> dict:
     """Price one deal and queue the quote for approval. Nothing is sent."""
     deal_id = clean_id(deal_id)
     user_id = current_user_id()
 
     with connection() as conn:
-        deal = _load_deal(conn, deal_id, user_id)
-        profile = _load_profile(conn, user_id)
-        if not profile:
-            raise ValueError(
-                "No profile yet -- a quote has to be priced off your real rates, so there is "
-                "nothing to base one on."
-            )
         # Checked before paying for a model call, and again below once the
-        # deal is locked: two clicks can both get past this one.
-        _refuse_second_quote(conn, deal_id, user_id)
+        # deal is locked: two drafts can both get past this one.
+        deal, profile = check_quotable(conn, deal_id, user_id)
         contact = _contact_name(conn, deal["thread_id"], user_id)
         transcript = _transcript(conn, deal["thread_id"], user_id)
 

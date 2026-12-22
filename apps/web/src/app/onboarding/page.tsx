@@ -19,7 +19,7 @@ export default async function OnboardingPage() {
 
   // Someone who has already set up is not a new user and must not be
   // asked to set up again -- finishing this flow a second time re-runs
-  // the whole kickoff against a workspace that already has leads in it.
+  // the whole setup against a workspace that already has leads in it.
   // Editing an existing profile lives in Settings, which is where the
   // rest of the workspace's knobs are.
   if (profile?.name) redirect("/overview");

@@ -1,6 +1,8 @@
 """Continue the demo flow: approve drafts, quote, accept, invoice, chase after +7 days.
 
     CLOCKWORK_TOKEN=<access token> python scripts/demo_money.py <deal_id>
+
+The quote and the deliveries are background jobs, so a worker must be running.
 """
 
 from __future__ import annotations
@@ -9,7 +11,7 @@ import sys
 import time
 
 import httpx
-from session import anonymous_sign_in
+from session import anonymous_sign_in, wait_for_run
 
 
 def main() -> int:
@@ -30,7 +32,8 @@ def main() -> int:
 
         approve_pending()
         if not c.get("/quotes").json():
-            step("draft quote", "POST", f"/deals/{deal}/quote", json={})
+            run = wait_for_run(c, step("draft quote", "POST", f"/deals/{deal}/quote", json={}))
+            print(f"    {run['status']}: {run['outcome']}")
         approve_pending()
         quotes = step("quotes", "GET", "/quotes").json()
         if not quotes:

@@ -11,6 +11,10 @@ from ..db import Conn
 from ..repo import approvals
 
 
+class Refused(ValueError):
+    """A draft the rules say not to make: the reason, fit to show a person."""
+
+
 def create_approval(
     conn: Conn,
     *,

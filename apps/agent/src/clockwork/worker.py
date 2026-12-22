@@ -111,6 +111,16 @@ KINDS: dict[str, Kind] = {
     "payment_check": Kind(run_task_job, expect_seconds=20, timeout_seconds=120),
     # The same work, asked for with "Chase now".
     "chase_invoice": Kind(requested.chase_invoice, expect_seconds=20, timeout_seconds=120),
+    # The other buttons. Three job boards, then links checked a host at a time.
+    "sync_sources": Kind(requested.sync_sources, expect_seconds=20, timeout_seconds=200),
+    "verify_links": Kind(requested.verify_links, expect_seconds=40, timeout_seconds=240),
+    # A model call per five postings, with a pause between them.
+    "score_opportunities": Kind(requested.score_opportunities, expect_seconds=60, timeout_seconds=280),
+    "import_profile": Kind(requested.import_profile, expect_seconds=20, timeout_seconds=180),
+    "draft_pitch": Kind(requested.draft_pitch, expect_seconds=20, timeout_seconds=120),
+    "draft_quote": Kind(requested.draft_quote, expect_seconds=20, timeout_seconds=120),
+    # A message to answer: the same size of work as a scheduled run.
+    "run_agent": Kind(requested.agent_run, expect_seconds=60, timeout_seconds=280),
     # Two short transactions and whatever the transport takes.
     "deliver_letter": Kind(
         delivery.deliver, expect_seconds=5, timeout_seconds=60, gave_up=delivery.gave_up

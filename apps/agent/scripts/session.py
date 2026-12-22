@@ -49,6 +49,18 @@ def local_headers(user_id: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
 
+def wait_for_run(client: httpx.Client, response: httpx.Response, *, seconds: float = 300) -> dict:
+    """The finished run behind a 202, asking a running api until it is done."""
+    response.raise_for_status()
+    path = f"/runs/{response.json()['run_id']}"
+    deadline = time.monotonic() + seconds
+    while True:
+        run = client.get(path).json()
+        if run["status"] != "running" or time.monotonic() > deadline:
+            return run
+        time.sleep(1)
+
+
 def anonymous_sign_in() -> tuple[str, str]:
     """(user id, access token)."""
     token = os.environ.get("CLOCKWORK_TOKEN")

@@ -5,37 +5,49 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api } from "@/lib/api";
 import { accessToken } from "@/lib/account";
+import { stepLabel } from "@/lib/humanize";
+import { outcomeOf, useWork } from "@/lib/use-work";
 
 /**
  * Where a client's answer comes back in.
  *
  * Clockwork doesn't read an inbox: replies reach the freelancer wherever
  * they applied from. Pasting one here saves it to the conversation and
- * wakes the agent to qualify the lead and draft the next reply.
+ * wakes the agent to qualify the lead and draft the next reply. The message
+ * is saved at once; the agent's run is followed from here.
  */
 export function ReplyBox({ threadId }: { threadId: string }) {
   const router = useRouter();
   const [body, setBody] = useState("");
-  const [state, setState] = useState<"idle" | "sending" | "done" | "failed">("idle");
+  const [done, setDone] = useState<{ tone: "ok" | "warn"; text: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { working, track } = useWork(setError);
+  const progress = working.reply;
+  const sending = progress !== undefined;
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!body.trim()) return;
-    setState("sending");
+    setDone(null);
     setError(null);
-    try {
-      const result = await api.logReply(await accessToken(), threadId, body);
+    await track("reply", "Saving…", async ({ follow, say }) => {
+      const { run_id } = await api.logReply(await accessToken(), threadId, body);
       setBody("");
-      setState(result.run_status === "completed" ? "done" : "failed");
+      say("Reading…");
       router.refresh();
-    } catch (err) {
-      setState("idle");
-      setError(err instanceof Error ? err.message : "Something went wrong");
-    }
+      const { run } = await follow(run_id, (event) => {
+        if (event.kind === "tool_result") say(`${stepLabel(event.tool_name)}…`);
+      });
+      if (run.status === "failed") {
+        setDone({ tone: "warn", text: "Saved, but the agent couldn’t draft a reply. See Runs." });
+      } else if (run.status === "running") {
+        setDone({ tone: "ok", text: "Saved. The agent is still on it; a draft will appear in Approvals." });
+      } else {
+        setDone({ tone: "ok", text: `Saved. ${outcomeOf(run)}` });
+      }
+      router.refresh();
+    });
   }
-
-  const sending = state === "sending";
 
   return (
     <form onSubmit={submit} className="cw-card" style={{ padding: 22 }}>
@@ -50,26 +62,22 @@ export function ReplyBox({ threadId }: { threadId: string }) {
         value={body}
         onChange={(e) => {
           setBody(e.target.value);
-          if (state !== "sending") setState("idle");
+          setDone(null);
         }}
         placeholder="Thanks for reaching out — can you do it in three weeks? Budget is around $4k."
         disabled={sending}
       />
       <div className="cw-row" style={{ marginTop: 14, gap: 12 }}>
         <button className="cw-btn cw-btn-primary" disabled={sending || !body.trim()}>
-          {sending ? "Reading…" : "Add reply"}
+          Add reply
         </button>
-        {sending && (
-          <span style={{ fontSize: 12.5, color: "var(--quiet)" }}>Usually under a minute.</span>
-        )}
-        {state === "done" && (
-          <span style={{ fontSize: 13, color: "var(--ok)" }}>
-            Saved. A draft reply is waiting in <Link href="/approvals">Approvals</Link>.
-          </span>
-        )}
-        {state === "failed" && (
-          <span style={{ fontSize: 13, color: "var(--warn)" }}>
-            Saved, but the agent couldn&rsquo;t draft a reply. See <Link href="/runs">Runs</Link>.
+        {sending && <span style={{ fontSize: 12.5, color: "var(--quiet)" }}>{progress}</span>}
+        {done && (
+          <span style={{ fontSize: 13, color: done.tone === "ok" ? "var(--ok)" : "var(--warn)" }}>
+            {done.text}{" "}
+            <Link href={done.tone === "ok" ? "/approvals" : "/runs"}>
+              {done.tone === "ok" ? "Open Approvals" : "Open Runs"}
+            </Link>
           </span>
         )}
         {error && <span style={{ fontSize: 13, color: "var(--bad)" }}>{error}</span>}

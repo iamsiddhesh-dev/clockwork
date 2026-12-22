@@ -21,6 +21,7 @@ from strands.hooks import (
     HookRegistry,
 )
 
+from .context import next_event_seq
 from .db import connection
 from .repo import runs
 
@@ -71,6 +72,10 @@ class AuditTrail(HookProvider):
         registry.add_callback(AfterInvocationEvent, self.on_done)
 
     def _next_seq(self) -> int:
+        # A job numbers its run's events itself, each attempt after the last.
+        numbered = next_event_seq()
+        if numbered is not None:
+            return numbered
         self.seq += 1
         return self.seq
 
