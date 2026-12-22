@@ -29,6 +29,7 @@ Three deliberate constraints run through all of it:
 import re
 from datetime import datetime, timedelta
 
+from psycopg.errors import UniqueViolation
 from strands import tool
 
 from ..clock import now as clock_now
@@ -357,68 +358,71 @@ def draft_quote(deal_id: str) -> dict:
 def draft_invoice_for(quote_id: str) -> dict:
     """Raise an invoice against an accepted quote and queue it for
     approval. Nothing is sent."""
-    quote_id = clean_id(quote_id)
-    user_id = current_user_id()
-
     with transaction() as conn:
-        profile = _load_profile(conn, user_id)
-        # Locked, so a second click waits and then finds the invoice below.
-        quote = quotes.lock(conn, quote_id, user_id=user_id)
+        return raise_invoice(conn, clean_id(quote_id))
 
-        # The hard guard. "The client sounded keen" is not acceptance, and an
-        # agent that infers it will eventually invoice someone who never
-        # agreed to anything.
-        if quote["status"] != "accepted":
-            raise ValueError(
-                f"quote {quote_id} is {quote['status']!r}, not 'accepted' -- an invoice can "
-                "only be raised once the client has actually accepted the quote, and that "
-                "acceptance has to be recorded by a human, not inferred from the thread."
-            )
 
-        existing = invoices.live_for_quote(conn, quote_id, user_id=user_id)
-        if existing:
-            raise ValueError(
-                f"quote {quote_id} was already invoiced as {existing['number']} "
-                f"(status {existing['status']!r})."
-            )
+def raise_invoice(conn: Conn, quote_id: str) -> dict:
+    """`draft_invoice_for`, in the caller's transaction."""
+    user_id = current_user_id()
+    profile = _load_profile(conn, user_id)
+    # Locked, so a second click waits and then finds the invoice below.
+    quote = quotes.lock(conn, quote_id, user_id=user_id)
 
-        terms = quote.get("payment_terms") or profile.get("payment_terms")
-        due_at = clock_now(user_id, conn) + timedelta(days=_terms_days(terms))
-        deal = deals.lock(conn, quote["deal_id"], user_id=user_id)
-        invoice = invoices.create(
-            conn,
-            user_id=user_id,
-            deal_id=quote["deal_id"],
-            quote_id=quote_id,
-            number=_next_invoice_number(conn, user_id),
-            currency=quote["currency"],
-            amount=quote["total"],
-            line_items=quote["line_items"],
-            payment_terms=terms,
-            due_at=due_at.isoformat(),
+    # The hard guard. "The client sounded keen" is not acceptance, and an
+    # agent that infers it will eventually invoice someone who never
+    # agreed to anything.
+    if quote["status"] != "accepted":
+        raise ValueError(
+            f"quote {quote_id} is {quote['status']!r}, not 'accepted' -- an invoice can "
+            "only be raised once the client has actually accepted the quote, and that "
+            "acceptance has to be recorded by a human, not inferred from the thread."
         )
-        body = render_invoice(invoice)
-        approval_id = create_approval(
-            conn,
-            action_type="send_invoice",
-            risk="high",
-            payload={
-                "invoice_id": invoice["id"],
-                "deal_id": quote["deal_id"],
-                "thread_id": deal["thread_id"],
-                "body": body,
-            },
-            rationale=(
-                f"The client accepted the quote for {_money(quote['total'], quote['currency'])}. "
-                f"Invoicing that amount, due {due_at.date().isoformat()} ({terms})."
-            ),
-            citations=[quote_id],
-            state_diff={
-                "invoice": invoice["number"],
-                "amount": _money(quote["total"], quote["currency"]),
-                "due_at": due_at.date().isoformat(),
-            },
+
+    existing = invoices.live_for_quote(conn, quote_id, user_id=user_id)
+    if existing:
+        raise ValueError(
+            f"quote {quote_id} was already invoiced as {existing['number']} "
+            f"(status {existing['status']!r})."
         )
+
+    terms = quote.get("payment_terms") or profile.get("payment_terms")
+    due_at = clock_now(user_id, conn) + timedelta(days=_terms_days(terms))
+    deal = deals.lock(conn, quote["deal_id"], user_id=user_id)
+    invoice = invoices.create(
+        conn,
+        user_id=user_id,
+        deal_id=quote["deal_id"],
+        quote_id=quote_id,
+        number=_next_invoice_number(conn, user_id),
+        currency=quote["currency"],
+        amount=quote["total"],
+        line_items=quote["line_items"],
+        payment_terms=terms,
+        due_at=due_at.isoformat(),
+    )
+    body = render_invoice(invoice)
+    approval_id = create_approval(
+        conn,
+        action_type="send_invoice",
+        risk="high",
+        payload={
+            "invoice_id": invoice["id"],
+            "deal_id": quote["deal_id"],
+            "thread_id": deal["thread_id"],
+            "body": body,
+        },
+        rationale=(
+            f"The client accepted the quote for {_money(quote['total'], quote['currency'])}. "
+            f"Invoicing that amount, due {due_at.date().isoformat()} ({terms})."
+        ),
+        citations=[quote_id],
+        state_diff={
+            "invoice": invoice["number"],
+            "amount": _money(quote["total"], quote["currency"]),
+            "due_at": due_at.date().isoformat(),
+        },
+    )
 
     return {
         "approval_id": approval_id,
@@ -495,16 +499,17 @@ def chase_payment_for(invoice_id: str) -> dict:
             "reason": f"invoice {invoice['number']} isn't due yet ({abs(days_overdue)} days to go)",
         }
 
+    already_waiting = {
+        "action": "none",
+        "reason": f"a reminder for invoice {invoice['number']} is already waiting for approval",
+    }
     stage = CHASE_LADDER[min(invoice["chase_count"], len(CHASE_LADDER) - 1)]
     with connection() as conn:
         # One reminder waiting for approval is enough. This is also what makes
         # a payment check safe to run again: a job whose worker died after
         # drafting finds the draft here and stops (scheduler.py).
-        if approvals.has_pending_reminder(conn, user_id=user_id, invoice_id=invoice_id):
-            return {
-                "action": "none",
-                "reason": f"a reminder for invoice {invoice['number']} is already waiting for approval",
-            }
+        if approvals.has_live_reminder(conn, user_id=user_id, invoice_id=invoice_id):
+            return already_waiting
         profile = _load_profile(conn, user_id)
         deal = _load_deal(conn, invoice["deal_id"], user_id)
         contact = _contact_name(conn, deal["thread_id"], user_id)
@@ -534,27 +539,32 @@ def chase_payment_for(invoice_id: str) -> dict:
     )
     body = apply_greeting(str(result), contact)
 
-    with connection() as conn:
-        approval_id = create_approval(
-            conn,
-            action_type="send_payment_chase",
-            risk="medium",
-            payload={
-                "invoice_id": invoice_id,
-                "thread_id": deal["thread_id"],
-                "body": body,
-            },
-            rationale=(
-                f"Invoice {invoice['number']} ({_money(invoice['amount'], invoice['currency'])}) "
-                f"is {days_overdue} days overdue; {invoice['chase_count']} reminder(s) already sent."
-            ),
-            citations=[invoice_id],
-            state_diff={
-                "invoice": invoice["number"],
-                "chase_count": f"{invoice['chase_count']} -> {invoice['chase_count'] + 1}",
-                "days_overdue": days_overdue,
-            },
-        )
+    try:
+        with connection() as conn:
+            approval_id = create_approval(
+                conn,
+                action_type="send_payment_chase",
+                risk="medium",
+                payload={
+                    "invoice_id": invoice_id,
+                    "thread_id": deal["thread_id"],
+                    "body": body,
+                },
+                rationale=(
+                    f"Invoice {invoice['number']} ({_money(invoice['amount'], invoice['currency'])}) "
+                    f"is {days_overdue} days overdue; {invoice['chase_count']} reminder(s) already sent."
+                ),
+                citations=[invoice_id],
+                state_diff={
+                    "invoice": invoice["number"],
+                    "chase_count": f"{invoice['chase_count']} -> {invoice['chase_count'] + 1}",
+                    "days_overdue": days_overdue,
+                },
+            )
+    except UniqueViolation:
+        # Someone else drafted one while the model wrote this: "Chase now" and
+        # a scheduled check can run at once. db/018 allows one live reminder.
+        return already_waiting
 
     return {
         "action": "chase_drafted",

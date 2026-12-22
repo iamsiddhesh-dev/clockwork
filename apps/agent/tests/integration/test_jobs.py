@@ -95,6 +95,25 @@ class LeaseTest(JobTest):
         self.assertEqual(self.get(theirs)["status"], "queued")
 
 
+class UrgentLaneTest(JobTest):
+    """The lane that takes only what a person is waiting for."""
+
+    def test_it_leaves_everything_else(self):
+        background, clicked = self.job(), self.job(priority=jobs.SOMEONE_IS_WAITING)
+        with self.handler(lambda j: {}):
+            done = worker.drain(60, max_priority=jobs.SOMEONE_IS_WAITING)
+        self.assertEqual([r["job_id"] for r in done.ran], [clicked])
+        self.assertEqual(self.get(background)["status"], "queued")
+
+    def test_it_does_not_spin_on_a_job_it_leaves(self):
+        self.job()
+        with self.handler(lambda j: {}):
+            self.assertEqual(worker._seconds_to_next_job(None), 0.0)  # by the database's clock
+            self.assertEqual(
+                worker._seconds_to_next_job(jobs.SOMEONE_IS_WAITING), worker.POLL_SECONDS
+            )
+
+
 class DrainTest(JobTest):
     def test_parallel_drains_run_every_job_exactly_once(self):
         made = {self.job(self.me if i % 2 else self.other) for i in range(40)}

@@ -9,6 +9,8 @@ One `drain(time_budget_s)`, three ways in:
 - `python -m clockwork.worker`, a long-running process (compose's `worker`
   service). It drains, then sleeps until a NOTIFY says a job was queued or
   its poll interval passes, whichever is first.
+  Two lanes drain side by side: one takes any job, the other only those a
+  person is waiting for, so a click never queues behind a minute-long run.
 - `/clock/advance`, which drains one workspace inside the request so the
   demo shows what fired.
 
@@ -27,6 +29,12 @@ attempt, goes to the dead letter list, where a person can retry it.
 Delivery is at least once: a worker that dies mid-job leaves its effects so
 far, and the next attempt starts from the top. So every kind must be safe to
 run again, which each handler says how it is. See docs/adr/0008-job-queue.md.
+
+A job queued by a route names the run the screen is following
+(`payload.run_id`, from `runs.queue_run`). Every attempt writes to that run.
+It closes in the transaction that closes the job, so the two always agree and
+a worker that lost its lease can close neither; while the job still has
+attempts left, the run stays open and says when it will be tried again.
 """
 
 from __future__ import annotations
@@ -39,17 +47,19 @@ import signal
 import socket
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Callable
+from typing import Callable, Iterator
 
 import psycopg
 
+from . import delivery, requested
 from .config import settings
-from .context import job_context
-from .db import as_service, as_user, close_pool, connection, listen
-from .repo import jobs
+from .context import event_sequence, job_context, next_event_seq, run_context
+from .db import Conn, as_service, as_user, close_pool, connection, listen, transaction
+from .repo import idempotency, jobs, runs
 from .retry import retry_after_seconds, root_rate_limit_error, transient_error
+from .runs import record_step
 from .scheduler import run_task_job
 
 logger = logging.getLogger("clockwork.worker")
@@ -75,6 +85,9 @@ KEEP_SUCCEEDED_DAYS = 14
 RETRY_ATTEMPTS = 3
 #: The channel db/017's trigger notifies.
 CHANNEL = "clockwork_job"
+#: Each attempt numbers its run's events from its own thousand, so a later
+#: attempt's always sort after an earlier one's (and the route's own, below).
+EVENTS_PER_ATTEMPT = 1000
 
 
 @dataclass(frozen=True)
@@ -86,6 +99,9 @@ class Kind:
     #: stops renewing, its lease runs out, and the job is taken over; the
     #: stuck run can then no longer close it.
     timeout_seconds: float
+    #: Called in the transaction that makes the job dead, to record that on
+    #: whatever else was waiting for it.
+    gave_up: Callable[[Conn, dict, str], None] | None = None
 
 
 KINDS: dict[str, Kind] = {
@@ -93,6 +109,12 @@ KINDS: dict[str, Kind] = {
     "scheduled_run": Kind(run_task_job, expect_seconds=60, timeout_seconds=280),
     # One model call and a few reads.
     "payment_check": Kind(run_task_job, expect_seconds=20, timeout_seconds=120),
+    # The same work, asked for with "Chase now".
+    "chase_invoice": Kind(requested.chase_invoice, expect_seconds=20, timeout_seconds=120),
+    # Two short transactions and whatever the transport takes.
+    "deliver_letter": Kind(
+        delivery.deliver, expect_seconds=5, timeout_seconds=60, gave_up=delivery.gave_up
+    ),
 }
 
 
@@ -163,13 +185,43 @@ class _Lease:
                 return
 
 
+@contextmanager
+def _run_of(job: dict) -> Iterator[str | None]:
+    """The run this job carries on, if a route opened one for it: model calls
+    and steps inside are recorded on it."""
+    run_id = job["payload"].get("run_id")
+    if run_id is None:
+        yield None
+        return
+    first = job["attempts"] * EVENTS_PER_ATTEMPT
+    with event_sequence(first), run_context(user_id=job["user_id"], run_id=run_id):
+        yield run_id
+
+
+def _gave_up(conn: Conn, job: dict, error: str) -> None:
+    kind = KINDS.get(job["kind"])
+    if kind and kind.gave_up:
+        kind.gave_up(conn, job, error)
+
+
+def _record_failure(conn: Conn, job: dict, run_id: str, error: str, retry_in: float | None) -> None:
+    """On the run being followed: why this attempt failed, and what is next."""
+    text = f"{error} — trying again in {retry_in:.0f}s" if retry_in is not None else error
+    record_step(
+        conn, run_id, user_id=job["user_id"], seq=next_event_seq() or 0, text=text, kind="error"
+    )
+    if retry_in is None:
+        runs.fail(conn, run_id, user_id=job["user_id"], error=error)
+
+
 def run_one(job: dict) -> dict:
     """Run a leased job and close it. Returns what happened, for the caller."""
     kind = KINDS[job["kind"]]
     user_id, fence = job["user_id"], job["attempts"]
     report = {"job_id": job["id"], "job_kind": job["kind"], "attempt": fence}
     started = time.monotonic()
-    with as_user(user_id), job_context(job["id"]), _Lease(job, kind.timeout_seconds):
+    with as_user(user_id), job_context(job["id"]), _run_of(job) as run_id, \
+            _Lease(job, kind.timeout_seconds):
         try:
             result = kind.run(job)
         except Exception as exc:
@@ -183,11 +235,15 @@ def run_one(job: dict) -> dict:
                     else 0.0
                 )
                 delay = backoff_seconds(fence, at_least=asked)
-            with connection() as conn:
+            with transaction() as conn:
                 status = jobs.fail(
                     conn, job["id"], user_id=user_id, fence=fence,
                     error=error, retry_in_seconds=delay,
                 )
+                if run_id and status:
+                    _record_failure(conn, job, run_id, error, delay if status == "queued" else None)
+                if status == "dead":
+                    _gave_up(conn, job, error)
             log = logger.warning if status == "queued" else logger.error
             log("job %s (%s) attempt %d failed, now %s: %s", job["id"], job["kind"], fence, status, error)
             return report | {
@@ -195,8 +251,10 @@ def run_one(job: dict) -> dict:
                 "error": error,
                 "retry_in_seconds": round(delay, 1) if status == "queued" and delay else None,
             }
-        with connection() as conn:
+        with transaction() as conn:
             held = jobs.succeed(conn, job["id"], user_id=user_id, fence=fence)
+            if held and run_id:
+                runs.complete(conn, run_id, user_id=user_id, outcome=result.get("outcome"))
     if not held:
         logger.warning("job %s finished after its lease was lost; its result was not recorded", job["id"])
     return result | report | {
@@ -205,12 +263,24 @@ def run_one(job: dict) -> dict:
     }
 
 
+def _reap(conn: Conn) -> list[dict]:
+    """In a transaction: a job made dead here has the same said about it as
+    one that failed."""
+    reaped = jobs.reap(conn)
+    for job in reaped:
+        if job["status"] == "dead":
+            _gave_up(conn, job, jobs.LEASE_EXPIRED)
+    return reaped
+
+
 def _upkeep() -> tuple[int, int, dict[str, float]]:
     """The cross-workspace part of a drain: reap, promote, forget, measure."""
+    with as_service(), transaction() as conn:
+        reaped = _reap(conn)
     with as_service(), connection() as conn:
-        reaped = jobs.reap(conn)
         promoted = jobs.promote_due_tasks(conn)
         jobs.forget_finished(conn, days=KEEP_SUCCEEDED_DAYS)
+        idempotency.forget_expired(conn)
         measured = jobs.durations(conn, kinds=list(KINDS), last=SAMPLE_RUNS)
     for job in reaped:
         logger.warning("job %s (%s): lease ran out, now %s", job["id"], job["kind"], job["status"])
@@ -218,15 +288,21 @@ def _upkeep() -> tuple[int, int, dict[str, float]]:
     return len(reaped), promoted, expected
 
 
-def _lease_next(kinds: list[str], worker: str, user_id: str | None) -> dict | None:
+def _lease_next(
+    kinds: list[str], worker: str, user_id: str | None, max_priority: int | None
+) -> dict | None:
     if user_id is None:
         # Any workspace's job: the one place a lease spans them.
         with as_service(), connection() as conn:
-            leased = jobs.lease(conn, kinds=kinds, worker=worker, lease_seconds=LEASE_SECONDS)
+            leased = jobs.lease(
+                conn, kinds=kinds, worker=worker, lease_seconds=LEASE_SECONDS,
+                max_priority=max_priority,
+            )
     else:
         with as_user(user_id), connection() as conn:
             leased = jobs.lease(
-                conn, kinds=kinds, worker=worker, lease_seconds=LEASE_SECONDS, user_id=user_id
+                conn, kinds=kinds, worker=worker, lease_seconds=LEASE_SECONDS, user_id=user_id,
+                max_priority=max_priority,
             )
     return leased[0] if leased else None
 
@@ -237,10 +313,12 @@ def drain(
     user_id: str | None = None,
     worker: str | None = None,
     stop: threading.Event | None = None,
+    max_priority: int | None = None,
 ) -> Drained:
     """Run jobs until none is runnable, the budget would not fit the next
     one, or `stop` is set. With `user_id`, only that workspace's tasks and
-    jobs, as that workspace, judged by the kinds' expected durations."""
+    jobs, as that workspace, judged by the kinds' expected durations. With
+    `max_priority`, no job less urgent than that."""
     started = time.monotonic()
     worker = worker or worker_id()
     out = Drained()
@@ -248,8 +326,8 @@ def drain(
         out.reaped, out.promoted, expected = _upkeep()
     else:
         # Row level security keeps both to this workspace's rows.
-        with as_user(user_id), connection() as conn:
-            out.reaped = len(jobs.reap(conn))
+        with as_user(user_id), transaction() as conn:
+            out.reaped = len(_reap(conn))
             out.promoted = jobs.promote_due_tasks(conn, user_id=user_id)
         expected = {}
     while stop is None or not stop.is_set():
@@ -257,7 +335,7 @@ def drain(
         fitting = [k for k, spec in KINDS.items() if expected.get(k, spec.expect_seconds) <= remaining]
         if not fitting:
             break
-        job = _lease_next(fitting, worker, user_id)
+        job = _lease_next(fitting, worker, user_id, max_priority)
         if job is None:
             break
         out.ran.append(run_one(job))
@@ -280,12 +358,13 @@ def _listen() -> psycopg.Connection | None:
         return None
 
 
-def _seconds_to_next_job() -> float:
+def _seconds_to_next_job(max_priority: int | None) -> float:
+    # Only jobs this lane would take: one left for the other lane is due
+    # already, and waiting for it would be no wait at all, over and over.
     with as_service(), connection() as conn:
-        at = jobs.next_run_after(conn)
-    if at is None:
+        wait = jobs.seconds_to_next(conn, kinds=list(KINDS), max_priority=max_priority)
+    if wait is None:
         return POLL_SECONDS
-    wait = (datetime.fromisoformat(at) - datetime.now(timezone.utc)).total_seconds()
     return max(0.0, min(POLL_SECONDS, wait))
 
 
@@ -307,6 +386,27 @@ def _wait(listener: psycopg.Connection | None, seconds: float, stop: threading.E
     return listener
 
 
+def _lane(name: str, stop: threading.Event, max_priority: int | None) -> None:
+    """Drain, sleep until there may be more, and again until `stop`."""
+    listener: psycopg.Connection | None = None
+    while not stop.is_set():
+        try:
+            if listener is None:
+                listener = _listen()
+            done = drain(math.inf, worker=name, stop=stop, max_priority=max_priority)
+            if done.ran or done.reaped or done.promoted:
+                logger.info(
+                    "%s ran %d job(s), reaped %d, promoted %d task(s)",
+                    name, len(done.ran), done.reaped, done.promoted,
+                )
+            listener = _wait(listener, _seconds_to_next_job(max_priority), stop)
+        except Exception:
+            logger.exception("%s: drain failed; trying again shortly", name)
+            stop.wait(5)
+    if listener is not None:
+        listener.close()
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     stop = threading.Event()
@@ -320,23 +420,12 @@ def main() -> None:
 
     me = worker_id()
     logger.info("worker %s started", me)
-    listener: psycopg.Connection | None = None
-    while not stop.is_set():
-        try:
-            if listener is None:
-                listener = _listen()
-            done = drain(math.inf, worker=me, stop=stop)
-            if done.ran or done.reaped or done.promoted:
-                logger.info(
-                    "ran %d job(s), reaped %d, promoted %d task(s)",
-                    len(done.ran), done.reaped, done.promoted,
-                )
-            listener = _wait(listener, _seconds_to_next_job(), stop)
-        except Exception:
-            logger.exception("drain failed; trying again shortly")
-            stop.wait(5)
-    if listener is not None:
-        listener.close()
+    urgent = threading.Thread(
+        target=_lane, args=(f"{me}:urgent", stop, jobs.SOMEONE_IS_WAITING), name="urgent"
+    )
+    urgent.start()
+    _lane(me, stop, None)
+    urgent.join()
     close_pool()
     logger.info("worker %s stopped", me)
 

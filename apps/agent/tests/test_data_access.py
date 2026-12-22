@@ -27,7 +27,8 @@ WITHOUT_USER_ID = {
     "jobs.reap",
     "jobs.durations",
     "jobs.forget_finished",
-    "jobs.next_run_after",
+    "jobs.seconds_to_next",
+    "idempotency.forget_expired",
 }
 
 #: The only functions that may run as the table owner, past row level

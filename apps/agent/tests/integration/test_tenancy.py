@@ -146,7 +146,7 @@ class CrossWorkspaceTest(DatabaseTest):
             ).fetchall()
             for table in (
                 "thread", "message", "deal", "opportunity", "quote", "invoice",
-                "approval", "task", "agent_run", "job",
+                "approval", "task", "agent_run", "job", "outbox",
             )
         }
 

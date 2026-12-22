@@ -108,6 +108,19 @@ def record_chase(conn: Conn, invoice_id: str, *, user_id: str) -> None:
     )
 
 
+def forget_chase(conn: Conn, invoice_id: str, *, user_id: str) -> None:
+    """Take back a counted reminder that never went out."""
+    one(
+        conn,
+        """
+        update invoice set chase_count = greatest(chase_count - 1, 0), updated_at = now()
+        where id = %(id)s and user_id = %(user_id)s returning id
+        """,
+        {"id": invoice_id, "user_id": user_id},
+        what="invoice", row_id=invoice_id,
+    )
+
+
 def get(conn: Conn, invoice_id: str, *, user_id: str) -> dict | None:
     return conn.execute(
         "select * from invoice where id = %s and user_id = %s", [invoice_id, user_id]

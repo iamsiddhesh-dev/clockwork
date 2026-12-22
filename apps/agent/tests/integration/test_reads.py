@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 from tests.integration.base import DatabaseTest
 
@@ -482,6 +483,14 @@ class SearchTest(ReadTest):
 
 
 class EventStreamTest(ReadTest):
+    def test_a_run_still_going_when_time_is_up_ends_without_one(self):
+        run = self.run_row(self.me, status="running")
+        self.event(self.me, run, seq=1, rationale="a")
+        with patch("clockwork.api.STREAM_SECONDS", 0.6):
+            response = self.call("GET", f"/runs/{run}/events")
+        self.assertIn('"rationale": "a"', response.text)
+        self.assertNotIn("event: run", response.text)
+
     def test_streams_a_finished_runs_events_in_order(self):
         run = self.run_row(self.me, status="completed")
         self.event(self.me, run, seq=2, rationale="b")
@@ -489,8 +498,11 @@ class EventStreamTest(ReadTest):
         response = self.call("GET", f"/runs/{run}/events")
         self.assertEqual(response.status_code, 200)
         lines = [line for line in response.text.splitlines() if line.startswith("data: ")]
-        self.assertEqual(len(lines), 2)
+        self.assertEqual(len(lines), 3)
         self.assertIn('"rationale": "a"', lines[0])
+        # and says it is over with the run itself
+        self.assertIn("event: run\ndata: ", response.text)
+        self.assertIn('"status": "completed"', lines[2])
         self.assertEqual(
             self.call("GET", f"/runs/{run}/events", user=self.other).status_code, 404
         )

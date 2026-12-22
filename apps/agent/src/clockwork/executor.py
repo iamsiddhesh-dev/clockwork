@@ -1,27 +1,26 @@
-"""Executes an approved action's real side effect.
+"""Carries out what a person approved.
 
 An approval-gated tool only ever queues an `approval` row -- it never
 performs the side effect itself. Once a human approves it (via the API),
-this module actually does the thing and flips the approval to `executed`.
+this module does.
 
-Everything an approval does happens in one transaction: the message, the
-quote or invoice, the deal, the next check-in, and the approval's own status.
-If any step fails none of it happened and the approval is still `pending`, so
-the same click can simply be tried again.
+Everything an approval changes happens in one transaction: the message, the
+quote or invoice, the deal, the next check-in, the approval's own status, the
+run that records it, and a letter in the outbox with the job that will
+deliver it. If any step fails none of it happened and the approval is still
+`pending`, so the same click can simply be tried again.
 
-No email is transmitted. `send_email` and `send_pitch` record the outbound
-message on the thread, so the loop (Approval Inbox -> "sent" -> thread
-updated -> follow-up) works end to end, and mark the approval executed with
-`delivered_via: "stub"`. The freelancer sends the message themselves, from
-the job board or their own inbox. Gmail's send scope needs a security
-review, which is why real delivery is not built.
+The approval is then `approved`, and becomes `executed` once its letter is
+delivered (delivery.py), or `failed` if it could not be. This is the only
+place that adds a letter, which is what makes the approval gate hold.
 """
 
 from datetime import datetime
 
 from .clock import now as clock_now
-from .db import Conn, transaction
-from .repo import approvals, deals, invoices, opportunities, quotes, threads
+from .db import Conn
+from .repo import approvals, deals, invoices, opportunities, outbox, quotes, runs, threads
+from .runs import queue_run, record_step
 from .tools.money import INVOICE_CHASE_INTERVAL_DAYS, QUOTE_CHASE_DAYS
 from .tools.scheduling import write_task
 
@@ -36,11 +35,10 @@ class NotPending(Exception):
 def _execute_send_email(conn: Conn, approval: dict) -> dict:
     payload = approval["payload"]
     thread_id = payload["thread_id"]
-    threads.add_message(
+    message = threads.add_message(
         conn, thread_id, user_id=approval["user_id"], direction="outbound", body=payload["body"]
     )
-    # Recorded, not transmitted -- see the module docstring.
-    return {"delivered_via": "stub", "thread_id": thread_id}
+    return {"message_id": message["id"], "thread_id": thread_id}
 
 
 def _execute_send_pitch(conn: Conn, approval: dict) -> dict:
@@ -70,7 +68,7 @@ def _execute_send_pitch(conn: Conn, approval: dict) -> dict:
         channel="outbound_pitch",
         contact_name=opp.get("author") or payload.get("opportunity_title"),
     )
-    threads.add_message(
+    message = threads.add_message(
         conn, thread_id, user_id=user_id, direction="outbound", body=payload["body"]
     )
     deal_id = deals.create(
@@ -82,9 +80,8 @@ def _execute_send_pitch(conn: Conn, approval: dict) -> dict:
     )
     opportunities.mark_converted(conn, opportunity_id, user_id=user_id, deal_id=deal_id)
 
-    # Recorded, not transmitted -- see the module docstring.
     return {
-        "delivered_via": "stub",
+        "message_id": message["id"],
         "thread_id": thread_id,
         "deal_id": deal_id,
         "opportunity_url": payload.get("opportunity_url"),
@@ -111,7 +108,7 @@ def _execute_send_quote(conn: Conn, approval: dict) -> dict:
     quote_id = payload["quote_id"]
 
     quotes.mark_sent(conn, quote_id, user_id=user_id)
-    threads.add_message(
+    message = threads.add_message(
         conn, payload["thread_id"], user_id=user_id, direction="outbound", body=payload["body"]
     )
     deals.mark_quoted(conn, payload["deal_id"], user_id=user_id, total=payload.get("total"))
@@ -129,7 +126,7 @@ def _execute_send_quote(conn: Conn, approval: dict) -> dict:
         ),
     )
 
-    return {"delivered_via": "stub", "quote_id": quote_id, "follow_up_task_id": task_id}
+    return {"message_id": message["id"], "quote_id": quote_id, "follow_up_task_id": task_id}
 
 
 def _execute_send_invoice(conn: Conn, approval: dict) -> dict:
@@ -147,7 +144,7 @@ def _execute_send_invoice(conn: Conn, approval: dict) -> dict:
     invoice_id = payload["invoice_id"]
 
     invoice = invoices.mark_sent(conn, invoice_id, user_id=user_id)
-    threads.add_message(
+    message = threads.add_message(
         conn, payload["thread_id"], user_id=user_id, direction="outbound", body=payload["body"]
     )
 
@@ -170,7 +167,7 @@ def _execute_send_invoice(conn: Conn, approval: dict) -> dict:
     )
 
     return {
-        "delivered_via": "stub",
+        "message_id": message["id"],
         "invoice_id": invoice_id,
         "number": invoice["number"],
         "chase_task_id": task_id,
@@ -206,7 +203,7 @@ def _execute_send_payment_chase(conn: Conn, approval: dict) -> dict:
         }
 
     invoices.record_chase(conn, invoice_id, user_id=user_id)
-    threads.add_message(
+    message = threads.add_message(
         conn, payload["thread_id"], user_id=user_id, direction="outbound", body=payload["body"]
     )
     task_id = write_task(
@@ -222,7 +219,7 @@ def _execute_send_payment_chase(conn: Conn, approval: dict) -> dict:
         ),
     )
 
-    return {"delivered_via": "stub", "invoice_id": invoice_id, "next_chase_task_id": task_id}
+    return {"message_id": message["id"], "invoice_id": invoice_id, "next_chase_task_id": task_id}
 
 
 EXECUTORS = {
@@ -234,21 +231,63 @@ EXECUTORS = {
 }
 
 
-def execute_approval(approval_id: str, *, user_id: str) -> dict:
-    """Approve a pending approval and do what it says, as one transaction.
+#: What each action is called, for the trace and the Runs list.
+ACTION_VERBS = {
+    "send_email": "Send a reply",
+    "send_pitch": "Send a pitch",
+    "send_quote": "Send a quote",
+    "send_invoice": "Send an invoice",
+    "send_payment_chase": "Send a payment reminder",
+}
 
-    Raises NotPending if it was decided in the meantime. Any other error
-    means nothing was written.
+
+def approval_label(action_type: str) -> str:
+    return f"You approved: {ACTION_VERBS.get(action_type, action_type)}"
+
+
+def _executed_line(action_type: str, result: dict) -> str:
+    """What approving actually changed, in plain words."""
+    if result.get("skipped"):
+        return str(result.get("reason") or "skipped, nothing sent")
+    return {
+        "send_pitch": "conversation opened, deal created, follow-up in 4 days",
+        "send_email": "reply recorded on the thread, follow-up scheduled",
+        "send_quote": "quote marked sent, deal moved to quoted, check-in in 5 days",
+        "send_invoice": "invoice marked sent, payment check scheduled for after it is due",
+        "send_payment_chase": "reminder recorded, next check in 7 days",
+    }.get(action_type, "done")
+
+
+def execute_approval(conn: Conn, approval: dict) -> dict:
+    """Do what a pending approval says, in the caller's transaction, which
+    holds a lock on it. Any error must undo the whole transaction.
+
+    Returns the approval's new status, what changed, and the run that records
+    the decision. It stays open until the letter is delivered.
     """
-    with transaction() as conn:
-        approval = approvals.lock(conn, approval_id, user_id=user_id)
-        if approval["status"] != "pending":
-            raise NotPending(approval["status"])
-        executor = EXECUTORS.get(approval["action_type"])
-        if executor is None:
-            raise ValueError(
-                f"no executor registered for action_type={approval['action_type']!r}"
-            )
-        result = executor(conn, approval)
+    user_id, approval_id, action = approval["user_id"], approval["id"], approval["action_type"]
+    executor = EXECUTORS.get(action)
+    if executor is None:
+        raise ValueError(f"no executor registered for action_type={action!r}")
+    result = executor(conn, approval)
+    outcome = f"{approval_label(action)} — {_executed_line(action, result)}"
+
+    if result.get("skipped"):
+        status = "executed"
         approvals.mark_executed(conn, approval_id, user_id=user_id)
-    return result
+        run_id = runs.start(conn, user_id=user_id, trigger_type="manual", trigger_ref=approval_id)
+    else:
+        status = "approved"
+        approvals.mark_approved(conn, approval_id, user_id=user_id)
+        letter_id = outbox.add(
+            conn, user_id=user_id, approval_id=approval_id, message_id=result["message_id"]
+        )
+        run_id = queue_run(
+            conn, user_id=user_id, kind="deliver_letter", label=outcome, trigger_ref=approval_id,
+            payload={"letter_id": letter_id}, idempotency_key=f"deliver:{approval_id}",
+        )
+    # A run of its own, so the decision shows up in Runs and on the Overview.
+    record_step(conn, run_id, user_id=user_id, seq=1, text=outcome, tool=action, payload={"result": result})
+    if result.get("skipped"):
+        runs.complete(conn, run_id, user_id=user_id, outcome=outcome)
+    return {"status": status, "run_id": run_id, "result": result}

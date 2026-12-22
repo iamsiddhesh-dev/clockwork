@@ -4,7 +4,10 @@
 
 Creates a throwaway workspace in whatever database the settings point at,
 runs each route against fresh rows, prints a table and deletes the workspace.
-No model calls.
+Every request carries an Idempotency-Key, as the web app's do. Then the jobs
+those requests queued are run one at a time, for what the worker's half costs.
+The one model call (chase now) is faked and answers at once, so its rows are
+what the work costs around the model.
 
 Round trips are counted as wire.py describes.
 """
@@ -14,6 +17,8 @@ from __future__ import annotations
 import argparse
 import statistics
 import time
+import uuid
+from unittest.mock import patch
 
 import psycopg
 from fastapi.testclient import TestClient
@@ -22,6 +27,7 @@ from rows import insert
 from session import local_headers
 from wire import RoundTrips
 
+from clockwork import worker
 from clockwork.api import app
 from clockwork.config import settings
 
@@ -58,10 +64,10 @@ def main() -> None:
         payload = {"quote_id": quote, "deal_id": deal, "thread_id": thread, "body": "x", "total": 100}
         return f"/approvals/{card('send_quote', **payload)}/approve"
 
-    def invoice(deal: str, status: str) -> str:
+    def invoice(deal: str, status: str, due_at: str = "2099-01-01T00:00:00Z") -> str:
         return add(
             "invoice", user_id=account, deal_id=deal, number=f"INV-{next(made)}", amount=100,
-            status=status, due_at="2099-01-01T00:00:00Z",
+            status=status, due_at=due_at,
         )
 
     def approve_invoice() -> str:
@@ -80,11 +86,17 @@ def main() -> None:
         _, deal = conversation()
         return f"/invoices/{invoice(deal, 'sent')}/paid"
 
-    flows = [approve_reply, approve_quote, approve_invoice, reject, accept_quote, paid]
+    def chase_now() -> str:
+        _, deal = conversation()
+        return f"/invoices/{invoice(deal, 'sent', '2026-01-01T00:00:00Z')}/chase"
+
+    add("profile", user_id=account, name="Measured")
+    flows = [approve_reply, approve_quote, approve_invoice, reject, accept_quote, paid, chase_now]
     try:
         print("| action | status | round trips | p50 ms | p95 ms |")
         print("|---|---|---|---|---|")
-        with TestClient(app, headers=local_headers(account)) as client:
+        model = patch("clockwork.tools.money.invoke_model", return_value="A gentle reminder.")
+        with TestClient(app, headers=local_headers(account)) as client, model:
             for flow in flows:
                 paths = [flow() for _ in range(args.n)]
                 client.post(flow())  # open the connections before timing
@@ -93,7 +105,8 @@ def main() -> None:
                     for path in paths:
                         trips.count = 0
                         t = time.perf_counter()
-                        status.add(client.post(path).status_code)
+                        key = {"Idempotency-Key": uuid.uuid4().hex}
+                        status.add(client.post(path, headers=key).status_code)
                         times.append((time.perf_counter() - t) * 1000)
                 p95 = statistics.quantiles(times, n=20)[-1]
                 name = flow.__name__.replace("_", " ")
@@ -102,6 +115,18 @@ def main() -> None:
                     f"| {name} | {codes} | {trips.count} | {statistics.median(times):.0f} | {p95:.0f} |",
                     flush=True,
                 )
+
+            for kind in ("deliver_letter", "chase_invoice"):
+                times = []
+                with RoundTrips() as trips:
+                    for _ in range(args.n):
+                        job = worker._lease_next([kind], "measure", account, None)
+                        trips.count = 0
+                        t = time.perf_counter()
+                        worker.run_one(job)
+                        times.append((time.perf_counter() - t) * 1000)
+                p95 = statistics.quantiles(times, n=20)[-1]
+                print(f"| job: {kind} | | {trips.count} | {statistics.median(times):.0f} | {p95:.0f} |")
     finally:
         db.execute("delete from account where id = %s", [account])
         db.close()

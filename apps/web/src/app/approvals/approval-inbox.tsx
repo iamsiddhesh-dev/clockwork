@@ -1,11 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, type Approval } from "@/lib/api";
 import { accessToken } from "@/lib/account";
+import { followRun } from "@/lib/follow-run";
 import { Empty } from "@/components/ui";
-import { approvalEffects, cleanText } from "@/lib/humanize";
+import { approvalEffects, cleanText, runErrorText } from "@/lib/humanize";
 import { actionVerb, subjectOf, workflowOf } from "./labels";
 
 const POLL_MS = 5000;
@@ -22,6 +24,16 @@ export function ApprovalInbox({ initialApprovals }: { initialApprovals: Approval
   const [draft, setDraft] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** An approved message that could not be sent, and the run that says why. */
+  const [unsent, setUnsent] = useState<{ runId: string; why: string } | null>(null);
+
+  // Stops following sends when the screen is left. They go on without it.
+  const leaving = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    leaving.current = controller;
+    return () => controller.abort();
+  }, []);
 
   // Don't clobber a card mid-edit out from under the user -- re-created
   // (and the interval below re-subscribed) whenever editingId flips,
@@ -45,6 +57,21 @@ export function ApprovalInbox({ initialApprovals }: { initialApprovals: Approval
   // out-of-range index when the list shrinks after approve/reject.
   const safeSelected = Math.min(selected, Math.max(approvals.length - 1, 0));
 
+  // Approving answers once everything is recorded and the message is queued.
+  // The decided list says "Sending" until its run ends, then "Sent".
+  const followSend = useCallback(
+    async (runId: string) => {
+      try {
+        const run = await followRun(runId, { signal: leaving.current?.signal });
+        if (run.status === "failed") setUnsent({ runId, why: runErrorText(run.error) });
+        router.refresh();
+      } catch {
+        /* left the screen, or lost the stream: the list below still knows */
+      }
+    },
+    [router],
+  );
+
   const decide = useCallback(
     async (approval: Approval, verb: "approve" | "reject") => {
       setBusyId(approval.id);
@@ -55,9 +82,12 @@ export function ApprovalInbox({ initialApprovals }: { initialApprovals: Approval
       setApprovals((prev) => prev.filter((a) => a.id !== approval.id));
       try {
         const account = await accessToken();
-        await (verb === "approve"
-          ? api.approve(account, approval.id)
-          : api.reject(account, approval.id));
+        if (verb === "approve") {
+          const { run_id } = await api.approve(account, approval.id);
+          void followSend(run_id);
+        } else {
+          await api.reject(account, approval.id);
+        }
         // The decided list below is server-rendered, so it only learns
         // about this decision on a refresh. Without one, approving made
         // the card vanish with nowhere on screen saying what became of it.
@@ -69,7 +99,7 @@ export function ApprovalInbox({ initialApprovals }: { initialApprovals: Approval
         setBusyId(null);
       }
     },
-    [router],
+    [router, followSend],
   );
 
   const startEdit = (approval: Approval) => {
@@ -124,30 +154,52 @@ export function ApprovalInbox({ initialApprovals }: { initialApprovals: Approval
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [approvals, safeSelected, editingId, decide]);
 
+  const problem = {
+    margin: 0,
+    fontSize: 13,
+    color: "var(--bad)",
+    border: "1px solid var(--rim)",
+    borderRadius: 12,
+    padding: "10px 14px",
+  };
+  const notices = (
+    <>
+      {error && (
+        <p role="alert" style={problem}>
+          {error}
+        </p>
+      )}
+      {unsent && (
+        <p role="alert" style={problem}>
+          Approved, but it couldn&apos;t be sent. {unsent.why}{" "}
+          <Link href={`/runs/${unsent.runId}`} style={{ textDecoration: "underline" }}>
+            See what happened
+          </Link>
+          , or retry it from{" "}
+          <Link href="/runs" style={{ textDecoration: "underline" }}>
+            Runs
+          </Link>
+          .
+        </p>
+      )}
+    </>
+  );
+
+  // The last card gone must not take the news about it along.
   if (approvals.length === 0) {
     return (
-      <Empty title="Nothing waiting on you">
-        Anything the agent wants to send a client appears here first.
-      </Empty>
+      <>
+        {notices}
+        <Empty title="Nothing waiting on you">
+          Anything the agent wants to send a client appears here first.
+        </Empty>
+      </>
     );
   }
 
   return (
     <>
-      {error && (
-        <p
-          style={{
-            margin: 0,
-            fontSize: 13,
-            color: "var(--bad)",
-            border: "1px solid var(--rim)",
-            borderRadius: 12,
-            padding: "10px 14px",
-          }}
-        >
-          {error}
-        </p>
-      )}
+      {notices}
 
       <div className="cw-stack">
         {approvals.map((approval, index) => {

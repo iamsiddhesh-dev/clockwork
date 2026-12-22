@@ -22,11 +22,11 @@ Routes:
   POST  /quotes/{id}/invoice       -> raise an invoice for an accepted quote
   GET   /invoices                  -> list invoices
   POST  /invoices/{id}/paid        -> human records payment received
-  POST  /invoices/{id}/chase       -> draft the next payment reminder
+  POST  /invoices/{id}/chase       -> 202 + a run: draft the next reminder
   GET   /approvals?status=pending  -> list approvals (the signature screen)
   PATCH /approvals/{id}            -> edit a pending approval's payload
                                        (the "e" in a/r/e)
-  POST  /approvals/{id}/approve    -> approve + execute
+  POST  /approvals/{id}/approve    -> 202 + a run: carry it out, then deliver
   POST  /approvals/{id}/reject     -> reject, no side effect
   GET   /intake/{id}               -> public: who this intake link reaches
   POST  /intake/{id}               -> public, no auth -- creates thread +
@@ -42,8 +42,15 @@ Routes:
   GET   /health
 
 No email is sent or received: approving a message records it as sent
-(see executor.py), and a client's reply comes back in through
+(see delivery.py), and a client's reply comes back in through
 POST /threads/{id}/messages or the public intake form.
+
+A `202` names a run (`run_id`) that a job is carrying on. Follow it on
+GET /runs/{id}/events, which ends with the finished run.
+
+The routes that take `once` are one transaction each and accept an
+`Idempotency-Key` header: the same request sent again with the same key
+gets the first answer back instead of doing it twice (see idempotency.py).
 
 Lists are paginated: `?limit=&offset=`, with the unfiltered total in
 an `X-Total-Count` response header rather than wrapped around the body,
@@ -68,6 +75,7 @@ no process outlives a request, pg_cron calls `POST /internal/worker/drain`.
 import asyncio
 import json
 import logging
+import time
 from contextlib import asynccontextmanager
 from typing import Any, Callable
 
@@ -89,8 +97,10 @@ from .auth import (
     intake_workspace,
 )
 from .config import parse_origins, settings
+from .context import run_context
 from .db import Conn, as_user, close_pool, connection, transaction
-from .executor import NotPending, execute_approval
+from .executor import ACTION_VERBS, NotPending, approval_label, execute_approval
+from .idempotency import REPLAYED, Once, once
 from .importer import import_profile
 from .overview import overview as build_overview
 from .overview import summary as build_summary
@@ -108,11 +118,11 @@ from .repo import (
     threads,
 )
 from .repo import runs as run_repo
-from .runs import manual_run
+from .runs import manual_run, queue_run, record_failure, record_step
 from .search import search as run_search
 from .sources import ensure_sources, sync_sources
 from .sources.checking import verify_opportunities
-from .tools.money import chase_payment_for, draft_invoice_for, draft_quote_for
+from .tools.money import draft_quote_for, raise_invoice
 from .tools.pitching import draft_pitch_for
 from .tools.sourcing import ProfileMissingError, score_unscored
 
@@ -141,7 +151,7 @@ app.add_middleware(
     # Without this the browser hands the frontend a response whose
     # X-Total-Count it is not allowed to read -- pagination would then
     # silently believe every list is one page long.
-    expose_headers=["X-Total-Count"],
+    expose_headers=["X-Total-Count", REPLAYED],
 )
 
 
@@ -278,13 +288,24 @@ def get_run(run_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
     return run
 
 
+#: How long one event stream stays open. The client opens another if the run
+#: is still going, so a serverless instance is never held for long.
+STREAM_SECONDS = 50.0
+#: Seconds between polls: quick at first, since a click usually finishes at
+#: once, then once a second.
+STREAM_POLL_FAST, STREAM_POLL_SLOW, STREAM_FAST_FOR = 0.25, 1.0, 3.0
+
+
 @app.get("/runs/{run_id}/events")
 async def stream_run_events(run_id: str, user_id: str = Depends(get_current_user_id)):
     """SSE stream of agent_event rows for a run, polling Postgres (no
     Supabase Realtime dependency -- swap for a Realtime subscription
     if polling latency ever becomes visible). The web app reads it with
     fetch rather than EventSource, so the token travels in the header and
-    never in the url."""
+    never in the url.
+
+    Ends with an `event: run` carrying the run itself once it is finished. A
+    stream that ends without one ran out of time with the run still going."""
     def read() -> tuple[list[dict], dict | None]:
         # A connection per poll, never held while sleeping.
         with connection() as conn:
@@ -298,24 +319,24 @@ async def stream_run_events(run_id: str, user_id: str = Depends(get_current_user
 
     async def event_stream():
         seen_ids: set[str] = set()
-        # Stop once the run itself reaches a terminal status and no new
-        # events have shown up for a couple of polls.
-        idle_polls = 0
-        while idle_polls < 5:
+        started = time.monotonic()
+        while (open_for := time.monotonic() - started) < STREAM_SECONDS:
             rows, run = await asyncio.to_thread(read)
-            new_rows = [r for r in rows if r["id"] not in seen_ids]
-            if new_rows:
-                idle_polls = 0
-                for row in new_rows:
+            for row in rows:
+                if row["id"] not in seen_ids:
                     seen_ids.add(row["id"])
                     yield f"data: {json.dumps(row, default=str)}\n\n"
-            else:
-                idle_polls += 1
-
-            if run and run["status"] != "running" and idle_polls >= 1:
-                break
-
-            await asyncio.sleep(1)
+            if run is None:
+                return
+            if run["status"] != "running":
+                # One more look: the events and the run are read a moment
+                # apart, so the last event may have landed in between.
+                for row in (await asyncio.to_thread(read))[0]:
+                    if row["id"] not in seen_ids:
+                        yield f"data: {json.dumps(row, default=str)}\n\n"
+                yield f"event: run\ndata: {json.dumps(run, default=str)}\n\n"
+                return
+            await asyncio.sleep(STREAM_POLL_FAST if open_for < STREAM_FAST_FOR else STREAM_POLL_SLOW)
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
@@ -407,12 +428,13 @@ def get_profile(user_id: str = Depends(get_current_user_id)) -> dict | None:
 
 
 @app.put("/profile")
-def put_profile(body: ProfileBody, user_id: str = Depends(get_current_user_id)) -> dict:
+def put_profile(
+    body: ProfileBody, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
     """Create or update the caller's profile. Upsert rather than separate
     POST/PUT -- there is exactly one profile per user, and the caller
     shouldn't have to know whether it exists yet."""
-    with transaction() as conn:
-        return profiles.save(conn, user_id=user_id, fields=body.model_dump())
+    return once.do(lambda conn: profiles.save(conn, user_id=user_id, fields=body.model_dump()))
 
 
 # ── opportunities (outbound sourcing) ───────────────────────────────────
@@ -566,14 +588,6 @@ def pitch_opportunity(
 # happened, not as function names -- the trace is read by the person whose
 # work it is, and by judges who have never seen the code.
 
-ACTION_VERBS = {
-    "send_email": "Send a reply",
-    "send_pitch": "Send a pitch",
-    "send_quote": "Send a quote",
-    "send_invoice": "Send an invoice",
-    "send_payment_chase": "Send a payment reminder",
-}
-
 
 def _scored_line(result: dict) -> str:
     failed = result.get("failed", 0)
@@ -591,19 +605,6 @@ def _opportunity_title(opportunity_id: str, user_id: str) -> str:
         row = opportunities.get(conn, opportunity_id, user_id=user_id)
     title = row.get("title") if row else None
     return f"“{title[:80]}”" if title else "this posting"
-
-
-def _executed_line(action_type: str, result: dict) -> str:
-    """What approving actually changed, in plain words."""
-    if result.get("skipped"):
-        return str(result.get("reason") or "skipped, nothing sent")
-    return {
-        "send_pitch": "conversation opened, deal created, follow-up in 4 days",
-        "send_email": "reply recorded on the thread, follow-up scheduled",
-        "send_quote": "quote marked sent, deal moved to quoted, check-in in 5 days",
-        "send_invoice": "invoice marked sent, payment check scheduled for after it is due",
-        "send_payment_chase": "reminder recorded, next check in 7 days",
-    }.get(action_type, "done")
 
 
 class KickoffRequest(BaseModel):
@@ -726,13 +727,12 @@ def kickoff(req: KickoffRequest, user_id: str = Depends(get_current_user_id)) ->
 
 @app.post("/opportunities/{opportunity_id}/dismiss")
 def dismiss_opportunity(
-    opportunity_id: str, user_id: str = Depends(get_current_user_id)
-) -> dict:
-    with connection() as conn:
-        try:
-            return opportunities.dismiss(conn, opportunity_id, user_id=user_id)
-        except NotFound as exc:
-            raise HTTPException(404, "opportunity not found") from exc
+    opportunity_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
+    try:
+        return once.do(lambda conn: opportunities.dismiss(conn, opportunity_id, user_id=user_id))
+    except NotFound as exc:
+        raise HTTPException(404, "opportunity not found") from exc
 
 
 # ── search ──────────────────────────────────────────────────────────────
@@ -815,8 +815,8 @@ def list_quotes(user_id: str = Depends(get_current_user_id)) -> list[dict]:
         return quotes.newest_first(conn, user_id=user_id)
 
 
-def _decide_quote(quote_id: str, user_id: str, status: str) -> dict:
-    with transaction() as conn:
+def _decide_quote(once: Once, quote_id: str, user_id: str, status: str) -> Response:
+    def act(conn: Conn) -> dict:
         try:
             quote = quotes.lock(conn, quote_id, user_id=user_id)
         except NotFound as exc:
@@ -832,35 +832,61 @@ def _decide_quote(quote_id: str, user_id: str, status: str) -> dict:
             deals.set_stage(conn, quote["deal_id"], user_id=user_id, stage="lost")
         # A decided quote needs no further chasing.
         tasks.cancel_pending(conn, user_id=user_id, kind="quote_chase", subject_id=quote_id)
-    return updated
+        return updated
+
+    return once.do(act)
 
 
 @app.post("/quotes/{quote_id}/accepted")
-def accept_quote(quote_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
+def accept_quote(
+    quote_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
     """The human records that the client accepted. This is the only thing
     that unlocks invoicing."""
-    return _decide_quote(quote_id, user_id, "accepted")
+    return _decide_quote(once, quote_id, user_id, "accepted")
 
 
 @app.post("/quotes/{quote_id}/declined")
-def decline_quote(quote_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
-    return _decide_quote(quote_id, user_id, "declined")
+def decline_quote(
+    quote_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
+    return _decide_quote(once, quote_id, user_id, "declined")
 
 
 @app.post("/quotes/{quote_id}/invoice")
-def invoice_quote(quote_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
+def invoice_quote(
+    quote_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
     """Raise an invoice against an accepted quote. Queues a send_invoice
-    approval -- nothing is sent."""
-    with manual_run(user_id, label="Raise an invoice", trigger_ref=quote_id) as run:
-        try:
-            result = draft_invoice_for(quote_id)
-        except NotFound as exc:
-            raise HTTPException(404, str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        run.outcome = f"Raised invoice {result.get('number')} — waiting for your approval"
-        run.step(run.outcome, tool="draft_invoice", payload={"approval_id": result.get("approval_id")})
+    approval -- nothing is sent. No model is involved, so the invoice, its
+    card and the run that records them are one transaction."""
+    label = "Raise an invoice"
+
+    def act(conn: Conn) -> dict:
+        run_id = run_repo.start(
+            conn, user_id=user_id, trigger_type="manual", trigger_ref=quote_id
+        )
+        with run_context(user_id=user_id, run_id=run_id):
+            result = raise_invoice(conn, quote_id)
+        outcome = f"Raised invoice {result['number']} — waiting for your approval"
+        record_step(
+            conn, run_id, user_id=user_id, seq=1, text=outcome, tool="draft_invoice",
+            payload={"approval_id": result["approval_id"]},
+        )
+        run_repo.complete(conn, run_id, user_id=user_id, outcome=outcome)
         return result
+
+    try:
+        return once.do(act)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        record_failure(user_id, label=label, trigger_ref=quote_id, error=exc)
+        if isinstance(exc, NotFound):
+            raise HTTPException(404, str(exc)) from exc
+        if isinstance(exc, ValueError):
+            raise HTTPException(400, str(exc)) from exc
+        raise
 
 
 @app.get("/invoices")
@@ -870,16 +896,19 @@ def list_invoices(user_id: str = Depends(get_current_user_id)) -> list[dict]:
 
 
 @app.post("/invoices/{invoice_id}/paid")
-def mark_invoice_paid(invoice_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
+def mark_invoice_paid(
+    invoice_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
     """The human records that the money arrived. Closes the deal as won
     and, critically, cancels the pending chase task -- an agent that keeps
     dunning a client who already paid is worse than one that never
     chased at all."""
-    with transaction() as conn:
+    def act(conn: Conn) -> dict:
         # Cancelling the scheduled task is not enough on its own: a reminder
         # already drafted is a live card in the Approval Inbox, and approving
-        # it would dun a client who has paid. Done before the invoice is
-        # locked, because approving a card locks the two in that order.
+        # it would dun a client who has paid. (One already approved but not
+        # yet delivered is withdrawn by delivery.py.) Done before the invoice
+        # is locked, because approving a card locks the two in that order.
         approvals.reject_pending_chases(conn, user_id=user_id, invoice_id=invoice_id)
         try:
             invoice = invoices.lock(conn, invoice_id, user_id=user_id)
@@ -893,37 +922,42 @@ def mark_invoice_paid(invoice_id: str, user_id: str = Depends(get_current_user_i
         updated = invoices.mark_paid(conn, invoice_id, user_id=user_id)
         deals.set_stage(conn, invoice["deal_id"], user_id=user_id, stage="won")
         tasks.cancel_pending(conn, user_id=user_id, kind="invoice_chase", subject_id=invoice_id)
-    return updated
+        return updated
+
+    return once.do(act)
 
 
-@app.post("/invoices/{invoice_id}/chase")
-def chase_invoice(invoice_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
+@app.post("/invoices/{invoice_id}/chase", status_code=202)
+def chase_invoice(
+    invoice_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
     """Draft the next payment reminder now, rather than waiting for the
-    scheduled check. Returns action "none" if there is nothing to chase."""
-    with manual_run(user_id, label="Chase a payment", trigger_ref=invoice_id) as run:
+    scheduled check. Queues a job and answers with the run to follow, whose
+    outcome says what was drafted, or that there is nothing to chase. While
+    one is under way, asking again answers with that one."""
+    def act(conn: Conn) -> dict:
         try:
-            result = chase_payment_for(invoice_id)
+            # Locked, so of two clicks at once the second sees the first's job.
+            invoices.lock(conn, invoice_id, user_id=user_id)
         except NotFound as exc:
-            raise HTTPException(404, str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        if result.get("action") == "chase_drafted":
-            run.outcome = (
-                f"Drafted a payment reminder ({result.get('days_overdue')} days overdue) "
-                "— waiting for your approval"
-            )
-        else:
-            run.outcome = f"Nothing to chase: {result.get('reason')}"
-        run.step(run.outcome, tool="chase_payment")
-        return result
+            raise HTTPException(404, "invoice not found") from exc
+        run_id = jobs.run_in_progress(
+            conn, user_id=user_id, kind="chase_invoice", trigger_ref=invoice_id
+        ) or queue_run(
+            conn, user_id=user_id, kind="chase_invoice", label="Chase a payment",
+            trigger_ref=invoice_id, payload={"invoice_id": invoice_id},
+        )
+        return {"run_id": run_id}
+
+    return once.do(act, status_code=202)
 
 
 # ── approvals ───────────────────────────────────────────────────────────
 
 
-#: Every state an approval can end in. `approved` is included because it is
-#: the brief moment between the click and the executor finishing -- a card
-#: must never vanish from both lists at once.
+#: Every state an approval can be in once decided. `approved` is the moment
+#: between carrying it out and its letter being delivered -- a card must never
+#: vanish from both lists at once.
 DECIDED_STATUSES = ["approved", "executed", "rejected", "failed"]
 
 
@@ -942,10 +976,11 @@ class EditApprovalRequest(BaseModel):
     payload: dict[str, Any]
 
 
-def _pending_approval(conn: Conn, approval_id: str, user_id: str, *, lock: bool) -> dict:
-    read = approvals.lock if lock else approvals.get
+def _pending_approval(conn: Conn, approval_id: str, user_id: str) -> dict:
+    """The approval, locked until the transaction ends. A second decision on
+    it waits here, then finds it decided."""
     try:
-        approval = read(conn, approval_id, user_id=user_id)
+        approval = approvals.lock(conn, approval_id, user_id=user_id)
     except NotFound as exc:
         raise HTTPException(404, "approval not found") from exc
     if approval["status"] != "pending":
@@ -955,43 +990,48 @@ def _pending_approval(conn: Conn, approval_id: str, user_id: str, *, lock: bool)
 
 @app.patch("/approvals/{approval_id}")
 def edit_approval(
-    approval_id: str, req: EditApprovalRequest, user_id: str = Depends(get_current_user_id)
-) -> dict:
+    approval_id: str,
+    req: EditApprovalRequest,
+    once: Once = Depends(once),
+    user_id: str = Depends(get_current_user_id),
+) -> Response:
     """Edit a pending approval's payload before deciding on it -- the "e"
     in the Approval Inbox's a/r/e. Only pending approvals can be edited;
     merges into the existing payload rather than replacing it wholesale,
     so callers can patch just e.g. {"body": "..."}."""
-    with transaction() as conn:
-        _pending_approval(conn, approval_id, user_id, lock=True)
+    def act(conn: Conn) -> dict:
+        _pending_approval(conn, approval_id, user_id)
         return approvals.merge_payload(
             conn, approval_id, user_id=user_id, changes=req.payload
         )
 
+    return once.do(act)
 
-@app.post("/approvals/{approval_id}/approve")
-def approve(approval_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
-    # Read once without a lock so an unknown or decided approval is refused
-    # before a run is opened for it. execute_approval checks again under a
-    # lock, which is the check that counts.
-    with connection() as conn:
-        approval = _pending_approval(conn, approval_id, user_id, lock=False)
-    verb = ACTION_VERBS.get(approval["action_type"], approval["action_type"])
 
-    # A run of its own, so the decision shows up in Runs and on the
-    # Overview -- approving used to change the database and leave no trace
-    # anywhere a person would look. Recorded outside the transaction, so a
-    # failed attempt is still visible after its writes are rolled back.
-    with manual_run(user_id, label=f"You approved: {verb}", trigger_ref=approval_id) as run:
-        try:
-            result = execute_approval(approval_id, user_id=user_id)
-        except NotPending as exc:
-            raise HTTPException(409, str(exc)) from exc
-        except Exception as exc:
-            raise HTTPException(500, str(exc)) from exc
-        run.outcome = f"You approved: {verb} — {_executed_line(approval['action_type'], result)}"
-        run.step(run.outcome, tool=approval["action_type"], payload={"result": result})
+@app.post("/approvals/{approval_id}/approve", status_code=202)
+def approve(
+    approval_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
+    """Carry out what the card says and queue its letter, in one transaction.
+    By the time this answers the quote, the deal and the conversation are
+    updated; the run to follow ends when the letter is delivered. An error
+    here means nothing happened and the card is still waiting."""
+    label = "You approved an action"
 
-    return {"status": "executed", "result": result}
+    def act(conn: Conn) -> dict:
+        nonlocal label
+        approval = _pending_approval(conn, approval_id, user_id)
+        label = approval_label(approval["action_type"])
+        return execute_approval(conn, approval)
+
+    try:
+        return once.do(act, status_code=202)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        # Everything was rolled back, so the attempt is recorded on its own.
+        record_failure(user_id, label=label, trigger_ref=approval_id, error=exc)
+        raise HTTPException(500, str(exc)) from exc
 
 
 def _close_draft(conn: Conn, approval: dict, user_id: str) -> None:
@@ -1005,18 +1045,24 @@ def _close_draft(conn: Conn, approval: dict, user_id: str) -> None:
 
 
 @app.post("/approvals/{approval_id}/reject")
-def reject(approval_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
-    with transaction() as conn:
-        approval = _pending_approval(conn, approval_id, user_id, lock=True)
+def reject(
+    approval_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
+    def act(conn: Conn) -> dict:
+        approval = _pending_approval(conn, approval_id, user_id)
+        action = approval["action_type"]
         approvals.mark_rejected(conn, approval_id, user_id=user_id)
         _close_draft(conn, approval, user_id)
-    verb = ACTION_VERBS.get(approval["action_type"], approval["action_type"])
-
-    with manual_run(user_id, label=f"You rejected: {verb}", trigger_ref=approval_id) as run:
-        run.outcome = f"You rejected: {verb} — nothing was sent"
+        outcome = f"You rejected: {ACTION_VERBS.get(action, action)} — nothing was sent"
+        run_id = run_repo.start(
+            conn, user_id=user_id, trigger_type="manual", trigger_ref=approval_id
+        )
         # Its own name: the screens read a step named for the action as an approval.
-        run.step(run.outcome, tool=f"reject_{approval['action_type']}")
-    return {"status": "rejected"}
+        record_step(conn, run_id, user_id=user_id, seq=1, text=outcome, tool=f"reject_{action}")
+        run_repo.complete(conn, run_id, user_id=user_id, outcome=outcome)
+        return {"status": "rejected"}
+
+    return once.do(act)
 
 
 # ── intake ──────────────────────────────────────────────────────────────
@@ -1164,8 +1210,9 @@ def get_clock(user_id: str = Depends(get_current_user_id)) -> dict:
 @app.post("/clock/advance")
 def advance_clock(req: ClockAdvanceRequest, user_id: str = Depends(get_current_user_id)) -> dict:
     new_now = clock.advance(user_id, req.days)
-    fired = worker.drain(ADVANCE_BUDGET_SECONDS, user_id=user_id).ran
-    return {"now": new_now.isoformat(), "fired": fired}
+    ran = worker.drain(ADVANCE_BUDGET_SECONDS, user_id=user_id).ran
+    # It runs whatever else is queued too; only tasks came due.
+    return {"now": new_now.isoformat(), "fired": [r for r in ran if "task_id" in r]}
 
 
 @app.post("/clock/reset")
@@ -1193,15 +1240,20 @@ def list_jobs(
 
 
 @app.post("/jobs/{job_id}/retry")
-def retry_job(job_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
-    with connection() as conn:
+def retry_job(
+    job_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
+    def act(conn: Conn) -> dict:
         job = jobs.retry_dead(conn, job_id, user_id=user_id, more_attempts=worker.RETRY_ATTEMPTS)
-        exists = job is not None or jobs.get(conn, job_id, user_id=user_id) is not None
-    if job is None:
-        if exists:
-            raise HTTPException(409, "only a dead job can be retried")
-        raise HTTPException(404, "job not found")
-    return job
+        if job is None:
+            if jobs.get(conn, job_id, user_id=user_id) is not None:
+                raise HTTPException(409, "only a dead job can be retried")
+            raise HTTPException(404, "job not found")
+        if job["payload"].get("run_id"):
+            run_repo.reopen(conn, job["payload"]["run_id"], user_id=user_id)
+        return job
+
+    return once.do(act)
 
 
 # ── the worker, for serverless hosting ──────────────────────────────────
