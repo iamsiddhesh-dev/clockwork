@@ -21,7 +21,6 @@ from enum import Enum
 from .config import settings
 from .llm.providers import Budget, Candidate, api_key
 from .llm.router import Router
-from .llm.strands_model import GatewayModel
 
 
 class Role(str, Enum):
@@ -121,8 +120,8 @@ def _params(role: Role, candidate: Candidate, temperature: float) -> dict:
     return params
 
 
-def get_model(role: Role, *, temperature: float = 0.3) -> GatewayModel:
-    """Build a model for the given role. Callers should prefer going
+def get_model(role: Role, *, temperature: float = 0.3) -> Router:
+    """The models for the given role, as one. Callers should prefer going
     through `ledger.invoke_model` rather than using this directly, so the
     daily spend cap and the degrade path are always honoured."""
     candidates = available(role)
@@ -131,13 +130,9 @@ def get_model(role: Role, *, temperature: float = 0.3) -> GatewayModel:
             "no model provider key is set: add GROQ_API_KEY, GEMINI_API_KEY "
             "or OPENROUTER_API_KEY to .env"
         )
-    return GatewayModel(
-        Router(
-            candidates,
-            expected_output=EXPECTED_OUTPUT[role],
-            params=lambda candidate: _params(role, candidate, temperature),
-            forced_429=frozenset(
-                p.strip() for p in settings.llm_force_429.split(",") if p.strip()
-            ),
-        )
+    return Router(
+        candidates,
+        expected_output=EXPECTED_OUTPUT[role],
+        params=lambda candidate: _params(role, candidate, temperature),
+        forced_429=frozenset(p.strip() for p in settings.llm_force_429.split(",") if p.strip()),
     )

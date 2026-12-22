@@ -1,14 +1,14 @@
 """Give a call to the first provider with room for it.
 
 Per request, not per run: an agent half way through a run moves to the next
-provider with its transcript intact, and no tool is executed twice.
+provider with its transcript intact.
 """
 
 import json
 import logging
 import math
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import replace
 from typing import Any
 
 from . import capacity as shared_capacity
@@ -18,16 +18,6 @@ from .errors import ProviderError, ProvidersUnavailable, RequestTooLarge
 from .providers import Candidate
 
 logger = logging.getLogger("clockwork.llm")
-
-
-@dataclass
-class Usage:
-    """What one candidate served through one router."""
-
-    candidate: Candidate
-    requests: int = 0
-    input_tokens: int = 0
-    output_tokens: int = 0
 
 
 def estimate_tokens(messages: list[dict], tools: list[dict] | None) -> int:
@@ -56,11 +46,6 @@ class Router:
         self._forced_429 = forced_429
         self._send = send
         self._capacity = capacity
-        self._usage: dict[str, Usage] = {}
-
-    def usage(self) -> list[Usage]:
-        """One entry per model that answered, in the order they first did."""
-        return list(self._usage.values())
 
     def complete(
         self, messages: list[dict], *, tools: list[dict] | None = None, tool_choice: Any = None
@@ -94,11 +79,7 @@ class Router:
                     waits.append(exc.retry_after)
                 continue
             self._capacity.answered(candidate.budget, grant, reply)
-            used = self._usage.setdefault(candidate.model_id, Usage(candidate))
-            used.requests += 1
-            used.input_tokens += reply.input_tokens
-            used.output_tokens += reply.output_tokens
-            return reply
+            return replace(reply, candidate=candidate)
 
         soonest = min(waits, default=math.inf)
         if soonest < math.inf:

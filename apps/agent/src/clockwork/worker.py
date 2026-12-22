@@ -27,8 +27,9 @@ jitter, and up to the job's `max_attempts`. Anything else, and the last
 attempt, goes to the dead letter list, where a person can retry it.
 
 Delivery is at least once: a worker that dies mid-job leaves its effects so
-far, and the next attempt starts from the top. So every kind must be safe to
-run again, which each handler says how it is. See docs/adr/0008-job-queue.md.
+far, and the job is run again. So every kind must be safe to run again, which
+each handler says how it is. An agent run goes on from its last saved step
+(steps.py); the rest start from the top. See docs/adr/0008-job-queue.md.
 
 A job queued by a route names the run the screen is following
 (`payload.run_id`, from `runs.queue_run`). Every attempt writes to that run.
@@ -200,12 +201,12 @@ def _run_of(job: dict) -> Iterator[str | None]:
     """The run this job carries on, if a route opened one for it: model calls
     and steps inside are recorded on it."""
     run_id = job["payload"].get("run_id")
-    if run_id is None:
-        yield None
-        return
-    first = job["attempts"] * EVENTS_PER_ATTEMPT
-    with event_sequence(first), run_context(user_id=job["user_id"], run_id=run_id):
-        yield run_id
+    with event_sequence(job["attempts"] * EVENTS_PER_ATTEMPT):
+        if run_id is None:
+            yield None
+            return
+        with run_context(user_id=job["user_id"], run_id=run_id):
+            yield run_id
 
 
 def _gave_up(conn: Conn, job: dict, error: str) -> None:
@@ -230,7 +231,7 @@ def run_one(job: dict) -> dict:
     user_id, fence = job["user_id"], job["attempts"]
     report = {"job_id": job["id"], "job_kind": job["kind"], "attempt": fence}
     started = time.monotonic()
-    with as_user(user_id), job_context(job["id"]), _run_of(job) as run_id, \
+    with as_user(user_id), job_context(job["id"], fence), _run_of(job) as run_id, \
             _Lease(job, kind.timeout_seconds):
         try:
             result = kind.run(job)

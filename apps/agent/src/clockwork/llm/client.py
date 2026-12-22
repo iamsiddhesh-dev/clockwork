@@ -38,6 +38,12 @@ class Reply:
     output_tokens: int
     #: What the provider said is left, by metric (db/019_llm_capacity.sql).
     observed: dict[str, dict[str, float]] = field(default_factory=dict)
+    #: Who wrote it. The router fills this in.
+    candidate: Candidate | None = None
+
+    @property
+    def model_id(self) -> str:
+        return self.candidate.model_id if self.candidate else "unknown"
 
 
 @lru_cache(maxsize=1)

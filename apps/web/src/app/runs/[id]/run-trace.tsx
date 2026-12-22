@@ -15,16 +15,20 @@ const KIND: Record<string, { dot: string; label: string; weight: number }> = {
   error: { dot: "var(--bad)", label: "Problem", weight: 600 },
 };
 
-/** "writer model · openai/gpt-oss-20b" -> "Writer model (gpt-oss-20b)" */
+/** "writer model · openai/gpt-oss-20b" -> "Writer model (gpt-oss-20b)".
+ * More than one is listed when an answer had to be asked for again. */
 function modelLine(rationale: string | null): string | null {
-  const match = rationale?.match(/^(\w+) model · (?:[\w-]+\/)*([\w.-]+)$/);
+  const match = rationale?.match(/^(\w+) model · ([\w./:-]+(?:, [\w./:-]+)*)$/);
   if (!match) return null;
-  return `${match[1].charAt(0).toUpperCase()}${match[1].slice(1)} model (${match[2]})`;
+  const models = match[2].split(", ").map((id) => id.slice(id.lastIndexOf("/") + 1)).join(", ");
+  return `${match[1].charAt(0).toUpperCase()}${match[1].slice(1)} model (${models})`;
 }
 
 function describe(event: AgentEvent): { title: string; detail: string | null } {
   if (event.kind === "model_call") {
-    return { title: stepLabel(event.tool_name, "Wrote text"), detail: modelLine(event.rationale) };
+    // A step of the agent's own loop, rather than something a tool asked for.
+    const fallback = event.payload?.step === undefined ? "Wrote text" : "Decided what to do next";
+    return { title: stepLabel(event.tool_name, fallback), detail: modelLine(event.rationale) };
   }
   if (event.kind === "error") {
     return { title: "Problem", detail: runErrorText(event.rationale ?? String(event.payload?.error ?? "")) };
@@ -44,8 +48,11 @@ function timeOf(iso: string) {
   });
 }
 
+const REFUSED = { dot: "var(--warn)", label: "not done", weight: 500 };
+
 function Event({ event, last }: { event: AgentEvent; last: boolean }) {
-  const kind = KIND[event.kind] ?? { dot: "var(--quiet)", label: "Step", weight: 500 };
+  const refused = event.kind === "tool_result" && event.payload?.status === "error";
+  const kind = refused ? REFUSED : KIND[event.kind] ?? { dot: "var(--quiet)", label: "Step", weight: 500 };
   const { title, detail } = describe(event);
   const showKind = event.kind === "tool_call" || event.kind === "tool_result" || event.kind === "model_call";
 

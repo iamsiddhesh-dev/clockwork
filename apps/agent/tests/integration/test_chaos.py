@@ -4,7 +4,9 @@ A real process runs a due payment check and is killed (SIGKILL, or
 TerminateProcess on Windows: no `finally`, no rollback from the client)
 after the reminder is saved and before the job is closed. Its lease then
 runs out, another drain takes the job over, and the second attempt must find
-the reminder already waiting instead of drafting another.
+the reminder already waiting instead of drafting another. The same for an agent
+run, killed after its tool drafted a reply: the second attempt goes on from
+there.
 """
 
 import os
@@ -18,15 +20,16 @@ from unittest.mock import patch
 from clockwork import worker
 from tests.integration.chaos_worker import READY
 from tests.integration.test_reads import ReadTest, ago
+from tests.scripted import agent_model, says
 
 AGENT = Path(__file__).resolve().parents[2]
 
 
 class ChaosTest(ReadTest):
-    def start_worker(self) -> tuple[subprocess.Popen, threading.Event, list[str]]:
+    def start_worker(self, *more: str) -> tuple[subprocess.Popen, threading.Event, list[str]]:
         env = os.environ | {"PYTHONPATH": os.pathsep.join([str(AGENT / "src"), str(AGENT)])}
         child = subprocess.Popen(
-            [sys.executable, "-m", "tests.integration.chaos_worker", self.me],
+            [sys.executable, "-m", "tests.integration.chaos_worker", self.me, *more],
             cwd=AGENT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         )
         self.addCleanup(child.stdout.close)
@@ -89,3 +92,27 @@ class ChaosTest(ReadTest):
         ).fetchall()
         self.assertEqual([r["status"] for r in runs], ["failed", "completed"])
         self.assertIn("lease ran out", runs[0]["error"])
+
+    def test_an_agent_run_killed_after_its_draft_goes_on_from_there(self):
+        self.insert("profile", user_id=self.me, name="Sam")
+        thread, _ = self.conversation(self.me)
+        res = self.post(f"/threads/{thread}/messages", json={"body": "Can you start?"})
+        run = res.json()["run_id"]
+
+        child, ready, output = self.start_worker(thread)
+        self.assertTrue(ready.wait(60), "".join(output) or "the worker never got that far")
+        child.kill()
+        child.wait(10)
+        self.assertEqual(len(self.rows("approval", user_id=self.me)), 1)
+        self.wait_for_lease_to_run_out(self.row("agent_run", id=run)["job_id"])
+
+        # Its script has no reply for a transcript without one, so starting
+        # over would answer without drafting and pass for the wrong reason.
+        with agent_model(AssertionError("started over"), says("Drafted a reply.")), \
+                patch("clockwork.tools.batch_a.invoke_model",
+                      side_effect=AssertionError("drafted a second reply")):
+            done = worker.drain(600, user_id=self.me)
+        [second] = done.ran
+        self.assertEqual((second["status"], second["attempt"]), ("succeeded", 2))
+        self.assertEqual(self.row("agent_run", id=run)["outcome"], "Drafted a reply.")
+        self.assertEqual(len(self.rows("approval", user_id=self.me)), 1)

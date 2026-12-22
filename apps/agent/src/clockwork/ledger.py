@@ -1,32 +1,32 @@
 """Token/cost accounting + the daily spend cap.
 
-Every model call an agent run makes should go through `record_usage` (or,
-for the orchestrator, through `resolve_role` first so a breached cap
-degrades the role *before* the call is made). Verified against
-strands-agents 1.52.0: `AgentResult.metrics.accumulated_usage` is a
-`Usage` TypedDict with `inputTokens` / `outputTokens` / `totalTokens`.
+Every model reply is paid for through `record_usage`. `invoke_model` is one
+question to a model, which is what the tools ask; the agent's own replies are
+recorded by loop.py, with the step each one makes.
 """
 
+import json
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any
 
-from pydantic import BaseModel
-from strands import Agent
-from strands.agent.agent_result import AgentResult
+from pydantic import BaseModel, ValidationError
 
 from .context import current_run_id, current_user_id, next_event_seq
-from .db import connection
-from .llm.providers import Candidate
-from .llm.strands_model import GatewayModel
+from .db import Conn, connection
+from .llm import schema
+from .llm.client import Reply
 from .models import Role, get_model
 from .repo import ledger as ledger_repo
+from .repo import runs
 from .repo import settings as setting_repo
 from .retry import call_with_retry
 
 
-def _cost_usd(candidate: Candidate, input_tokens: int, output_tokens: int) -> float:
-    price_in, price_out = candidate.price
-    return (input_tokens / 1_000_000) * price_in + (output_tokens / 1_000_000) * price_out
+def _cost_usd(reply: Reply) -> float:
+    price_in, price_out = reply.candidate.price if reply.candidate else (0.0, 0.0)
+    return (reply.input_tokens * price_in + reply.output_tokens * price_out) / 1_000_000
 
 
 #: For a workspace that has never set one.
@@ -66,6 +66,7 @@ def resolve_role(user_id: str, role: Role, run_id: str | None = None) -> Role:
         log_event(
             run_id=run_id,
             user_id=user_id,
+            seq=next_event_seq() or 0,
             kind="decision",
             rationale=(
                 f"Daily spend cap (${cap:.2f}) reached (${spent:.2f} spent today) -- "
@@ -76,69 +77,78 @@ def resolve_role(user_id: str, role: Role, run_id: str | None = None) -> Role:
 
 
 def record_usage(
-    *, user_id: str, run_id: str | None, role: Role, model: GatewayModel
+    conn: Conn, *, user_id: str, run_id: str | None, role: Role, replies: list[Reply]
 ) -> float:
-    """Write what one agent invocation used to the ledger: a row for each
-    model that answered, since a fallback can split one invocation across
-    providers. Returns the total cost in USD."""
-    rows = [
+    """Write what these replies used to the ledger, a row each, since a
+    fallback can split one piece of work across providers. Returns the total
+    cost in USD."""
+    if not replies:
+        return 0.0
+    ledger_repo.add(conn, user_id=user_id, run_id=run_id, rows=[
         {
             "role": role.value,
-            "provider": used.candidate.provider,
-            "model_id": used.candidate.model_id,
-            "requests": used.requests,
-            "input_tokens": used.input_tokens,
-            "output_tokens": used.output_tokens,
-            "cost_usd": _cost_usd(used.candidate, used.input_tokens, used.output_tokens),
+            "provider": reply.candidate.provider if reply.candidate else None,
+            "model_id": reply.model_id,
+            "requests": 1,
+            "input_tokens": reply.input_tokens,
+            "output_tokens": reply.output_tokens,
+            "cost_usd": _cost_usd(reply),
         }
-        for used in model.usage()
-    ]
-    if rows:
-        with connection() as conn:
-            ledger_repo.add(conn, user_id=user_id, run_id=run_id, rows=rows)
-    return sum(float(row["cost_usd"]) for row in rows)
+        for reply in replies
+    ])
+    return sum(map(_cost_usd, replies))
 
 
 class StructuredOutputError(RuntimeError):
     """The model didn't return output matching the requested schema."""
 
 
-def _validated_structured_output(result: AgentResult, model_cls: type[BaseModel]) -> BaseModel:
-    """Guarantee `result.structured_output` really is an instance of the
-    requested schema.
+@dataclass(frozen=True)
+class Answer:
+    text: str
+    #: An instance of the schema asked for, checked. None if none was.
+    structured_output: Any = None
 
-    Strands does not always hand back a validated instance: an
-    intermittent Groq `tool_use_failed` (the model emits a tool call that
-    doesn't match the schema) surfaced here as an object whose supposedly
-    `int` field held the string 'tool_use_failed', which then blew up far
-    away in caller code as a baffling `int()` error. Every caller passing
-    `structured_output_model` goes through this, so qualify_lead and
-    extract_requirements get the same protection score_fit needed --
-    and the failure now names what actually went wrong.
-    """
-    raw = result.structured_output
-    if isinstance(raw, model_cls):
-        return raw
-    if isinstance(raw, dict):
+    def __str__(self) -> str:
+        return self.text
+
+
+def _ask(model: Any, messages: list[dict], replies: list[Reply]) -> Answer:
+    reply = call_with_retry(lambda: model.complete(messages))
+    replies.append(reply)
+    return Answer(reply.text)
+
+
+def _ask_for(
+    wanted: type[BaseModel], model: Any, messages: list[dict], replies: list[Reply]
+) -> Answer:
+    """An answer in the shape of `wanted`, asked for as the arguments of a
+    tool the model must call. One that does not fit is sent back once with
+    what is wrong with it."""
+    name = wanted.__name__
+    tool = schema.function(name, wanted.__doc__ or name, wanted)
+    problem = ""
+    for _ in range(2):
+        reply = call_with_retry(lambda: model.complete(
+            messages, tools=[tool], tool_choice={"type": "function", "function": {"name": name}}
+        ))
+        replies.append(reply)
+        written = reply.tool_calls[0]["function"].get("arguments") if reply.tool_calls else reply.text
         try:
-            return model_cls.model_validate(raw)
-        except Exception as exc:
-            raise StructuredOutputError(
-                f"model returned a dict that isn't a valid {model_cls.__name__}: {exc}"
-            ) from exc
-    if raw is None:
-        raise StructuredOutputError(
-            f"model returned no structured output for {model_cls.__name__} "
-            "(usually a transient tool-call failure -- retrying is reasonable)"
-        )
-    # Last resort: something schema-shaped but unvalidated.
-    try:
-        return model_cls.model_validate(raw, from_attributes=True)
-    except Exception as exc:
-        raise StructuredOutputError(
-            f"model returned {type(raw).__name__} that isn't a valid "
-            f"{model_cls.__name__}: {exc}"
-        ) from exc
+            given = schema.without_nulls(json.loads(written or ""))
+            return Answer(reply.text, wanted.model_validate(given))
+        except ValidationError as exc:
+            problem = schema.problems(exc)
+        except ValueError:
+            problem = "that is not valid JSON"
+        # As plain messages, not as a tool call and its result: what was wrong
+        # may be the call itself, and a provider would refuse to read it back.
+        messages = [
+            *messages,
+            {"role": "assistant", "content": written or "(nothing)"},
+            {"role": "user", "content": f"That does not fit {name}: {problem}. Call it again."},
+        ]
+    raise StructuredOutputError(f"the model's {name} was not usable: {problem}")
 
 
 def invoke_model(
@@ -147,58 +157,43 @@ def invoke_model(
     *,
     structured_output_model: type[BaseModel] | None = None,
     system_prompt: str | None = None,
-) -> AgentResult:
-    """Run one model call under the given role, honouring the daily spend
-    cap (orchestrator only) and recording usage to the ledger. This is the
-    only path tools should use to call a model -- never build a
-    `get_model` / `Agent` directly inside a tool."""
+) -> Answer:
+    """Ask one question under the given role, honouring the daily spend cap
+    (orchestrator only) and recording usage to the ledger. This is the only
+    path tools should use to call a model -- never `get_model` directly."""
     user_id = current_user_id()
     run_id = current_run_id()
 
     resolved_role = resolve_role(user_id, role, run_id=run_id)
     model = get_model(resolved_role)
-    # callback_handler=None: this is a server-side call, not an interactive
-    # CLI session -- streaming tokens to stdout by default both pollutes
-    # server logs and crashes on non-UTF8 consoles (confirmed on Windows
-    # cp1252 during Groq smoke-testing, Aug 18).
-    agent = Agent(model=model, system_prompt=system_prompt, callback_handler=None)
+    messages = [{"role": "system", "content": system_prompt}] if system_prompt else []
+    messages.append({"role": "user", "content": prompt})
 
     started = time.monotonic()
+    replies: list[Reply] = []
     try:
-        result = call_with_retry(
-            lambda: agent(prompt, structured_output_model=structured_output_model)
-        )
+        if structured_output_model is None:
+            return _ask(model, messages, replies)
+        return _ask_for(structured_output_model, model, messages, replies)
     finally:
-        # Also on failure and before validating: the tokens were spent whether
-        # or not the model gave us something usable, and the ledger should say so.
-        cost = record_usage(user_id=user_id, run_id=run_id, role=resolved_role, model=model)
-    latency_ms = int((time.monotonic() - started) * 1000)
-
-    # Inside a run someone started with a button, put the call in the
-    # trace. The orchestrator's hooks cover the runs it drives; nothing
-    # covered these, which is why a whole onboarding -- twenty-odd model
-    # calls -- used to leave the Run Trace empty.
-    seq = next_event_seq()
-    if run_id and seq is not None:
-        from .audit import log_event
-
-        served = ", ".join(used.candidate.model_id for used in model.usage())
-        usage = result.metrics.accumulated_usage
-        log_event(
-            run_id=run_id,
-            user_id=user_id,
-            seq=seq,
-            kind="model_call",
-            tool_name=structured_output_model.__name__ if structured_output_model else None,
-            rationale=f"{resolved_role.value} model · {served}",
-            latency_ms=latency_ms,
-            input_tokens=int(usage.get("inputTokens", 0)),
-            output_tokens=int(usage.get("outputTokens", 0)),
-            cost_usd=cost,
-        )
-
-    if structured_output_model is not None:
-        result.structured_output = _validated_structured_output(
-            result, structured_output_model
-        )
-    return result
+        # Also when the answer was no use: the tokens were spent all the same,
+        # and the ledger and the trace should both say so.
+        if replies:
+            with connection() as conn:
+                cost = record_usage(
+                    conn, user_id=user_id, run_id=run_id, role=resolved_role, replies=replies
+                )
+                seq = next_event_seq()
+                if run_id and seq is not None:
+                    served = ", ".join(dict.fromkeys(reply.model_id for reply in replies))
+                    runs.log_event(
+                        conn, run_id=run_id, user_id=user_id, seq=seq, kind="model_call",
+                        tool_name=(
+                            structured_output_model.__name__ if structured_output_model else None
+                        ),
+                        payload={}, rationale=f"{resolved_role.value} model · {served}",
+                        latency_ms=int((time.monotonic() - started) * 1000),
+                        input_tokens=sum(reply.input_tokens for reply in replies),
+                        output_tokens=sum(reply.output_tokens for reply in replies),
+                        cost_usd=cost,
+                    )

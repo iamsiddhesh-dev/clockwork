@@ -2,6 +2,7 @@
 and the run record. Models and feeds are faked; the database is real."""
 
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -10,7 +11,13 @@ from psycopg import OperationalError
 
 from clockwork import db, worker
 from clockwork.context import run_context
-from clockwork.ledger import record_usage, resolve_role, spent_today_usd
+from clockwork.ledger import (
+    StructuredOutputError,
+    invoke_model,
+    record_usage,
+    resolve_role,
+    spent_today_usd,
+)
 from clockwork.models import Role
 from clockwork.repo import NotFound
 from clockwork.runs import manual_run
@@ -23,6 +30,7 @@ from clockwork.tools.batch_a import get_thread, qualify_lead, recall
 from clockwork.tools.money import chase_payment_for
 from clockwork.tools.sourcing import ProfileMissingError, choose_unscored, score_in_batches
 from tests.integration.test_reads import ReadTest, ago, ahead
+from tests.scripted import ScriptedModel, says
 
 
 @contextmanager
@@ -325,8 +333,8 @@ class ToolTest(ReadTest):
         self.conversation(self.other, stage="won")
         self.insert("message", thread_id=thread, user_id=self.me, direction="inbound", body="hi")
         with as_user(self.me):
-            context = recall("x")["content"][0]["json"]
-            found = get_thread(thread)["content"][0]["json"]
+            context = recall("x")
+            found = get_thread(thread)
         self.assertEqual(context["profile"]["name"], "Dana")
         self.assertEqual(
             context["past_deals"],
@@ -334,7 +342,7 @@ class ToolTest(ReadTest):
         )
         self.assertEqual((found["thread"]["id"], len(found["messages"])), (thread, 1))
         with as_user(self.other):
-            hidden = get_thread(thread)["content"][0]["json"]
+            hidden = get_thread(thread)
         self.assertEqual(hidden, {"thread": None, "messages": []})
 
     def test_qualifying_a_lead_writes_the_score_and_keeps_a_later_stage(self):
@@ -350,8 +358,8 @@ class ToolTest(ReadTest):
                          ("qualified", "guessed", "hot"))
         self.assertEqual((second["stage"], second["intent"]), ("quoted", "already said"))
         self.assertEqual(first["estimated_value"], 900)
-        with as_user(self.other):
-            self.assertEqual(qualify_lead(new)["status"], "error")
+        with as_user(self.other), self.assertRaises(NotFound):
+            qualify_lead(new)
 
     def test_an_overdue_invoice_gets_a_reminder_to_approve(self):
         thread, deal = self.conversation(self.me, intent="site")
@@ -377,23 +385,14 @@ class RunRecordTest(ReadTest):
         super().setUp()
         self.enterContext(db.as_user(self.me))  # as the request that calls these
 
-    def usage(self, *calls):
-        return SimpleNamespace(
-            usage=lambda: [
-                SimpleNamespace(
-                    candidate=SimpleNamespace(provider="p", model_id=f"m{n}", price=(1.0, 2.0)),
-                    requests=1, input_tokens=i, output_tokens=o,
-                )
-                for n, (i, o) in enumerate(calls)
-            ]
-        )
-
     def test_a_run_ends_with_its_steps_and_total_cost(self):
         with manual_run(self.me, label="label", trigger_ref="ref") as run:
-            cost = record_usage(
-                user_id=self.me, run_id=run.id, role=Role.WRITER,
-                model=self.usage((1_000_000, 0), (0, 500_000)),
-            )
+            with db.connection() as conn:
+                cost = record_usage(
+                    conn, user_id=self.me, run_id=run.id, role=Role.WRITER,
+                    replies=[replace(says(""), input_tokens=i, output_tokens=o)
+                             for i, o in ((1_000_000, 0), (0, 500_000))],
+                )
             run.step("did it", tool="t", payload={"a": 1})
         self.assertEqual(cost, 2.0)
         row = self.row("agent_run", id=run.id)
@@ -406,6 +405,17 @@ class RunRecordTest(ReadTest):
         self.assertEqual((step["seq"], step["kind"], step["payload"]), (1, "decision", {"a": 1}))
         self.assertEqual(len(self.rows("token_ledger", run_id=run.id)), 2)
         self.assertEqual(spent_today_usd(self.me), 2.0)
+
+    def test_a_question_to_a_model_is_paid_for_even_when_the_answer_is_no_use(self):
+        model = ScriptedModel(says("no idea"), says("still none"))
+        with patch("clockwork.ledger.get_model", return_value=model), \
+                manual_run(self.me, label="label") as run:
+            with self.assertRaises(StructuredOutputError):
+                invoke_model(Role.EXTRACTOR, "score it", structured_output_model=LeadScore)
+        self.assertEqual(len(self.rows("token_ledger", run_id=run.id)), 2)
+        [step] = self.rows("agent_event", run_id=run.id)
+        self.assertEqual((step["kind"], step["tool_name"], step["input_tokens"], step["rationale"]),
+                         ("model_call", "LeadScore", 20, "extractor model · groq/fake"))
 
     def test_a_failed_run_says_why(self):
         with self.assertRaises(RuntimeError):

@@ -73,7 +73,6 @@ export async function followResult<T>(
   const run = await followRun(runId, {
     ...options,
     onEvent: (event) => {
-      // Steps only: the agent's own tool results also carry a `result`.
       const found = event.kind === "decision" ? event.payload?.result : undefined;
       if (found !== undefined && event.seq > seq) {
         result = found as T;

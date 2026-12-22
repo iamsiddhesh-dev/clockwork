@@ -146,16 +146,18 @@ A 403 or 429 is recorded as "couldn't check", not "gone". Hacker News postings a
 
 **Model roles.** `models.py` and `llm/` are the only places a model provider is named. Every other call site passes a `Role`.
 
+**Agent runs.** A run's transcript is in `agent_step`, a message a row, and `loop.py` decides what to do next from its end. To read one: `select step, message from agent_step where run_id = '…' order by step`. A new tool is a function that returns a dict, added to `ALL_TOOLS`. If it writes, it calls `save_result` as the last thing in its transaction, and gets a case in `WritingToolTest`; see `docs/adr/0012-agent-loop.md`.
+
 **Model capacity.** What is left of each free allowance is in `llm_budget` and `llm_bucket`, shared by every instance. A call reserves its share first and settles up after (`docs/adr/0011-llm-gateway.md`). To see it: `select * from llm_bucket join llm_budget using (budget)`. `remaining` is as of `refilled_at`. Deleting a budget's row resets it. A new provider or model needs a `Budget` in `models.py`; leave a limit as `None` if it is not published.
 
 ## Code layout
 
 ```
-apps/agent/                FastAPI + the Strands agent
+apps/agent/                FastAPI + the agent
   src/clockwork/
-    agent.py               run_agent(): the agent loop for messages and scheduled tasks
+    agent.py               run_agent(): a run from trigger to answer, for messages and scheduled tasks
     api.py                 HTTP routes
-    audit.py               Strands hooks → agent_event
+    audit.py               writes the run trace (agent_event)
     auth.py                checks supabase access tokens
     delivery.py            delivers an approved letter from the outbox
     demo.py                the demo workspace's rows
@@ -169,12 +171,14 @@ apps/agent/                FastAPI + the Strands agent
     importer.py            reads GitHub and a portfolio site into the profile
     ledger.py              model calls, token costs, daily spend cap
     llm/                   the model gateway: capacity, http client, router
+    loop.py                the agent loop: ask the model, run its tools, until it answers
     models.py              model per role, and pricing
     repo/                  all the SQL; user_id required
     requested.py           jobs a button queues
     retry.py               rate-limit retries
     runs.py                records button-started work as runs
     scheduler.py           what a due task does when its job runs
+    steps.py               the run's saved transcript, and a tool's answer with its writes
     sources/               one adapter per job feed, plus link checking
     tools/                 the 12 agent tools
     worker.py              the job queue's worker: leases, retries, dead letter

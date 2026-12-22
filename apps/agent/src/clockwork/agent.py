@@ -1,28 +1,28 @@
-"""run_agent() -- the agent loop. A client message, a pasted reply and a
-scheduled check-in all come through here. Work with no decision to make --
-a button press, a due payment check -- calls the same tool code directly
-and is recorded by runs.manual_run instead.
+"""An agent run, from what set it off to how it ended. A client message, a
+pasted reply and a scheduled check-in all come through here. Work with no
+decision to make -- a button press, a due payment check -- calls the same tool
+code directly and is recorded by runs.manual_run instead.
 
-Opens an `agent_run` row, builds the orchestrator with the audit hook
-attached, runs it, closes the row with an outcome + total cost. Any
-exception is caught, the run is marked failed with the error recorded,
-then re-raised -- so the audit trail always has a terminal status, but
-callers still see the failure. A run a route already queued is carried on
-instead, and left for the worker to close along with its job.
+The run's transcript is saved as it grows (steps.py) and worked through by
+loop.py, so a run whose worker died is carried on from where it stopped:
+
+- A run a route queued has its id in the job. Every attempt comes to
+  `run_agent` with it, and the worker closes the run along with the job.
+- A scheduled check-in opens its own run on the first attempt. Later ones find
+  it by the job (scheduler.py) and call `resume_run`.
 """
 
 from dataclasses import dataclass
 from typing import Literal
 
-from strands import Agent
-
-from .audit import AuditTrail
-from .context import current_job_id, run_context
-from .db import connection
-from .ledger import record_usage, resolve_role
+from .audit import log_event
+from .context import current_job_id, next_event_seq, run_context
+from .db import transaction
+from .ledger import resolve_role
+from .loop import run_loop
 from .models import Role, get_model
 from .repo import runs
-from .retry import orchestrator_retry_strategy
+from .steps import LostRun, Steps, hold_run
 from .tools import ALL_TOOLS
 
 TriggerType = Literal["message", "schedule", "manual"]
@@ -66,71 +66,73 @@ class Trigger:
 @dataclass
 class AgentRun:
     id: str
-    status: Literal["completed", "failed"]
+    status: Literal["completed"]
+    #: What the agent had to say. None if it ended without a word.
     outcome: str | None
-    total_cost_usd: float
-    error: str | None = None
 
 
 def run_agent(trigger: Trigger, *, run_id: str | None = None) -> AgentRun:
-    """With `run_id`, carry on the run a job was queued for: the worker closes
+    """Work on a run until the agent has its answer. A failure is raised.
+
+    With `run_id`, carry on the run a job was queued for: the worker closes
     it, so neither success nor failure is recorded here."""
-    queued = run_id is not None
-    if run_id is None:
-        with connection() as conn:
-            run_id = runs.start(
-                conn,
-                user_id=trigger.user_id,
-                trigger_type=trigger.trigger_type,
-                trigger_ref=trigger.trigger_ref,
-                job_id=current_job_id(),
-            )
+    prompt = {"role": "user", "content": trigger.prompt}
+    if run_id is not None:
+        steps = Steps.load(run_id, trigger.user_id)
+        if not steps.messages:
+            with transaction() as conn:
+                steps.save(conn, prompt)
+            steps.saved(prompt)
+        return AgentRun(id=run_id, status="completed", outcome=_work(steps))
+    with transaction() as conn:
+        run_id = runs.start(
+            conn,
+            user_id=trigger.user_id,
+            trigger_type=trigger.trigger_type,
+            trigger_ref=trigger.trigger_ref,
+            job_id=current_job_id(),
+        )
+        steps = Steps(run_id, trigger.user_id)
+        steps.save(conn, prompt)
+    steps.saved(prompt)
+    return _work_and_close(steps)
 
+
+def resume_run(run_id: str, *, user_id: str) -> AgentRun:
+    """Carry on a run that an earlier attempt at this job opened."""
+    with transaction() as conn:
+        hold_run(conn, user_id=user_id)
+        runs.reopen(conn, run_id, user_id=user_id)
+    return _work_and_close(Steps.load(run_id, user_id))
+
+
+def _work(steps: Steps) -> str | None:
+    if len(steps.messages) > 1:
+        log_event(
+            run_id=steps.run_id, user_id=steps.user_id, seq=next_event_seq() or 0,
+            kind="decision", rationale="Picked up where the last attempt stopped.",
+        )
+    with run_context(user_id=steps.user_id, run_id=steps.run_id):
+        role = resolve_role(steps.user_id, Role.ORCHESTRATOR, run_id=steps.run_id)
+        answer = run_loop(
+            steps, model=get_model(role), role=role, tools=ALL_TOOLS, system_prompt=SYSTEM_PROMPT
+        )
+    return answer.strip() or None
+
+
+def _work_and_close(steps: Steps) -> AgentRun:
+    # Holding the run while closing it: a worker that lost it must not end a
+    # run that another is in the middle of.
     try:
-        with run_context(user_id=trigger.user_id, run_id=run_id):
-            role = resolve_role(trigger.user_id, Role.ORCHESTRATOR, run_id=run_id)
-            model = get_model(role)
-            orchestrator = Agent(
-                model=model,
-                tools=ALL_TOOLS,
-                system_prompt=SYSTEM_PROMPT,
-                hooks=[AuditTrail(run_id, trigger.user_id)],
-                # Retries the one refused model call on a rate limit -- see
-                # retry.orchestrator_retry_strategy for why that is safe
-                # when retrying the whole run below is not.
-                retry_strategy=orchestrator_retry_strategy(),
-                # Server-side call, not an interactive CLI session -- see
-                # ledger.invoke_model's identical note.
-                callback_handler=None,
-            )
-            # Deliberately NOT wrapped in call_with_retry: this single call
-            # may run several tools internally (qualify_lead, draft_reply,
-            # ...) before returning. A 429 that surfaces after some of
-            # those already ran their side effects would, on blind retry,
-            # re-run the whole prompt and could duplicate e.g. an approval
-            # row. Retrying is only safe at the granularity of one tool's
-            # own model call (see ledger.invoke_model), where nothing has
-            # happened yet by the time the model call itself fails -- which
-            # is what the retry_strategy above does for the orchestrator's
-            # own calls. A 429 that outlasts it fails the run cleanly,
-            # safer than a retry that might double-send.
-            try:
-                result = orchestrator(trigger.prompt)
-            finally:
-                record_usage(user_id=trigger.user_id, run_id=run_id, role=role, model=model)
-
-        outcome = str(result)
-        if queued:
-            return AgentRun(id=run_id, status="completed", outcome=outcome, total_cost_usd=0.0)
-        with connection() as conn:
-            # The total is summed from the ledger, so it includes every tool's
-            # own model call and not just the orchestrator's.
-            cost = runs.complete(conn, run_id, user_id=trigger.user_id, outcome=outcome)
-
-        return AgentRun(id=run_id, status="completed", outcome=outcome, total_cost_usd=cost)
-
-    except Exception as exc:
-        if not queued:
-            with connection() as conn:
-                runs.fail(conn, run_id, user_id=trigger.user_id, error=str(exc))
+        outcome = _work(steps)
+        with transaction() as conn:
+            hold_run(conn, user_id=steps.user_id)
+            runs.complete(conn, steps.run_id, user_id=steps.user_id, outcome=outcome)
+    except LostRun:
         raise
+    except Exception as exc:
+        with transaction() as conn:
+            hold_run(conn, user_id=steps.user_id)
+            runs.fail(conn, steps.run_id, user_id=steps.user_id, error=str(exc))
+        raise
+    return AgentRun(id=steps.run_id, status="completed", outcome=outcome)

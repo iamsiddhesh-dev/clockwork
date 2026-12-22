@@ -37,5 +37,5 @@ groq's numbers come from its reply headers and its limits page; the rest from re
 - a bucket allows a burst and then refills, so where a provider counts a sliding minute it can still refuse now and then. that refusal pauses the model for everyone.
 - a caller that dies mid-call leaves its reservation spent. it comes back as the bucket refills.
 - the api runs these two functions as the table owner, because no workspace owns the numbers. the workspace role is granted nothing on them.
-- strands and litellm stay installed until the agent loop is replaced. litellm is no longer imported.
+- strands and litellm stay installed until the agent loop is replaced, which adr-0012 does.
 - when nothing has room, work still waits or fails as before. putting off less urgent work is not built.

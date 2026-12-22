@@ -1,7 +1,7 @@
 """Per-run context (current user_id, run_id) made available to tool
 functions without threading them through every tool signature.
 
-`run_agent()` sets these via `run_context(...)` before invoking the agent;
+`run_agent()` sets these via `run_context(...)` before starting the loop;
 every tool reads them back with `current_user_id()` / `current_run_id()`.
 Contextvars rather than globals so concurrent runs (different users, or
 the scheduler firing many runs at once) never bleed into each other.
@@ -15,13 +15,12 @@ from .db import as_user
 
 _user_id: ContextVar[str | None] = ContextVar("clockwork_user_id", default=None)
 _run_id: ContextVar[str | None] = ContextVar("clockwork_run_id", default=None)
-#: The job being worked on, if any, so the runs it starts can name it.
-_job_id: ContextVar[str | None] = ContextVar("clockwork_job_id", default=None)
+#: The job being worked on, if any, and which attempt at it this is: the runs
+#: it starts name it, and only its current attempt may add to their steps.
+_job: ContextVar[tuple[str, int] | None] = ContextVar("clockwork_job", default=None)
 
-# Event numbering for runs a person starts with a button (see runs.py).
-# The orchestrator's own AuditTrail hook numbers its events itself; this
-# is only set inside `manual_run`, which is also how the ledger knows to
-# write a model_call event into the trace -- nothing else would.
+# Numbers the events of the run being worked on. The worker starts each
+# attempt's from its own thousand; a manual run (runs.py) counts from 1.
 _event_seq: ContextVar["itertools.count[int] | None"] = ContextVar(
     "clockwork_event_seq", default=None
 )
@@ -38,7 +37,7 @@ def event_sequence(start: int = 1):
 
 
 def next_event_seq() -> int | None:
-    """The next event number, or None when not inside a manual run."""
+    """The next event number, or None when nothing is counting."""
     counter = _event_seq.get()
     return next(counter) if counter is not None else None
 
@@ -72,14 +71,20 @@ def current_run_id() -> str | None:
 
 
 @contextmanager
-def job_context(job_id: str):
+def job_context(job_id: str, attempt: int):
     """Runs started inside this block record that this job started them."""
-    token = _job_id.set(job_id)
+    token = _job.set((job_id, attempt))
     try:
         yield
     finally:
-        _job_id.reset(token)
+        _job.reset(token)
+
+
+def current_job() -> tuple[str, int] | None:
+    """The job's id and the attempt number it was leased with."""
+    return _job.get()
 
 
 def current_job_id() -> str | None:
-    return _job_id.get()
+    job = _job.get()
+    return job[0] if job else None

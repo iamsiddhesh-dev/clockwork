@@ -105,10 +105,13 @@ def tool_usage(conn: Conn, *, user_id: str, window: int) -> list[dict]:
 
 
 def activity(conn: Conn, *, user_id: str, limit: int) -> list[dict]:
+    """The latest events, without the agent's own replies: the tool call
+    each one asks for is an event too."""
     return conn.execute(
         """
         select id, run_id, kind, tool_name, rationale, cost_usd, created_at
-        from agent_event where user_id = %s order by created_at desc limit %s
+        from agent_event where user_id = %s and not (kind = 'model_call' and payload ? 'step')
+        order by created_at desc limit %s
         """,
         [user_id, limit],
     ).fetchall()

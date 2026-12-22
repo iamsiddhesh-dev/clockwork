@@ -3,7 +3,7 @@
 `write_task` is the plain function -- callable directly from other tools
 (e.g. `draft_reply` uses it to guarantee a follow-up gets scheduled every
 time, rather than hoping the model decides to). `schedule_task` is the
-`@tool` wrapper so the orchestrator can *also* schedule ad-hoc check-ins
+tool, so the orchestrator can *also* schedule ad-hoc check-ins
 on its own judgement (e.g. "quote accepted, check in on invoice in 14
 days"). Both write the same row; deterministic call sites (like
 draft_reply's own follow-up) don't depend on the model choosing to.
@@ -16,13 +16,12 @@ anything else.
 
 from datetime import timedelta
 
-from strands import tool
-
 from ..clock import now as clock_now
 from ..context import current_user_id
 from ..db import Conn, transaction
 from ..ids import clean_id
-from ..repo import NotFound, tasks
+from ..repo import tasks
+from ..steps import save_result
 
 
 def write_task(
@@ -47,7 +46,6 @@ def write_task(
     )
 
 
-@tool
 def schedule_task(kind: str, subject_type: str, subject_id: str, due_in_days: float, reason: str) -> dict:
     """Schedule a future check-in on something -- a scheduled run will
     re-examine it when the virtual clock reaches the due time and decide
@@ -67,12 +65,12 @@ def schedule_task(kind: str, subject_type: str, subject_id: str, due_in_days: fl
             it exists rather than firing blind.
     """
     subject_id = clean_id(subject_id)
-    try:
-        with transaction() as conn:
-            task_id = write_task(
+    with transaction() as conn:
+        result = {
+            "task_id": write_task(
                 conn, user_id=current_user_id(), kind=kind, subject_type=subject_type,
                 subject_id=subject_id, due_in_days=due_in_days, reason=reason,
             )
-    except NotFound as exc:
-        return {"status": "error", "content": [{"text": str(exc)}]}
-    return {"status": "success", "content": [{"json": {"task_id": task_id}}]}
+        }
+        save_result(conn, result)
+    return result
