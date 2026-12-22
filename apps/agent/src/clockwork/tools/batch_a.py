@@ -4,8 +4,7 @@ data.
 """
 
 from contextlib import nullcontext
-
-from strands import tool
+from typing import Literal
 
 from ..context import current_run_id, current_user_id
 from ..db import Conn, connection, transaction
@@ -15,11 +14,11 @@ from ..ledger import invoke_model
 from ..models import Role
 from ..repo import NotFound, approvals, deals, profiles, threads
 from ..schemas import ExtractedRequirements, LeadScore
+from ..steps import save_result
 from .approvals import create_approval
 from .scheduling import write_task
 
 
-@tool
 def recall(query: str) -> dict:
     """Recall context relevant to the current work: the freelancer's
     profile (skills, rates, positioning, portfolio) plus their past won
@@ -36,13 +35,9 @@ def recall(query: str) -> dict:
         profile = profiles.get(conn, user_id=user_id)
         past_deals = deals.closed(conn, user_id=user_id)
 
-    return {
-        "status": "success",
-        "content": [{"json": {"profile": profile, "past_deals": past_deals, "query": query}}],
-    }
+    return {"profile": profile, "past_deals": past_deals, "query": query}
 
 
-@tool
 def get_thread(thread_id: str) -> dict:
     """Fetch a conversation thread's full message history, oldest first.
 
@@ -55,14 +50,10 @@ def get_thread(thread_id: str) -> dict:
         thread = threads.get(conn, thread_id, user_id=user_id)
         messages = threads.messages(conn, thread_id, user_id=user_id)
 
-    return {
-        "status": "success",
-        "content": [{"json": {"thread": thread, "messages": messages}}],
-    }
+    return {"thread": thread, "messages": messages}
 
 
-@tool
-def log_message(thread_id: str, direction: str, body: str) -> dict:
+def log_message(thread_id: str, direction: Literal["inbound", "outbound"], body: str) -> dict:
     """Append a message to a thread and bump its last_message_at.
 
     Args:
@@ -72,29 +63,19 @@ def log_message(thread_id: str, direction: str, body: str) -> dict:
         body: The message text.
     """
     thread_id = clean_id(thread_id)
-    if direction not in ("inbound", "outbound"):
-        return {
-            "status": "error",
-            "content": [{"text": "direction must be 'inbound' or 'outbound'"}],
-        }
-
-    try:
-        with connection() as conn:
-            user_id = current_user_id()
-            # A run that is tried again must not log the same message twice.
-            message = current_run_id() and threads.find_message(
-                conn, thread_id, user_id=user_id, direction=direction, body=body
-            )
-            message = message or threads.add_message(
-                conn, thread_id, user_id=user_id, direction=direction, body=body
-            )
-    except NotFound as exc:
-        return {"status": "error", "content": [{"text": str(exc)}]}
-
-    return {"status": "success", "content": [{"json": message}]}
+    user_id = current_user_id()
+    with transaction() as conn:
+        # The route has usually logged the message that set the run off, and a
+        # model may ask twice.
+        message = (current_run_id() and threads.find_message(
+            conn, thread_id, user_id=user_id, direction=direction, body=body
+        )) or threads.add_message(
+            conn, thread_id, user_id=user_id, direction=direction, body=body
+        )
+        save_result(conn, message)
+    return message
 
 
-@tool
 def extract_requirements(thread_id: str) -> dict:
     """Extract structured requirements (intent, deliverables, deadline,
     budget hint) from a thread's messages. Cheap classification --
@@ -105,7 +86,7 @@ def extract_requirements(thread_id: str) -> dict:
     """
     thread_id = clean_id(thread_id)
     thread = get_thread(thread_id)
-    messages = thread["content"][0]["json"]["messages"]
+    messages = thread["messages"]
     transcript = "\n".join(f"[{m['direction']}] {m['body']}" for m in messages)
 
     result = invoke_model(
@@ -116,10 +97,9 @@ def extract_requirements(thread_id: str) -> dict:
     )
     extracted: ExtractedRequirements = result.structured_output
 
-    return {"status": "success", "content": [{"json": extracted.model_dump()}]}
+    return extracted.model_dump()
 
 
-@tool
 def qualify_lead(deal_id: str) -> dict:
     """Score a deal hot/warm/cold with a one-sentence rationale citing the
     actual conversation, and write the score onto the deal. Also fills in
@@ -136,10 +116,10 @@ def qualify_lead(deal_id: str) -> dict:
     with connection() as conn:
         deal = deals.get(conn, deal_id, user_id=user_id)
     if not deal:
-        return {"status": "error", "content": [{"text": f"deal {deal_id} not found"}]}
+        raise NotFound("deal", deal_id)
 
     thread = get_thread(deal["thread_id"])
-    messages = thread["content"][0]["json"]["messages"]
+    messages = thread["messages"]
     transcript = "\n".join(f"[{m['direction']}] {m['body']}" for m in messages)
 
     result = invoke_model(
@@ -150,7 +130,7 @@ def qualify_lead(deal_id: str) -> dict:
     )
     score: LeadScore = result.structured_output
 
-    with connection() as conn:
+    with transaction() as conn:
         deals.qualify(
             conn,
             deal_id,
@@ -160,13 +140,13 @@ def qualify_lead(deal_id: str) -> dict:
             estimated_value=score.estimated_value,
             intent=score.intent,
         )
-
-    return {"status": "success", "content": [{"json": score.model_dump()}]}
+        save_result(conn, score.model_dump())
+    return score.model_dump()
 
 
 def _drafted_already(thread_id: str, conn: Conn | None = None) -> dict | None:
-    """The answer for a reply this run has already drafted on this thread: an
-    earlier attempt's, or the model asking twice. One run, one card."""
+    """The answer for a reply this run has already drafted on this thread,
+    when the model asks twice. One run, one card."""
     run_id = current_run_id()
     if run_id is None:
         return None
@@ -177,14 +157,9 @@ def _drafted_already(thread_id: str, conn: Conn | None = None) -> dict | None:
         )
     if card is None:
         return None
-    body = card["payload"].get("body")
-    return {
-        "status": "success",
-        "content": [{"json": {"approval_id": card["id"], "queued": True, "body": body}}],
-    }
+    return {"approval_id": card["id"], "queued": True, "body": card["payload"].get("body")}
 
 
-@tool
 def draft_reply(thread_id: str) -> dict:
     """Draft a reply to the client, grounded in the freelancer's profile
     and voice, and queue it for approval. Client-facing prose -- runs on the
@@ -203,14 +178,14 @@ def draft_reply(thread_id: str) -> dict:
     if drafted := _drafted_already(thread_id):
         return drafted
     thread = get_thread(thread_id)
-    messages = thread["content"][0]["json"]["messages"]
+    messages = thread["messages"]
     transcript = "\n".join(f"[{m['direction']}] {m['body']}" for m in messages)
     # A name typed into the intake form is worth checking; a pitched deal's
     # stored contact is a company or posting title and never is.
-    contact = thread_greeting_source(thread["content"][0]["json"]["thread"])
+    contact = thread_greeting_source(thread["thread"])
 
     context = recall(f"drafting a reply for thread {thread_id}")
-    profile = context["content"][0]["json"]["profile"] or {}
+    profile = context["profile"] or {}
 
     result = invoke_model(
         Role.WRITER,
@@ -257,10 +232,8 @@ def draft_reply(thread_id: str) -> dict:
                 "sent, or the client already replied, no action is needed."
             ),
         )
-
-    return {
-        "status": "success",
-        "content": [
-            {"json": {"approval_id": approval_id, "queued": True, "body": body, "follow_up_task_id": task_id}}
-        ],
-    }
+        written = {
+            "approval_id": approval_id, "queued": True, "body": body, "follow_up_task_id": task_id,
+        }
+        save_result(conn, written)
+    return written

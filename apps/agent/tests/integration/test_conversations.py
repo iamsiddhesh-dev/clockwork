@@ -3,6 +3,7 @@
 from unittest.mock import patch
 
 from clockwork.context import run_context
+from clockwork.repo import NotFound
 from clockwork.tools.batch_a import draft_reply, log_message
 from clockwork.tools.pitching import draft_pitch_for
 from clockwork.tools.scheduling import schedule_task
@@ -20,7 +21,7 @@ class InboundTest(DatabaseTest):
         return job
 
     def test_intake_saves_the_enquiry_and_answers_before_the_agent_runs(self):
-        with patch("clockwork.agent.Agent", side_effect=BROKEN):
+        with patch("clockwork.agent.get_model", side_effect=BROKEN):
             res = self.http.post(
                 f"/intake/{self.me}", json={"contact_name": "Dana", "message": "Need an app"}
             )
@@ -93,9 +94,9 @@ class ToolTest(DatabaseTest):
 
     def test_log_message_refuses_another_workspaces_thread(self):
         thread, _ = self.conversation(self.other)
-        result = log_message(thread, "outbound", "hello")
+        with self.assertRaises(NotFound):
+            log_message(thread, "outbound", "hello")
         self.assertEqual(self.rows("message", thread_id=thread), [])
-        self.assertEqual(result["status"], "error")
 
     def test_scheduling_again_moves_the_same_task(self):
         thread, _ = self.conversation(self.me)

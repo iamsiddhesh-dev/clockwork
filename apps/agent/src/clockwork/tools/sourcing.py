@@ -2,7 +2,7 @@
 
 The scoring job (requested.py) uses `choose_unscored` and
 `score_in_batches`: a pre-filter picks the postings and they are scored a
-few to a call. `score_fit` is the `@tool` wrapper so
+few to a call. `score_fit` is the tool, so
 the orchestrator can also score one on its own initiative. Both go through
 `score_batch` -- the approval gate / audit trail story doesn't change based
 on who called it.
@@ -17,10 +17,8 @@ import logging
 import time
 from typing import Callable
 
-from strands import tool
-
 from ..context import current_user_id
-from ..db import Conn, connection
+from ..db import Conn, connection, transaction
 from ..evidence import capped_score, evidence_index, render_index, strip_refs, verify_evidence
 from ..ids import clean_id
 from ..ledger import invoke_model
@@ -28,6 +26,7 @@ from ..models import Role
 from ..prefilter import select
 from ..repo import NotFound, opportunities, profiles
 from ..schemas import BatchFitScores, PostingScore
+from ..steps import save_result
 
 logger = logging.getLogger("clockwork.scoring")
 
@@ -51,7 +50,7 @@ SECONDS_BETWEEN_BATCHES = 5.0
 POOL_SIZE = 200
 
 
-class ProfileMissingError(RuntimeError):
+class ProfileMissingError(ValueError):
     pass
 
 
@@ -154,7 +153,14 @@ def _save_score(opportunity_id: str, fit: PostingScore, index: list[dict]) -> di
     if cap_reason and cap_reason not in concerns:
         concerns.append(cap_reason)
 
-    with connection() as conn:
+    saved = {
+        "opportunity_id": opportunity_id,
+        "fit_score": score,
+        "rationale": fit.rationale,
+        "evidence": evidence,
+        "concerns": concerns,
+    }
+    with transaction() as conn:
         opportunities.save_score(
             conn,
             opportunity_id,
@@ -163,14 +169,8 @@ def _save_score(opportunity_id: str, fit: PostingScore, index: list[dict]) -> di
             rationale=strip_refs(fit.rationale),
             evidence={"evidence": evidence, "concerns": concerns},
         )
-
-    return {
-        "opportunity_id": opportunity_id,
-        "fit_score": score,
-        "rationale": fit.rationale,
-        "evidence": evidence,
-        "concerns": concerns,
-    }
+        save_result(conn, saved)
+    return saved
 
 
 def score_batch(postings: list[dict], profile: dict) -> tuple[list[dict], list[dict]]:
@@ -267,7 +267,6 @@ def score_in_batches(
         after_batch()
 
 
-@tool
 def score_fit(opportunity_id: str) -> dict:
     """Score how well a sourced opportunity fits the freelancer, using
     their real profile (skills, positioning, rates, portfolio). Writes the
@@ -276,8 +275,4 @@ def score_fit(opportunity_id: str) -> dict:
     Args:
         opportunity_id: The opportunity to score.
     """
-    opportunity_id = clean_id(opportunity_id)
-    try:
-        return {"status": "success", "content": [{"json": score_opportunity(opportunity_id)}]}
-    except (ProfileMissingError, ValueError) as exc:
-        return {"status": "error", "content": [{"text": str(exc)}]}
+    return score_opportunity(clean_id(opportunity_id))

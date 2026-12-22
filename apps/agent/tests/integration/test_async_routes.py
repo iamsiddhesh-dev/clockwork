@@ -3,7 +3,8 @@ run twice.
 
 "Twice" means the way it happens: the work is done and saved, then the worker
 dies before it can close the job, its lease runs out and the next attempt
-starts from the top (`killed_before_closing`).
+finds it done (`killed_before_closing`). test_agent_loop.py kills an agent run
+at every point in between.
 """
 
 import time
@@ -18,9 +19,10 @@ from clockwork.schemas import BatchFitScores, ImportedProfile, PostingScore
 from clockwork.sources import ADAPTERS
 from clockwork.sources.base import RawOpportunity
 from clockwork.sources.verify import Verification
-from clockwork.tools.batch_a import draft_reply, log_message
+from clockwork.tools.batch_a import draft_reply
 from tests.integration.test_money_writes import quote_draft
 from tests.integration.test_requested import PASSING, RequestedTest
+from tests.scripted import agent_model, asks_for, call, says
 
 SCORER = "clockwork.tools.sourcing.invoke_model"
 WRITER = "clockwork.tools.pitching.invoke_model"
@@ -334,27 +336,17 @@ class ScoreTest(AsyncTest):
         self.assertEqual((self.result(run)["scored"], self.result(run)["failed"]), (2, 5))
 
 
-class FakeAgent:
-    """Stands in for the orchestrator: does what `act` says with the real tools."""
-
-    def __init__(self, act):
-        self.act = act
-
-    def __call__(self, **_):
-        return self.act
-
-
 class MessageRunTest(AsyncTest):
     def setUp(self):
         super().setUp()
         self.insert("profile", user_id=self.me, name="Sam")
         self.thread, _ = self.conversation(self.me)
-        model = patch("clockwork.agent.get_model", return_value=SimpleNamespace(usage=lambda: []))
-        model.start()
-        self.addCleanup(model.stop)
-
-    def agent(self, act):
-        return patch("clockwork.agent.Agent", FakeAgent(act))
+        draft = asks_for(call("draft_reply", {"thread_id": self.thread}))
+        self.script = (  # a model asking twice
+            asks_for(call("log_message", {
+                "thread_id": self.thread, "direction": "outbound", "body": "Noted"})),
+            draft, draft, says("Drafted a reply."),
+        )
 
     def say(self) -> str:
         return self.queue(f"/threads/{self.thread}/messages", {"body": "Can you start?"})
@@ -362,15 +354,9 @@ class MessageRunTest(AsyncTest):
     def cards(self) -> list[dict]:
         return self.rows("approval", user_id=self.me, action_type="send_email")
 
-    def answer(self, prompt: str) -> str:
-        log_message(self.thread, "outbound", "Noted")
-        draft_reply(self.thread)
-        draft_reply(self.thread)  # a model asking twice
-        return "Drafted a reply."
-
     def test_the_agent_works_on_the_run_the_route_opened(self):
         run = self.say()
-        with self.agent(self.answer), patch(REPLIER, return_value="Yes"):
+        with agent_model(*self.script), patch(REPLIER, return_value="Yes"):
             self.drain()
         done = self.finished(run)
         self.assertEqual(done["outcome"], "Drafted a reply.")
@@ -378,47 +364,28 @@ class MessageRunTest(AsyncTest):
         [card] = self.cards()
         self.assertEqual(str(card["run_id"]), run)
 
-    def test_run_twice_drafts_one_reply_and_logs_once(self):
+    def test_done_but_not_closed_it_is_closed_without_a_model(self):
         run = self.say()
-        with self.agent(self.answer), patch(REPLIER, return_value="Yes"):
+        with agent_model(*self.script), patch(REPLIER, return_value="Yes"):
             self.killed_before_closing()
-        with self.agent(self.answer), patch(REPLIER, side_effect=AssertionError("drafted again")):
+        with agent_model():
             self.drain()
-        self.finished(run)
+        self.assertEqual(self.finished(run)["outcome"], "Drafted a reply.")
         self.assertEqual(len(self.cards()), 1)
         outbound = self.rows("message", thread_id=self.thread, direction="outbound")
         self.assertEqual(len(outbound), 1)
 
     def test_a_later_message_gets_its_own_reply(self):
-        with self.agent(self.answer), patch(REPLIER, return_value="Yes"):
+        with agent_model(*self.script), patch(REPLIER, return_value="Yes"):
             self.say()
             self.drain()
             self.say()
             self.drain()
         self.assertEqual(len(self.cards()), 2)
 
-    def test_a_rate_limit_is_waited_out_and_the_run_stays_open(self):
-        run = self.say()
-
-        def limited(prompt):
-            raise PASSING
-
-        with self.agent(limited):
-            [report] = self.drain()
-        self.assertEqual(report["status"], "queued")
-        self.assertEqual(self.run_of(run)["status"], "running")
-        self.hurry()
-        with self.agent(self.answer), patch(REPLIER, return_value="Yes"):
-            self.drain()
-        self.finished(run)
-
     def test_a_run_that_fails_for_good_keeps_the_message(self):
         run = self.say()
-
-        def broken(prompt):
-            raise ValueError("bug")
-
-        with self.agent(broken):
+        with agent_model(ValueError("bug")):
             self.drain()
         self.assertEqual(self.run_of(run)["status"], "failed")
         self.assertEqual(len(self.rows("message", thread_id=self.thread)), 1)

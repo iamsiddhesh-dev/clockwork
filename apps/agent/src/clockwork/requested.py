@@ -217,10 +217,8 @@ def agent_run(job: dict) -> dict:
     """A `run_agent` job: a message arrived, or someone asked. The orchestrator
     decides what to do, on the run the route opened.
 
-    Run again, it starts from the top. That is safe because every tool that
-    writes finds what an earlier attempt wrote: one reply per run and thread,
-    one pitch per posting, one open quote per deal, one live reminder per
-    invoice. It does pay for the model calls again.
+    Run again, it goes on from the last step that was saved (steps.py): no
+    model reply is paid for twice, and no tool that wrote is run again.
     """
     payload = job["payload"]
     run = run_agent(

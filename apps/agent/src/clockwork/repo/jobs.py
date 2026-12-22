@@ -115,6 +115,21 @@ def renew(conn: Conn, job_id: str, *, user_id: str, fence: int, lease_seconds: f
     return row is not None
 
 
+def hold(conn: Conn, job_id: str, *, user_id: str, fence: int) -> bool:
+    """Whether the lease is still held, and keep it so until the transaction
+    ends: freeing or taking the job waits for this lock, so nothing written
+    here can land after another worker has started on the same job."""
+    row = conn.execute(
+        """
+        select 1 as held from job
+        where id = %s and user_id = %s and status = 'leased' and attempts = %s
+        for share
+        """,
+        [job_id, user_id, fence],
+    ).fetchone()
+    return row is not None
+
+
 def succeed(conn: Conn, job_id: str, *, user_id: str, fence: int) -> bool:
     """Close a job that did its work. False if the lease had been lost."""
     row = conn.execute(

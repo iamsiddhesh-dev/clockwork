@@ -13,8 +13,6 @@ love to help with your project" is worse than useless -- it's the thing
 every recipient already deletes.
 """
 
-from strands import tool
-
 from ..context import current_run_id, current_user_id
 from ..db import connection, transaction
 from ..evidence import evidence_text, strip_refs
@@ -24,6 +22,7 @@ from ..ledger import invoke_model
 from ..models import Role
 from ..repo import NotFound, approvals, opportunities, profiles
 from ..sources.checking import is_dead
+from ..steps import save_result
 from .approvals import Refused, create_approval
 from .scheduling import write_task
 
@@ -173,11 +172,11 @@ def draft_pitch_for(opportunity_id: str) -> dict:
                 "approved and whether anyone replied before nudging again."
             ),
         )
+        written = {"approval_id": approval_id, "opportunity_id": opportunity_id, "body": body}
+        save_result(conn, written)
+    return written
 
-    return {"approval_id": approval_id, "opportunity_id": opportunity_id, "body": body}
 
-
-@tool
 def draft_pitch(opportunity_id: str) -> dict:
     """Draft outbound outreach for a sourced opportunity, in the
     freelancer's voice and citing their real portfolio, and queue it for
@@ -186,7 +185,4 @@ def draft_pitch(opportunity_id: str) -> dict:
     Args:
         opportunity_id: The sourced opportunity to pitch for.
     """
-    try:
-        return {"status": "success", "content": [{"json": draft_pitch_for(opportunity_id)}]}
-    except (ValueError, NotFound) as exc:
-        return {"status": "error", "content": [{"text": str(exc)}]}
+    return draft_pitch_for(opportunity_id)

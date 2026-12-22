@@ -30,7 +30,6 @@ import re
 from datetime import datetime, timedelta
 
 from psycopg.errors import UniqueViolation
-from strands import tool
 
 from ..clock import now as clock_now
 from ..context import current_user_id
@@ -41,6 +40,7 @@ from ..ledger import invoke_model
 from ..models import Role
 from ..repo import NotFound, approvals, deals, invoices, profiles, quotes, threads
 from ..schemas import QuoteDraft
+from ..steps import save_result
 from .approvals import Refused, create_approval
 
 # How long a quote stands before it goes stale. Long enough not to feel
@@ -333,17 +333,17 @@ def draft_quote_for(deal_id: str) -> dict:
                 "valid_until": valid_until.date().isoformat(),
             },
         )
+        written = {
+            "approval_id": approval_id,
+            "quote_id": quote["id"],
+            "total": total,
+            "currency": currency,
+            "body": body,
+        }
+        save_result(conn, written)
+    return written
 
-    return {
-        "approval_id": approval_id,
-        "quote_id": quote["id"],
-        "total": total,
-        "currency": currency,
-        "body": body,
-    }
 
-
-@tool
 def draft_quote(deal_id: str) -> dict:
     """Price a deal and queue the quote for approval, using the
     freelancer's real rates and the scope in the conversation. Totals are
@@ -352,10 +352,7 @@ def draft_quote(deal_id: str) -> dict:
     Args:
         deal_id: The deal to quote for.
     """
-    try:
-        return {"status": "success", "content": [{"json": draft_quote_for(deal_id)}]}
-    except (ValueError, NotFound) as exc:
-        return {"status": "error", "content": [{"text": str(exc)}]}
+    return draft_quote_for(deal_id)
 
 
 # ── invoice ─────────────────────────────────────────────────────────────
@@ -365,7 +362,9 @@ def draft_invoice_for(quote_id: str) -> dict:
     """Raise an invoice against an accepted quote and queue it for
     approval. Nothing is sent."""
     with transaction() as conn:
-        return raise_invoice(conn, clean_id(quote_id))
+        written = raise_invoice(conn, clean_id(quote_id))
+        save_result(conn, written)
+    return written
 
 
 def raise_invoice(conn: Conn, quote_id: str) -> dict:
@@ -440,7 +439,6 @@ def raise_invoice(conn: Conn, quote_id: str) -> dict:
     }
 
 
-@tool
 def draft_invoice(quote_id: str) -> dict:
     """Raise an invoice for an accepted quote and queue it for approval.
     Fails if the quote has not been marked accepted by a human. Does NOT
@@ -449,10 +447,7 @@ def draft_invoice(quote_id: str) -> dict:
     Args:
         quote_id: The accepted quote to invoice.
     """
-    try:
-        return {"status": "success", "content": [{"json": draft_invoice_for(quote_id)}]}
-    except (ValueError, NotFound) as exc:
-        return {"status": "error", "content": [{"text": str(exc)}]}
+    return draft_invoice_for(quote_id)
 
 
 # ── chase ───────────────────────────────────────────────────────────────
@@ -546,7 +541,7 @@ def chase_payment_for(invoice_id: str) -> dict:
     body = apply_greeting(str(result), contact)
 
     try:
-        with connection() as conn:
+        with transaction() as conn:
             approval_id = create_approval(
                 conn,
                 action_type="send_payment_chase",
@@ -567,21 +562,21 @@ def chase_payment_for(invoice_id: str) -> dict:
                     "days_overdue": days_overdue,
                 },
             )
+            written = {
+                "action": "chase_drafted",
+                "approval_id": approval_id,
+                "invoice_id": invoice_id,
+                "days_overdue": days_overdue,
+                "body": body,
+            }
+            save_result(conn, written)
     except UniqueViolation:
         # Someone else drafted one while the model wrote this: "Chase now" and
         # a scheduled check can run at once. db/018 allows one live reminder.
         return already_waiting
-
-    return {
-        "action": "chase_drafted",
-        "approval_id": approval_id,
-        "invoice_id": invoice_id,
-        "days_overdue": days_overdue,
-        "body": body,
-    }
+    return written
 
 
-@tool
 def chase_payment(invoice_id: str) -> dict:
     """Draft the next payment reminder for an overdue invoice and queue it
     for approval. Tone escalates with how many reminders have already
@@ -591,7 +586,4 @@ def chase_payment(invoice_id: str) -> dict:
     Args:
         invoice_id: The invoice to chase.
     """
-    try:
-        return {"status": "success", "content": [{"json": chase_payment_for(invoice_id)}]}
-    except (ValueError, NotFound) as exc:
-        return {"status": "error", "content": [{"text": str(exc)}]}
+    return chase_payment_for(invoice_id)

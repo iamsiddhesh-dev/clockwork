@@ -60,11 +60,9 @@ class RouterTest(unittest.TestCase):
 
     def test_the_first_with_room_answers(self):
         router = self.router(reply())
-        self.assertEqual(router.complete(HELLO).text, "hi")
+        answer = router.complete(HELLO)
+        self.assertEqual((answer.text, answer.candidate), ("hi", FIRST))
         self.assertEqual(self.asked, [FIRST])
-        [used] = router.usage()
-        self.assertEqual((used.candidate, used.requests, used.input_tokens, used.output_tokens),
-                         (FIRST, 1, 100, 20))
 
     def test_one_without_room_is_not_called(self):
         router = self.router(reply(), waits={"a": 30})
@@ -75,9 +73,8 @@ class RouterTest(unittest.TestCase):
         for kind in ("limited", "too_large", "down", "unusable", "timeout", "rejected"):
             with self.subTest(kind):
                 router = self.router(error(kind), reply())
-                router.complete(HELLO)
+                self.assertEqual(router.complete(HELLO).candidate, SECOND)
                 self.assertEqual(self.asked, [FIRST, SECOND])
-                self.assertEqual([u.candidate for u in router.usage()], [SECOND])
                 self.assertEqual(self.capacity.log, [
                     ("reserve", "a"), (kind, "a"), ("reserve", "b"), ("answered", "b"),
                 ])

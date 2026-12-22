@@ -61,6 +61,12 @@ def cancel_pending(conn: Conn, *, user_id: str, kind: str, subject_id: str) -> N
     )
 
 
+def get(conn: Conn, task_id: str, *, user_id: str) -> dict | None:
+    return conn.execute(
+        "select * from task where id = %s and user_id = %s", [task_id, user_id]
+    ).fetchone()
+
+
 def firing(conn: Conn, task_id: str, *, user_id: str, due_at: str) -> dict | None:
     """The task, if it is still waiting on the firing a job was queued for:
     handed to a job (`running`) and still due when it was. None once it was

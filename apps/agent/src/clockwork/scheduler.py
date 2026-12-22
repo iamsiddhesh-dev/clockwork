@@ -9,17 +9,18 @@ through `draft_reply` and the approval gate.
 
 Safe to run again, as every job must be (worker.py): a job names the task
 and the due date it was queued for, and does nothing once the task has
-moved on. A run that already drafted a reply re-armed the task, so its
-second attempt finds a later due date and stops; one that drafted a payment
-reminder finds it waiting for approval and drafts no second one.
+moved on. A check-in whose agent run was begun by an earlier attempt goes on
+with that run, whatever has become of the task since: the reply it drafted
+moved the task to a later date itself. A payment check that drafted a reminder
+finds it waiting for approval and drafts no second one.
 """
 
 from datetime import timedelta
 
-from .agent import Trigger, run_agent
+from .agent import AgentRun, Trigger, resume_run, run_agent
 from .clock import now as clock_now
 from .db import connection
-from .repo import approvals, opportunities, quotes, tasks
+from .repo import approvals, opportunities, quotes, steps, tasks
 from .runs import manual_run
 from .tools.money import chase_payment_for
 
@@ -96,7 +97,6 @@ def _run_payment_check(task: dict) -> dict:
 
 def _run_task(task: dict) -> dict:
     task_id = task["id"]
-    original_due_at = task["due_at"]
 
     reason = (task.get("payload") or {}).get("reason", "no reason recorded")
 
@@ -219,6 +219,10 @@ def _run_task(task: dict) -> dict:
             prompt=prompt,
         )
     )
+    return _finish_run(task, run)
+
+
+def _finish_run(task: dict, run: AgentRun) -> dict:
     # draft_reply schedules its OWN follow-up on the same
     # (kind, subject_type, subject_id) idempotency key -- so a nudge
     # this run drafted re-arms this exact task row with a new due_at
@@ -227,12 +231,9 @@ def _run_task(task: dict) -> dict:
     # If that happened, the row is already correctly 'pending' with
     # the new date; blindly stamping 'done' here would clobber that
     # reschedule. Only mark done when nothing moved the due date.
-    with connection() as conn:
-        tasks.finish_unless_rearmed(
-            conn, task_id, user_id=task["user_id"], due_at=original_due_at
-        )
+    _finish(task)
     return {
-        "task_id": task_id,
+        "task_id": task["id"],
         "kind": task["kind"],
         "subject_type": task["subject_type"],
         "subject_id": task["subject_id"],
@@ -247,11 +248,14 @@ def run_task_job(job: dict) -> dict:
     if the task is still waiting on that firing. A failure is raised for the
     worker to retry or give up on; the task stays `running` meanwhile, and
     the job records what went wrong."""
-    payload = job["payload"]
+    payload, user_id = job["payload"], job["user_id"]
     with connection() as conn:
-        task = tasks.firing(
-            conn, payload["task_id"], user_id=job["user_id"], due_at=payload["due_at"]
-        )
+        begun = steps.run_begun_by(conn, job["id"], user_id=user_id)
+        task = tasks.firing(conn, payload["task_id"], user_id=user_id, due_at=payload["due_at"])
+        if begun and task is None:
+            task = tasks.get(conn, payload["task_id"], user_id=user_id)
+    if begun and task:
+        return _finish_run(task | {"due_at": payload["due_at"]}, resume_run(begun, user_id=user_id))
     if task is None:
         return {
             "task_id": payload["task_id"],

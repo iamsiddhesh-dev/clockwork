@@ -1,6 +1,6 @@
 # Clockwork
 
-**A Strands agent that runs the business half of freelancing: finding work, pitching, replying, quoting, invoicing and chasing payment, on its own schedule, with a human approving everything that reaches a client.**
+**An agent that runs the business half of freelancing: finding work, pitching, replying, quoting, invoicing and chasing payment, on its own schedule, with a human approving everything that reaches a client.**
 
 **[Live demo](https://clockwork-live.vercel.app)** · **[Architecture](docs/architecture.svg)** · Built for the Agents for Humans hackathon, Professional Agents track.
 
@@ -45,21 +45,24 @@ Models run on free tiers. If a step reports a rate limit, wait a minute and retr
 
 ![Architecture](docs/architecture.svg)
 
-- **Agent loop.** A client message, a pasted reply and scheduled check-ins call `run_agent()`, where a Strands agent reads the situation and chooses tools.
+- **Agent loop.** A client message, a pasted reply and scheduled check-ins call `run_agent()`, where the agent reads the situation and chooses tools.
 - **Buttons.** Setup, find leads, score, pitch, quote, invoice and chase call the same tool code directly. Both paths are recorded as runs.
 - **Time trigger.** A due task becomes a job in a postgres queue (leases with `skip locked`, retries with backoff, a dead letter list). On Vercel, pg_cron calls a secret-protected `POST /internal/worker/drain` in any minute with work, and a trigger calls it at once for a job someone is waiting for; locally a worker process is woken by NOTIFY. Check-ins wake the agent; payment checks call the chase code directly, since there is no decision for a model to make. A virtual clock routes every time read through `clock.now()`, so the demo can move days ahead.
 - **Approval gate in code.** Approval-gated tools have no code path that sends. They write a pending `approval` row, and a separate executor acts only after a human approves. It writes the message to an outbox in the same transaction as everything else the approval changes, and a job delivers it.
+- **Picks up where it stopped.** Each step of an agent run is saved before the next, and a tool's writes commit together with its answer. A run whose server dies goes on from its last step, without paying for a model reply twice or drafting anything twice ([why](docs/adr/0012-agent-loop.md)).
 - **Safe to repeat.** Writes that are one transaction take an `Idempotency-Key`, so the web app can retry after a lost response without approving or invoicing twice.
 
-## How it uses Strands Agents
+## The agent loop and its models
 
-| Feature | Use |
+The loop is about 150 lines of its own code, with no agent framework ([why](docs/adr/0012-agent-loop.md)).
+
+| Part | What it does |
 |---|---|
-| `Agent` + `@tool` | 12 typed tools: `recall`, `get_thread`, `log_message`, `extract_requirements`, `qualify_lead`, `draft_reply`, `schedule_task`, `score_fit`, `draft_pitch`, `draft_quote`, `draft_invoice`, `chase_payment` |
-| `structured_output_model` | Pydantic schemas for fit scores, lead qualification, requirement extraction, quote line items and the profile import |
-| Hooks | `BeforeToolCallEvent`, `AfterToolCallEvent`, `AfterInvocationEvent` record each tool call's input, result and latency; model tokens and cost go to a ledger; the Run Trace streams both live |
-| `ModelRetryStrategy` | Subclassed to also retry when no provider has capacity, retrying only the refused model call rather than the whole run |
-| Custom `Model` | Clockwork's own gateway: models routed by role, free allowances shared across instances, fallback across providers (below) |
+| Tools | 12 typed functions, described to the model by their signatures and docstrings: `recall`, `get_thread`, `log_message`, `extract_requirements`, `qualify_lead`, `draft_reply`, `schedule_task`, `score_fit`, `draft_pitch`, `draft_quote`, `draft_invoice`, `chase_payment` |
+| Structured output | Pydantic schemas for fit scores, lead qualification, requirement extraction, quote line items and the profile import; an answer that does not fit is sent back once |
+| Trace | each model reply and tool call with its latency, tokens and cost, streamed live to the Run Trace |
+| Failures | a tool that says no tells the model why; one that ran out of model allowance is tried again later, from that step |
+| Gateway | models routed by role, free allowances shared across instances, fallback across providers (below) |
 
 | Role | Tried first | Then | Job |
 |---|---|---|---|
