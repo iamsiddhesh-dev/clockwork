@@ -85,3 +85,14 @@ left out for lack of evidence: indexes on `profile (user_id)`, `opportunity (sou
 - anything on vercel, where the database is in the same region and a round trip costs far less.
 - write routes against supabase since the reads moved.
 - cold start. dropping the supabase client removed 12 packages, but import time was not re-timed.
+
+## the score button's count
+
+2026-12-22. `GET /opportunities/stats` now also says how many postings scoring would still send to the model, so it reads up to 200 unscored ones and runs the pre-filter over them. local postgres, api in process, 200 postings of 2,000 characters, 15 requests.
+
+| 200 unscored | p50 | round trips |
+|---|---|---|
+| first version | 1,276 ms | 7 |
+| plain substring test before each pattern | 43 ms | 7 |
+
+the pre-filter's pattern opens with a lookbehind, so python tried it at every character for every skill. with nothing unscored the route takes 16 ms.

@@ -55,8 +55,11 @@ def profile_terms(profile: dict) -> list[str]:
 
 def _mentions(text: str, term: str) -> bool:
     spellings = (term, *ALIASES.get(term, ()))
+    # The plain substring test first: a pattern that opens with a lookbehind
+    # is tried at every character, and most terms are not in most postings.
     return any(
-        re.search(rf"(?<![\w.+#]){re.escape(s)}(?:s\b)?(?![\w+#])", text) for s in spellings
+        s in text and re.search(rf"(?<![\w.+#]){re.escape(s)}(?:s\b)?(?![\w+#])", text)
+        for s in spellings
     )
 
 

@@ -190,6 +190,8 @@ export type LinkCheckReport = {
 export type OpportunityStats = {
   total: number;
   scored: number;
+  /** Unscored postings that scoring would send to the model. */
+  to_score: number;
   by_source: Record<string, number>;
 };
 

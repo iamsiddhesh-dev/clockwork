@@ -131,7 +131,7 @@ from .sources import ensure_sources
 from .tools.approvals import Refused
 from .tools.money import check_quotable, raise_invoice
 from .tools.pitching import check_pitchable
-from .tools.sourcing import ProfileMissingError, require_profile
+from .tools.sourcing import ProfileMissingError, left_to_score, require_profile
 
 
 @asynccontextmanager
@@ -522,17 +522,19 @@ def opportunity_stats(user_id: str = Depends(get_current_user_id)) -> dict:
     The header on the Opportunities screen reads "84 sourced, 61 scored".
     Once the list is paged, counting the rows in hand would turn that
     into "20 sourced, 14 scored" -- a number that shrinks as you paginate
-    is worse than no number. These are counted in the database, over
-    everything.
+    is worse than no number. These are counted over everything, and
+    `to_score` is what the score button has left to do.
     """
     with connection() as conn:
         sources = ensure_sources(user_id, conn)
         counted = opportunities.counts_by_source(conn, user_id=user_id)
+        to_score = left_to_score(conn, user_id)
     by_source = {row["source_id"]: row["total"] for row in counted}
 
     return {
         "total": sum(row["total"] for row in counted),
         "scored": sum(row["scored"] for row in counted),
+        "to_score": to_score,
         "by_source": {source["id"]: by_source.get(source["id"], 0) for source in sources},
     }
 

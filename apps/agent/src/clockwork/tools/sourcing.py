@@ -228,6 +228,19 @@ def choose_unscored(limit: int) -> tuple[list[dict], dict[str, int]]:
     return select(pending, profile, limit)
 
 
+def left_to_score(conn: Conn, user_id: str) -> int:
+    """How many postings asking to score would still send to the model: the
+    unscored ones the pre-filter lets through (`choose_unscored`, with no
+    limit on the batch). Counting every unscored row would include postings
+    that are never sent, so the number would never reach nothing."""
+    profile = profiles.get(conn, user_id=user_id)
+    if not profile:
+        return 0
+    pending = opportunities.unscored(conn, user_id=user_id, limit=POOL_SIZE)
+    chosen, _ = select(pending, profile, POOL_SIZE)
+    return len(chosen)
+
+
 def score_in_batches(
     rows: list[dict],
     *,

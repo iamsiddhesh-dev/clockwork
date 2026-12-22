@@ -107,6 +107,7 @@ export function OpportunityList({
   pageSize,
   sources,
   hasProfile,
+  toScore,
 }: {
   initial: Opportunity[];
   total: number;
@@ -115,6 +116,8 @@ export function OpportunityList({
   /** `undefined` means the profile could not be read, which is not the
    *  same as there not being one -- see the page's comment. */
   hasProfile: boolean | undefined;
+  /** Postings across the workspace that scoring would still take. */
+  toScore: number | undefined;
 }) {
   const router = useRouter();
   const [items, setItems] = useState(initial);
@@ -293,7 +296,6 @@ export function OpportunityList({
   // the query's too, so page two continues page one instead of being
   // re-sorted against a different set.
   const visible = items;
-  const unscored = visible.filter((o) => o.fit_score === null).length;
 
   return (
     <>
@@ -308,17 +310,17 @@ export function OpportunityList({
 
         <button
           className="cw-btn"
-          disabled={working.score !== undefined || hasProfile === false || unscored === 0}
+          disabled={working.score !== undefined || hasProfile === false || toScore === 0}
           title={
             hasProfile === false
               ? "Fill in your profile first — scoring compares postings against it"
-              : unscored === 0
+              : toScore === 0
                 ? "Nothing left to score"
                 : undefined
           }
           onClick={() => void scoreFit()}
         >
-          {working.score ?? `Score fit${unscored ? ` (${unscored} left)` : ""}`}
+          {working.score ?? `Score fit${toScore ? ` (${toScore} left)` : ""}`}
         </button>
 
         <button

@@ -357,11 +357,39 @@ class OpportunityRouteTest(ReadTest):
             {
                 "total": 4,
                 "scored": 1,
+                "to_score": 0,  # no profile to score against
                 "by_source": {hn: 2, sources["remotive"]: 1, sources["remoteok"]: 0},
             },
         )
         # asked again, the same three sources rather than three more
         self.assertEqual(len(self.get("/sources").json()), 3)
+
+    def to_score(self) -> int:
+        return self.get("/opportunities/stats").json()["to_score"]
+
+    def test_left_to_score_is_counted_past_the_page_on_screen(self):
+        self.insert("profile", user_id=self.me, name="Sam", skills="{python}")
+        for _ in range(10):  # a full first page, all of it scored
+            self.opportunity(self.me, body="Python work", fit_score=50, status="scored")
+        for _ in range(12):
+            self.opportunity(self.me, body="Python work")
+        self.opportunity(self.other, body="Python work")
+
+        first = self.get("/opportunities?limit=10").json()
+        self.assertTrue(all(row["fit_score"] is not None for row in first))
+        self.assertEqual(self.to_score(), 12)
+
+    def test_left_to_score_leaves_out_what_is_never_sent_to_the_model(self):
+        self.insert(
+            "profile", user_id=self.me, name="Sam", skills="{python}", min_project_budget=1000
+        )
+        self.opportunity(self.me, body="Python work")
+        self.opportunity(self.me, body="Python work", link_status="gone")
+        self.opportunity(self.me, body="Python work", link_status="closed")
+        self.opportunity(self.me, body="Python work, budget: $200")
+        self.opportunity(self.me, body="Line cook wanted")
+        self.opportunity(self.me, body="Python work", status="dismissed")
+        self.assertEqual(self.to_score(), 1)
 
     def test_dismiss(self):
         opp = self.opportunity(self.me)

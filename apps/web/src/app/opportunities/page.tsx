@@ -76,6 +76,9 @@ export default async function OpportunitiesPage() {
         total={first.total}
         pageSize={PAGE_SIZE}
         sources={sources ?? []}
+        // Over the whole workspace, so it comes with the header's counts and
+        // is re-read with them. Undefined if they could not be fetched.
+        toScore={stats?.to_score}
         // Undefined rather than false when the profile could not be
         // fetched, so the "you have no profile" banner only appears when
         // that is actually known to be true.
