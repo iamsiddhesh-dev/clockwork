@@ -193,6 +193,7 @@ apps/agent/                FastAPI + the agent
     gmail.py               google's oauth and the gmail calls
     evidence.py            evidence index, citation checks, score caps
     executor.py            carries out an approval after a human approves
+    formatting.py          **bold** and `code` in a letter, for the email; the web draws the same two
     greeting.py            who a message greets, decided in code
     idempotency.py         Idempotency-Key: one answer per key
     ids.py                 cleans ids the model copies back with look-alike dashes

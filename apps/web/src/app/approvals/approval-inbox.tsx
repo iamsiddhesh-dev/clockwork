@@ -7,6 +7,7 @@ import { api, type Approval, type Delivery } from "@/lib/api";
 import { accessToken } from "@/lib/account";
 import { followRun } from "@/lib/follow-run";
 import { Empty } from "@/components/ui";
+import { RichText } from "@/components/rich-text";
 import { approvalEffects, cleanText, runErrorText } from "@/lib/humanize";
 import { actionVerb, subjectOf, workflowOf } from "./labels";
 
@@ -344,7 +345,7 @@ export function ApprovalInbox({ initialApprovals }: { initialApprovals: Approval
                         boxShadow: "var(--hi)",
                       }}
                     >
-                      {String(approval.payload.body ?? "(no body)")}
+                      <RichText text={String(approval.payload.body ?? "(no body)")} />
                     </pre>
                   )}
 
