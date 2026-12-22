@@ -28,7 +28,7 @@ approving a message only recorded it: the freelancer copied it into their own ma
 ## consequences
 - a crash between saving a draft and recording its id leaves a stray draft in gmail, and never a second email.
 - two workers sending the same draft at the same instant is left to gmail. the lease check makes the window one request wide; it does not close it.
-- checked against a stand-in for gmail, not yet against google. `scripts/check_gmail.py` checks the parts google does not document.
+- the tests run against a stand-in for gmail. the parts google does not document were checked on a real account on 2026-12-22 with `scripts/check_gmail.py`: a sent draft is gone and can't be sent again, our header is kept, and an answer joins its thread.
 - both permissions are in google's strictest class. opening this to other people's accounts means a review and a yearly assessment.
 - disconnecting, or deleting the workspace, asks google to void the token. if google does not answer it is forgotten here all the same.
 - losing `TOKEN_KEY` means reconnecting. it can be rotated: several keys, the first one encrypts.

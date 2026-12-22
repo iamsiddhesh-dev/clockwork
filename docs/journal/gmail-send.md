@@ -21,7 +21,7 @@ one case is left, where the draft is gone and the letter isn't in sent. somebody
 - the approval card now says from, to and subject before you click, and that is what is sent.
 - every letter has an opt-out link, and there is a cap of 20 a day.
 - 27 guards were broken on purpose and 2 went unnoticed: a draft left in a mailbox that is no longer the connected one, and a sealed token passed off as a sign-in. both have tests now.
-- not tried against google yet.
+- checked against google on one real account: a sent draft is gone, can't be sent again, and shows up in sent with our header at the first look. a crash in the middle of a real send has not been tried.
 
 ## lesson
 "exactly once" across two systems isn't something you build on your own side. you look for a step on the other side that can only happen once, and hang your record on that. here it was a feature nobody thinks of as one: a draft disappears when you send it.

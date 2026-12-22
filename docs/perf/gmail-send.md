@@ -28,4 +28,4 @@ in gmail's quota a draft is 10 units and a send 100, against 6,000 a minute for 
 
 ## not measured
 
-time against the real gmail, and whether it behaves as documented. `scripts/check_gmail.py` answers the second once an account is connected.
+time per letter against the real gmail, and a worker killed in the middle of a real send. what the design relies on was checked on a real account on 2026-12-22 (`scripts/check_gmail.py`, 7 of 7): among them, a sent draft can't be sent again, and the sent message was listed with our header at the first look.

@@ -71,7 +71,7 @@ Open `http://localhost:3000` and sign in. A new sign-in goes to onboarding. Loca
 Without this, approving a message only records it.
 
 1. In the [Google Cloud console](https://console.cloud.google.com/), make a project and enable the **Gmail API**. No billing account is needed.
-2. **Google Auth Platform → Audience:** choose **Personal** if only the account you are signed in with will connect. It cannot be changed later. **External** in testing takes up to 100 listed accounts, which reconnect every 7 days.
+2. Choose who can connect. **Personal**, for only the account you are signed in with, is set up on [its own page](https://console.cloud.google.com/auth/overview/personal), which makes the project and the client of step 4 together; it cannot be changed later. **External** in testing (**Google Auth Platform → Audience**) takes up to 100 listed accounts, which reconnect every 7 days.
 3. **Data Access:** add the scopes `gmail.compose` and `gmail.readonly`.
 4. **Clients:** create a **Web application** client. Redirect URIs, exactly: `http://localhost:3000/auth/gmail/callback` and `https://<your web app>/auth/gmail/callback`.
 5. On the API, set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `WEB_URL` and `TOKEN_KEY` (`.env.example` says how to make one). Use a different `TOKEN_KEY` for each deployment.
