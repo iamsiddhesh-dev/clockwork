@@ -43,7 +43,12 @@ import times were noisy and the ranges overlap. the direction held on both syste
 - a client's reply through a whole job: 3 agent replies, 7,277 tokens, 7.5 s, one draft. the run started on groq and moved to gemini.
 - the same, stopped after 4 steps, with groq then cut off: gemini went on from the saved transcript, 6,971 tokens in all, 5.9 s, one draft.
 
+## on the hosted app
+`d03a817`, a few minutes after the deploy.
+- a client's message through the agent, twice in one workspace: 10.3 and 13.8 s from posting it to the end of the run, first attempt both times, 8 saved steps and one new draft each. both moved between groq and gemini. most of the second was one 8.9 s score on gemini.
+- `scripts/measure_hosted.py`, 4 approvals and 3 chases: approve to done 0.98 s and chase to drafted 1.98 s (medians). chase was 1.99 s before; it does not use the loop.
+- first `/health` after a quiet spell, one sample each: 4.3 s before, 1.9 s after (25 minutes idle). the next requests took 0.11 to 0.14 s both ways. how long the old one had been idle was not controlled, so take it as a direction.
+
 ## not measured
-- a cold start on the hosted app.
 - the cost of saving a step on the hosted app. it is one short transaction per message.
 - openrouter with this loop.
