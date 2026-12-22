@@ -7,6 +7,7 @@ import { ContactEmail } from "./contact-email";
 import { ReplyBox } from "./reply-box";
 import { CHANNEL_LABELS } from "@/lib/humanize";
 import { LocalTime } from "@/components/local-time";
+import { RichText } from "@/components/rich-text";
 
 export const dynamic = "force-dynamic";
 
@@ -100,7 +101,7 @@ export default async function ThreadDetailPage(props: PageProps<"/threads/[id]">
                   color: "var(--sub)",
                 }}
               >
-                {message.body}
+                <RichText text={message.body} />
               </p>
               <p
                 className="cw-mono"

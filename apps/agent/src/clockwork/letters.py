@@ -10,7 +10,9 @@ from dataclasses import asdict, dataclass
 from email.message import EmailMessage
 from email.policy import SMTP
 from email.utils import formataddr
+from html import escape
 
+from . import formatting
 from .mailbox import web_url
 from .tools.approvals import Refused
 
@@ -114,8 +116,13 @@ def compose(letter: dict, *, user_id: str, sent_from: str, reply_to_id: str | No
     if reply_to_id:
         message["In-Reply-To"] = reply_to_id
         message["References"] = reply_to_id
-    message.set_content(
-        f"{letter['body'].rstrip()}\n\n--\n"
-        f"Don't want email from me? {opt_out_url(user_id, letter['id'])}\n"
-    )
+    body = letter["body"].rstrip()
+    stop = opt_out_url(user_id, letter["id"])
+    message.set_content(f"{formatting.plain(body)}\n\n--\nDon't want email from me? {stop}\n")
+    if formatting.has_marks(body):  # else plain text says it all
+        message.add_alternative(
+            f"<div>{formatting.html(body)}<br>\n<br>\n--<br>\n"
+            f"Don't want email from me? <a href=\"{escape(stop)}\">{escape(stop)}</a></div>\n",
+            subtype="html",
+        )
     return message.as_bytes()
