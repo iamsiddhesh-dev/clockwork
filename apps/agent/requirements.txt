@@ -2,7 +2,7 @@
 # built and tested against.
 #
 # Derived, not hand-picked: the packages the code imports (fastapi, psycopg,
-# pydantic, pydantic-settings, httpx, PyJWT, cryptography, uvicorn, and
+# pydantic, pydantic-settings, httpx, PyJWT, cryptography, markdown-it-py, uvicorn, and
 # python-dotenv in scripts/) and everything those declare, evaluating each
 # one's platform marker as a Linux build does.
 
@@ -18,6 +18,8 @@ h11==0.16.0
 httpcore==1.0.9
 httpx==0.28.1
 idna==3.18
+markdown-it-py==4.2.0
+mdurl==0.1.2
 psycopg[binary]==3.3.10
 psycopg-pool==3.3.4
 pycparser==3.0
