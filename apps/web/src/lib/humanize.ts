@@ -131,6 +131,13 @@ export function cleanText(text: string | null | undefined): string {
 /** A run's stored error is the raw exception. Say what it means instead. */
 export function runErrorText(error: string | null | undefined): string {
   if (!error) return "";
+  const retry = error.match(/trying again in (\d+)s$/);
+  if (retry) {
+    const why = /rate.?limit|429|tokens per minute/i.test(error)
+      ? "The AI provider's limit was reached."
+      : "A step didn't go through.";
+    return `${why} Trying again in ${retry[1]}s.`;
+  }
   if (/lease ran out|worker stopped/i.test(error)) {
     return "The worker stopped before this finished. It is tried again on its own.";
   }

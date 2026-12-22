@@ -124,7 +124,11 @@ The API's database blocks run as the `clockwork_user` role that `015_row_level_s
 
 **Rejecting a card.** Rejecting a quote or invoice card also voids its draft, so the deal can be quoted, or the quote invoiced, again. A voided invoice's number is not reused.
 
-**Approving.** Everything an approval does is one transaction. If it fails, nothing was written, the approval is still pending, and the failed attempt shows in Runs.
+**Approving.** Everything an approval changes is one transaction, including a letter in the `outbox` and the job that delivers it. If it fails, nothing was written, the approval is still pending, and the failed attempt shows in Runs. The approval is `approved` until the letter is delivered, then `executed`, or `failed` if delivery gives up; its job can then be retried from Runs. Only `executor.py` adds letters. Delivery records the message as sent and transmits nothing yet (`delivery.py`).
+
+**Repeating a write.** Routes that take `once` are one transaction and accept an `Idempotency-Key` header: the same request with the same key gets the first answer again. The web client sends a key with those and retries them. A route that calls a model or the network must not take one until it queues a job instead (`docs/adr/0009-idempotent-writes.md`).
+
+**Work behind a 202.** The route opens a run and queues a job naming it (`runs.queue_run`); the screen follows the run with `followRun` until it ends. Every attempt of the job writes to that run, and the worker closes both together. To add one: a handler in `requested.py` that returns `{"outcome": ...}` and is safe to run twice, and a `Kind` in `worker.py`.
 
 **Link checking.** Checks run in this order:
 1. the host answers
@@ -136,7 +140,7 @@ A 403 or 429 is recorded as "couldn't check", not "gone". Hacker News postings a
 
 **Paging.** Opportunities, runs, threads and deals are paged server-side with `?limit=&offset=`. The total is returned in an `X-Total-Count` header, and header counts are counted in the database. Quotes and invoices are not paged, because the Money page compares every deal against every quote.
 
-**Payment reminders.** Tone escalates by `invoice.chase_count`, which only increases when a reminder is approved. Marking an invoice paid cancels the pending reminder task. A scheduled payment check calls `chase_payment_for` directly rather than through the agent, and retries once on a database or network timeout.
+**Payment reminders.** Tone escalates by `invoice.chase_count`, which only increases when a reminder is approved. Marking an invoice paid cancels the pending reminder task, and a reminder approved but not yet delivered is withdrawn. An invoice has at most one reminder waiting or on its way, by a unique index. A scheduled payment check calls `chase_payment_for` directly rather than through the agent.
 
 **Check-ins.** A scheduled follow-up or quote check-in is pushed back 3 days, without a model call, while a drafted reply on that conversation is still waiting for approval. A pitch follow-up for a pitch that was never approved is skipped.
 
@@ -151,17 +155,20 @@ apps/agent/                FastAPI + the Strands agent
     api.py                 HTTP routes
     audit.py               Strands hooks → agent_event
     auth.py                checks supabase access tokens
+    delivery.py            delivers an approved letter from the outbox
     demo.py                the demo workspace's rows
     clock.py               virtual clock; every time read goes through it
     db.py                  postgres pool and transactions
     evidence.py            evidence index, citation checks, score caps
-    executor.py            performs an approval's action after a human approves
+    executor.py            carries out an approval after a human approves
     greeting.py            who a message greets, decided in code
+    idempotency.py         Idempotency-Key: one answer per key
     ids.py                 cleans ids the model copies back with look-alike dashes
     importer.py            reads GitHub and a portfolio site into the profile
     ledger.py              model calls, token costs, daily spend cap
     models.py              model per role, and pricing
     repo/                  all the SQL; user_id required
+    requested.py           jobs a button queues
     retry.py               rate-limit retries
     runs.py                records button-started work as runs
     scheduler.py           what a due task does when its job runs

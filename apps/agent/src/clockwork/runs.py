@@ -12,15 +12,20 @@ the outside, the agent looked like it had done nothing.
 `manual_run` gives that work the same audit trail: an `agent_run` row with
 trigger `manual`, the model calls it makes (written by the ledger), a step
 for each thing it decided, and a terminal status with the real total cost.
+
+Two more ways to the same record: `queue_run` opens a run that a job will
+carry on after the request has answered, and `record_step` writes a step in
+the caller's own transaction, for work that is one.
 """
 
 from contextlib import contextmanager
-from typing import Iterator
+from typing import Any, Iterator
+from uuid import uuid4
 
 from .audit import log_event
 from .context import current_job_id, event_sequence, next_event_seq, run_context
-from .db import connection
-from .repo import runs
+from .db import Conn, connection
+from .repo import jobs, runs
 
 
 class RunRecord:
@@ -97,3 +102,55 @@ def manual_run(
 
     with connection() as conn:
         runs.complete(conn, run_id, user_id=user_id, outcome=record.outcome or label)
+
+
+def record_step(
+    conn: Conn, run_id: str, *, user_id: str, seq: int, text: str,
+    tool: str | None = None, payload: dict | None = None, kind: str = "decision",
+) -> None:
+    runs.log_event(
+        conn, user_id=user_id, run_id=run_id, seq=seq, kind=kind, tool_name=tool,
+        payload=payload or {}, rationale=text,
+        latency_ms=None, input_tokens=None, output_tokens=None, cost_usd=None,
+    )
+
+
+def queue_run(
+    conn: Conn,
+    *,
+    user_id: str,
+    kind: str,
+    label: str,
+    trigger_ref: str,
+    payload: dict[str, Any],
+    idempotency_key: str | None = None,
+) -> str:
+    """Open a run and queue the job that will carry it on, in the caller's
+    transaction. Returns the run's id, which the screen follows.
+
+    The job names the run (`payload.run_id`), so every attempt writes to the
+    one the screen is watching, and the worker closes it with the job.
+    """
+    run_id = str(uuid4())
+    job_id = jobs.enqueue(
+        conn, user_id=user_id, kind=kind, payload={**payload, "run_id": run_id},
+        priority=jobs.SOMEONE_IS_WAITING, idempotency_key=idempotency_key,
+    )
+    if job_id is None:
+        raise RuntimeError(f"job {idempotency_key} was already queued")
+    return runs.start(
+        conn, user_id=user_id, trigger_type="manual", trigger_ref=trigger_ref,
+        run_id=run_id, job_id=job_id, outcome=label,
+    )
+
+
+def record_failure(user_id: str, *, label: str, trigger_ref: str, error: BaseException) -> None:
+    """A run for work whose transaction was rolled back, taking its own run
+    with it: the attempt still belongs in the trace."""
+    text = _error_text(error)
+    with connection() as conn:
+        run_id = runs.start(
+            conn, user_id=user_id, trigger_type="manual", trigger_ref=trigger_ref, outcome=label
+        )
+        record_step(conn, run_id, user_id=user_id, seq=1, text=text, kind="error")
+        runs.fail(conn, run_id, user_id=user_id, error=text)

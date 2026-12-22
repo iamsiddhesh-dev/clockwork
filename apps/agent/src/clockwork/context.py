@@ -28,9 +28,9 @@ _event_seq: ContextVar["itertools.count[int] | None"] = ContextVar(
 
 
 @contextmanager
-def event_sequence():
-    """Number the events written inside this block 1, 2, 3, ..."""
-    token = _event_seq.set(itertools.count(1))
+def event_sequence(start: int = 1):
+    """Number the events written inside this block 1, 2, 3, ..., or from `start`."""
+    token = _event_seq.set(itertools.count(start))
     try:
         yield
     finally:

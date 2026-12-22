@@ -47,8 +47,9 @@ Models run on free tiers. If a step reports a rate limit, wait a minute and retr
 
 - **Agent loop.** A client message, a pasted reply and scheduled check-ins call `run_agent()`, where a Strands agent reads the situation and chooses tools.
 - **Buttons.** Setup, find leads, score, pitch, quote, invoice and chase call the same tool code directly. Both paths are recorded as runs.
-- **Time trigger.** A due task becomes a job in a postgres queue (leases with `skip locked`, retries with backoff, a dead letter list). On Vercel, pg_cron calls a secret-protected `POST /internal/worker/drain` in any minute with work; locally a worker process is woken by NOTIFY. Check-ins wake the agent; payment checks call the chase code directly, since there is no decision for a model to make. A virtual clock routes every time read through `clock.now()`, so the demo can move days ahead.
-- **Approval gate in code.** Approval-gated tools have no code path that sends. They write a pending `approval` row, and a separate executor acts only after a human approves.
+- **Time trigger.** A due task becomes a job in a postgres queue (leases with `skip locked`, retries with backoff, a dead letter list). On Vercel, pg_cron calls a secret-protected `POST /internal/worker/drain` in any minute with work, and a trigger calls it at once for a job someone is waiting for; locally a worker process is woken by NOTIFY. Check-ins wake the agent; payment checks call the chase code directly, since there is no decision for a model to make. A virtual clock routes every time read through `clock.now()`, so the demo can move days ahead.
+- **Approval gate in code.** Approval-gated tools have no code path that sends. They write a pending `approval` row, and a separate executor acts only after a human approves. It writes the message to an outbox in the same transaction as everything else the approval changes, and a job delivers it.
+- **Safe to repeat.** Writes that are one transaction take an `Idempotency-Key`, so the web app can retry after a lost response without approving or invoicing twice.
 
 ## How it uses Strands Agents
 

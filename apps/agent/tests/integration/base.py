@@ -29,7 +29,8 @@ READY_SECONDS = 30
 
 def _no_worker_listening(conn: psycopg.Connection) -> None:
     listening = conn.execute(
-        "select count(*) from pg_stat_activity where query ilike 'listen%clockwork_job%'"
+        "select count(*) from pg_stat_activity "
+        "where datname = current_database() and query ilike 'listen%clockwork_job%'"
     ).fetchone()
     if listening and listening[0]:
         raise RuntimeError(

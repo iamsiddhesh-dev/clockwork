@@ -104,7 +104,7 @@ class InvoicePaidTest(DatabaseTest):
                 lambda c=chase: self.post(f"/approvals/{c}/approve").status_code,
             )
             self.assertEqual(paid, 200)
-            self.assertIn(approved, (200, 409))
+            self.assertIn(approved, (202, 409))
             self.assertEqual(self.row("invoice", id=invoice)["status"], "paid")
             self.assertEqual(self.row("task", id=task)["status"], "cancelled")
 

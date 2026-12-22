@@ -2,6 +2,7 @@
 
 from unittest.mock import patch
 
+from clockwork import worker
 from tests.integration.base import DatabaseTest
 
 BROKEN = RuntimeError("the database went away")
@@ -9,21 +10,31 @@ NOWHERE = "00000000-0000-4000-8000-000000000000"
 
 
 class ApproveTest(DatabaseTest):
+    def deliver(self) -> None:
+        worker.drain(600, user_id=self.me)
+
     def test_reply_is_recorded_on_the_thread(self):
         thread, _ = self.conversation(self.me)
         approval = self.approval(self.me, "send_email", thread_id=thread, body="Hello")
 
         res = self.post(f"/approvals/{approval}/approve")
 
-        self.assertEqual(res.status_code, 200, res.text)
-        self.assertEqual(res.json()["result"], {"delivered_via": "stub", "thread_id": thread})
+        self.assertEqual(res.status_code, 202, res.text)
         message = self.row("message", thread_id=thread)
         self.assertEqual((message["direction"], message["body"]), ("outbound", "Hello"))
+        self.assertEqual(
+            res.json()["result"], {"message_id": str(message["id"]), "thread_id": thread}
+        )
         self.assertIsNotNone(self.row("thread", id=thread)["last_message_at"])
-        decided = self.row("approval", id=approval)
-        self.assertEqual(decided["status"], "executed")
-        self.assertIsNotNone(decided["decided_at"])
-        self.assertIsNotNone(decided["executed_at"])
+        approved = self.row("approval", id=approval)
+        self.assertEqual((approved["status"], approved["executed_at"]), ("approved", None))
+        self.assertIsNotNone(approved["decided_at"])
+
+        self.deliver()
+
+        done = self.row("approval", id=approval)
+        self.assertEqual((done["status"], done["decided_at"]), ("executed", approved["decided_at"]))
+        self.assertIsNotNone(done["executed_at"])
 
     def test_pitch_opens_a_thread_and_a_deal(self):
         opp = self.insert(
@@ -35,7 +46,7 @@ class ApproveTest(DatabaseTest):
 
         res = self.post(f"/approvals/{approval}/approve")
 
-        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.status_code, 202, res.text)
         deal = self.row("deal", user_id=self.me)
         self.assertEqual((deal["stage"], deal["source"]), ("new", "outbound_pitch"))
         self.assertEqual(self.row("thread", id=deal["thread_id"])["contact_name"], "acme")
@@ -53,7 +64,7 @@ class ApproveTest(DatabaseTest):
 
         res = self.post(f"/approvals/{approval}/approve")
 
-        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.status_code, 202, res.text)
         self.assertEqual(self.row("quote", id=quote)["status"], "sent")
         moved = self.row("deal", id=deal)
         self.assertEqual((moved["stage"], float(moved["estimated_value"])), ("quoted", 1200.5))
@@ -70,7 +81,7 @@ class ApproveTest(DatabaseTest):
 
         res = self.post(f"/approvals/{approval}/approve")
 
-        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.status_code, 202, res.text)
         sent = self.row("invoice", id=invoice)
         self.assertEqual(sent["status"], "sent")
         self.assertIsNotNone(sent["issued_at"])
@@ -86,8 +97,9 @@ class ApproveTest(DatabaseTest):
                 self.me, "send_payment_chase", invoice_id=invoice, thread_id=thread, body="C"
             )
             res = self.post(f"/approvals/{approval}/approve")
-            self.assertEqual(res.status_code, 200, res.text)
+            self.assertEqual(res.status_code, 202, res.text)
             self.assertEqual(self.row("invoice", id=invoice)["chase_count"], expected)
+            self.deliver()
         self.assertEqual(self.row("task", user_id=self.me)["status"], "pending")
 
     def test_chase_for_a_paid_invoice_sends_nothing(self):
@@ -100,6 +112,9 @@ class ApproveTest(DatabaseTest):
         res = self.post(f"/approvals/{approval}/approve")
 
         self.assertTrue(res.json()["result"]["skipped"])
+        self.assertEqual(res.json()["status"], "executed")
+        self.assertEqual(self.rows("outbox", user_id=self.me), [])
+        self.assertEqual(self.row("agent_run", user_id=self.me)["status"], "completed")
         self.assertEqual(self.rows("message", thread_id=thread), [])
         self.assertEqual(self.row("approval", id=approval)["status"], "executed")
 
@@ -107,10 +122,14 @@ class ApproveTest(DatabaseTest):
         thread, _ = self.conversation(self.me)
         approval = self.approval(self.me, "send_email", thread_id=thread, body="Hello")
 
-        self.post(f"/approvals/{approval}/approve")
+        run_id = self.post(f"/approvals/{approval}/approve").json()["run_id"]
 
         run = self.row("agent_run", user_id=self.me)
-        self.assertEqual((run["status"], run["trigger_ref"]), ("completed", approval))
+        self.assertEqual((str(run["id"]), run["status"], run["trigger_ref"]), (run_id, "running", approval))
+        self.deliver()
+        run = self.row("agent_run", user_id=self.me)
+        self.assertEqual(run["status"], "completed")
+        self.assertIn("You approved: Send a reply", run["outcome"])
 
 
 class ApproveFailureTest(DatabaseTest):
@@ -122,6 +141,8 @@ class ApproveFailureTest(DatabaseTest):
         self.assertEqual(self.rows("task", user_id=self.me), [])
         after = self.row("approval", id=approval)
         self.assertEqual((after["status"], after["decided_at"]), ("pending", None))
+        self.assertEqual(self.rows("outbox", user_id=self.me), [])
+        self.assertEqual(self.rows("job", user_id=self.me), [])
         self.assertEqual(self.row("agent_run", user_id=self.me)["status"], "failed")
 
     def test_quote(self):
@@ -140,7 +161,7 @@ class ApproveFailureTest(DatabaseTest):
         self.assertEqual(self.row("deal", id=deal)["stage"], "new")
 
         # and the same click works once the fault is gone
-        self.assertEqual(self.post(f"/approvals/{approval}/approve").status_code, 200)
+        self.assertEqual(self.post(f"/approvals/{approval}/approve").status_code, 202)
         self.assertEqual(len(self.rows("message", thread_id=thread)), 1)
 
     def test_invoice(self):
@@ -188,8 +209,9 @@ class ConcurrentDecisionTest(DatabaseTest):
 
             codes = self.at_once(*[lambda p=path: self.post(p).status_code] * 6)
 
-            self.assertEqual(sorted(codes), [200] + [409] * 5)
+            self.assertEqual(sorted(codes), [202] + [409] * 5)
             self.assertEqual(len(self.rows("message", thread_id=thread)), 1)
+            self.assertEqual(len(self.rows("outbox", approval_id=approval)), 1)
 
     def test_approve_and_reject_at_once_agree(self):
         for _ in range(10):
@@ -202,10 +224,10 @@ class ConcurrentDecisionTest(DatabaseTest):
                 lambda p=path: self.post(f"{p}/reject").status_code,
             )
 
-            self.assertEqual(sorted(codes), [200, 409])
+            self.assertIn(sorted(codes), ([202, 409], [200, 409]))
             sent = len(self.rows("message", thread_id=thread))
             status = self.row("approval", id=approval)["status"]
-            self.assertEqual((status, sent), ("executed", 1) if codes[0] == 200 else ("rejected", 0))
+            self.assertEqual((status, sent), ("approved", 1) if codes[0] == 202 else ("rejected", 0))
 
 
 class DecideTest(DatabaseTest):

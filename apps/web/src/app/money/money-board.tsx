@@ -1,10 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Deal, type Invoice, type Quote } from "@/lib/api";
 import { formatDate } from "@/lib/format";
 import { accessToken } from "@/lib/account";
+import { followRun } from "@/lib/follow-run";
+import { cleanText, runErrorText } from "@/lib/humanize";
 import { Card, Empty, money } from "@/components/ui";
 
 const QUOTE_TONE: Record<Quote["status"], string> = {
@@ -23,6 +25,9 @@ const INVOICE_TONE: Record<Invoice["status"], string> = {
   void: "var(--quiet)",
 };
 
+/** How long the board waits for a reminder before pointing at its run. */
+const CHASE_WAIT_MS = 120_000;
+
 export function MoneyBoard({
   initialQuotes,
   initialInvoices,
@@ -38,6 +43,16 @@ export function MoneyBoard({
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Invoices with a reminder being drafted, and a word on how it is going. */
+  const [chasing, setChasing] = useState<Record<string, string>>({});
+
+  // Stops following when the board is left. The drafting goes on without it.
+  const leaving = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    leaving.current = controller;
+    return () => controller.abort();
+  }, []);
 
   const dealById = useMemo(() => new Map(deals.map((d) => [d.id, d])), [deals]);
 
@@ -75,6 +90,47 @@ export function MoneyBoard({
         setError((err as Error).message);
       } finally {
         setBusy(null);
+      }
+    },
+    [refresh],
+  );
+
+  /** Drafting a reminder takes the model a while, so the api answers at once
+   *  and this follows the run. The rest of the board stays usable. */
+  const chase = useCallback(
+    async (invoice: Invoice) => {
+      const signal = leaving.current?.signal;
+      const say = (word: string) => setChasing((prev) => ({ ...prev, [invoice.id]: word }));
+      say("Drafting…");
+      setError(null);
+      setNote(null);
+      try {
+        const { run_id } = await api.chaseInvoice(await accessToken(), invoice.id);
+        const run = await followRun(run_id, {
+          signal,
+          giveUpAfterMs: CHASE_WAIT_MS,
+          onEvent: (event) => {
+            if (event.kind === "error") say(runErrorText(event.rationale));
+          },
+        });
+        if (run.status === "failed") {
+          setError(`Couldn't draft a reminder for ${invoice.number}. ${runErrorText(run.error)}`);
+        } else if (run.status === "running") {
+          setNote(`Still drafting the reminder for ${invoice.number}. It will appear in Approvals.`);
+        } else {
+          // Either what was drafted or why there is nothing to chase, which
+          // is a real answer too.
+          setNote(`${invoice.number}: ${cleanText(run.outcome)}`);
+        }
+        await refresh();
+      } catch (err) {
+        if (!signal?.aborted) setError((err as Error).message);
+      } finally {
+        setChasing((prev) => {
+          const rest = { ...prev };
+          delete rest[invoice.id];
+          return rest;
+        });
       }
     },
     [refresh],
@@ -379,21 +435,16 @@ export function MoneyBoard({
                         </button>
                         <button
                           className="cw-btn"
-                          disabled={busy !== null}
-                          onClick={() =>
-                            run(`chase-${invoice.id}`, async (account) => {
-                              const result = await api.chaseInvoice(account, invoice.id);
-                              // "Nothing to chase" is a real, correct answer
-                              // -- surface it rather than leaving the button
-                              // looking broken.
-                              return result.action === "none"
-                                ? `Nothing to chase: ${result.reason}.`
-                                : `Reminder drafted (${result.days_overdue} days overdue) — waiting in the Approval Inbox.`;
-                            })
-                          }
+                          disabled={busy !== null || invoice.id in chasing}
+                          onClick={() => chase(invoice)}
                         >
-                          {busy === `chase-${invoice.id}` ? "Drafting…" : "Chase now"}
+                          {invoice.id in chasing ? "Drafting…" : "Chase now"}
                         </button>
+                        {chasing[invoice.id] && chasing[invoice.id] !== "Drafting…" && (
+                          <span role="status" style={{ fontSize: 12.5, color: "var(--quiet)" }}>
+                            {chasing[invoice.id]}
+                          </span>
+                        )}
                       </>
                     )}
                     {invoice.status === "paid" && invoice.paid_at && (

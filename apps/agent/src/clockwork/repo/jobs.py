@@ -18,6 +18,10 @@ from psycopg.types.json import Jsonb
 from ..db import Conn
 from . import page
 
+#: Priority of a job someone is watching a screen for. Lower runs first; the
+#: default, for work nobody is waiting on, is 100.
+SOMEONE_IS_WAITING = 10
+
 #: The reason a reaped job gives.
 LEASE_EXPIRED = "the worker stopped before the job finished (its lease ran out)"
 
@@ -54,8 +58,10 @@ def lease(
     lease_seconds: float,
     limit: int = 1,
     user_id: str | None = None,
+    max_priority: int | None = None,
 ) -> list[dict]:
-    """Take up to `limit` runnable jobs of these kinds, most urgent first.
+    """Take up to `limit` runnable jobs of these kinds, most urgent first,
+    and with `max_priority` none less urgent than that.
 
     `skip locked` lets workers that lease at the same moment pass over each
     other's rows instead of queueing on them, so each job goes to exactly
@@ -73,6 +79,7 @@ def lease(
             select id from job
             where status = 'queued' and run_after <= now() and kind = any(%(kinds)s)
               and (%(user_id)s::uuid is null or user_id = %(user_id)s::uuid)
+              and (%(max_priority)s::int is null or priority <= %(max_priority)s::int)
             order by priority, run_after, id
             limit %(limit)s
             for update skip locked
@@ -90,6 +97,7 @@ def lease(
             "kinds": kinds,
             "limit": limit,
             "user_id": user_id,
+            "max_priority": max_priority,
         },
     ).fetchall()
 
@@ -151,7 +159,9 @@ def fail(
 
 def reap(conn: Conn) -> list[dict]:
     """Free every lease that ran out: back to the queue, or dead if that was
-    its last attempt. A run the dead worker had open is closed as failed."""
+    its last attempt. A run the dead worker had open is closed as failed,
+    except one that belongs to the job itself (`payload.run_id`, which the
+    next attempt carries on) while the job still has attempts left."""
     return conn.execute(
         """
         with expired as (
@@ -161,11 +171,13 @@ def reap(conn: Conn) -> list[dict]:
                 run_after = now(), lease_until = null, leased_by = null,
                 last_error = %(why)s
             where status = 'leased' and lease_until < now()
-            returning id, user_id, kind, status, attempts
+            returning id, user_id, kind, payload, status, attempts
         ), closed as (
             update agent_run r
             set status = 'failed', completed_at = now(), error = %(why)s
             from expired where r.job_id = expired.id and r.status = 'running'
+              and (expired.status = 'dead'
+                   or r.id::text is distinct from expired.payload->>'run_id')
         )
         select * from expired
         """,
@@ -212,10 +224,20 @@ def forget_finished(conn: Conn, *, days: int = 14, batch: int = 500) -> int:
     ).rowcount
 
 
-def next_run_after(conn: Conn) -> str | None:
-    """When the soonest queued job may run."""
-    row = conn.execute("select min(run_after) as at from job where status = 'queued'").fetchone()
-    return row["at"] if row else None
+def seconds_to_next(
+    conn: Conn, *, kinds: list[str], max_priority: int | None = None
+) -> float | None:
+    """How long until the soonest queued job a `lease` with the same limits
+    could take may run; negative if it already may. By the database's clock,
+    which is the one that decides, and which the worker's may differ from."""
+    row = conn.execute(
+        """
+        select extract(epoch from min(run_after) - now())::float as wait from job
+        where status = 'queued' and kind = any(%s) and (%s::int is null or priority <= %s::int)
+        """,
+        [kinds, max_priority, max_priority],
+    ).fetchone()
+    return row["wait"] if row else None
 
 
 def promote_due_tasks(conn: Conn, *, user_id: str | None = None, limit: int = 100) -> int:
@@ -228,6 +250,21 @@ def get(conn: Conn, job_id: str, *, user_id: str) -> dict | None:
     return conn.execute(
         "select * from job where id = %s and user_id = %s", [job_id, user_id]
     ).fetchone()
+
+
+def run_in_progress(conn: Conn, *, user_id: str, kind: str, trigger_ref: str) -> str | None:
+    """The run of a job of this kind, about this thing, that is not finished.
+    Hold a lock on the thing, or two callers can both find none."""
+    row = conn.execute(
+        """
+        select r.id from job j join agent_run r on r.job_id = j.id
+        where j.user_id = %s and j.status in ('queued', 'leased') and j.kind = %s
+          and r.trigger_ref = %s and r.id::text = j.payload->>'run_id'
+        limit 1
+        """,
+        [user_id, kind, trigger_ref],
+    ).fetchone()
+    return row["id"] if row else None
 
 
 def listed(conn: Conn, *, user_id: str, status: str, limit: int, offset: int) -> tuple[list[dict], int]:

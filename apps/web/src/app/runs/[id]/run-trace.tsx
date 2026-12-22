@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { api, type AgentEvent } from "@/lib/api";
-import { accessToken } from "@/lib/account";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import type { AgentEvent } from "@/lib/api";
+import { followRun } from "@/lib/follow-run";
 import { Empty } from "@/components/ui";
 import { cleanText, runErrorText, stepLabel } from "@/lib/humanize";
 
@@ -124,64 +125,31 @@ function Event({ event, last }: { event: AgentEvent; last: boolean }) {
 }
 
 export function RunTrace({ runId, initialStatus }: { runId: string; initialStatus: string }) {
+  const router = useRouter();
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [status, setStatus] = useState(initialStatus);
   const [connectionError, setConnectionError] = useState(false);
-  const seenIds = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const stop = new AbortController();
-
-    function take(event: AgentEvent) {
-      if (seenIds.current.has(event.id)) return;
-      seenIds.current.add(event.id);
-      setEvents((prev) => [...prev, event].sort((a, b) => a.seq - b.seq));
-    }
-
-    // The stream is read with fetch, not EventSource, so the token goes in
-    // a header rather than the url. Server-sent events are lines: each
-    // event is a `data:` line, and a blank line ends it. The api closes
-    // the stream once the run is finished.
-    async function follow() {
-      const res = await api.streamRunEvents(await accessToken(), runId, stop.signal);
-      if (!res.ok || !res.body) throw new Error(`stream ${res.status}`);
-      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-      let buffer = "";
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) return;
-        buffer += value;
-        const blocks = buffer.split("\n\n");
-        buffer = blocks.pop() ?? "";
-        for (const block of blocks) {
-          const data = block
-            .split("\n")
-            .filter((line) => line.startsWith("data: "))
-            .map((line) => line.slice(6))
-            .join("\n");
-          if (data) take(JSON.parse(data) as AgentEvent);
-        }
-      }
-    }
-
-    follow().catch(() => {
-      if (!stop.signal.aborted) setConnectionError(true);
-    });
-
-    // Poll the run's own status separately -- the stream only ever
-    // carries agent_event rows, not the parent run's status.
-    const statusPoll = setInterval(() => {
-      accessToken()
-        .then((token) => api.getRun(token, runId))
-        .then((run) => setStatus(run.status))
-        .catch(() => {});
-    }, 2000);
-
+    followRun(runId, {
+      signal: stop.signal,
+      onEvent: (event) => setEvents((prev) => [...prev, event].sort((a, b) => a.seq - b.seq)),
+      onConnected: (connected) => setConnectionError(!connected),
+    })
+      .then((run) => {
+        setStatus(run.status);
+        // The outcome and the cost above were rendered while it ran.
+        if (initialStatus === "running") router.refresh();
+      })
+      .catch(() => {
+        if (!stop.signal.aborted) setConnectionError(true);
+      });
     return () => {
       stop.abort();
-      clearInterval(statusPoll);
+      setEvents([]); // the next effect's stream starts from the first step
     };
-  }, [runId]);
+  }, [runId, initialStatus, router]);
 
   const tone =
     status === "running" ? "var(--warn)" : status === "failed" ? "var(--bad)" : "var(--ok)";

@@ -42,6 +42,11 @@ def add_message(conn: Conn, thread_id: str, *, user_id: str, direction: str, bod
     )
 
 
+def remove_message(conn: Conn, message_id: str, *, user_id: str) -> None:
+    """Take back a message that was recorded but never went out."""
+    conn.execute("delete from message where id = %s and user_id = %s", [message_id, user_id])
+
+
 def get(conn: Conn, thread_id: str, *, user_id: str) -> dict | None:
     return conn.execute(
         "select * from thread where id = %s and user_id = %s", [thread_id, user_id]

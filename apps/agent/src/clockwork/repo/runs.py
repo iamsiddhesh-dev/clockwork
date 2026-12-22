@@ -19,25 +19,42 @@ def start(
     trigger_type: str,
     trigger_ref: str | None,
     job_id: str | None = None,
+    run_id: str | None = None,
+    outcome: str | None = None,
 ) -> str:
+    """Open a run. `run_id` is for a caller that already gave the id away
+    (to the job that will carry the run on)."""
     row = conn.execute(
         """
-        insert into agent_run (user_id, trigger_type, trigger_ref, status, job_id)
-        values (%s, %s, %s, 'running', %s) returning id
+        insert into agent_run (id, user_id, trigger_type, trigger_ref, status, job_id, outcome)
+        values (coalesce(%s::uuid, gen_random_uuid()), %s, %s, %s, 'running', %s, %s) returning id
         """,
-        [user_id, trigger_type, trigger_ref, job_id],
+        [run_id, user_id, trigger_type, trigger_ref, job_id, outcome],
     ).fetchone()
     assert row is not None
     return row["id"]
 
 
-def complete(conn: Conn, run_id: str, *, user_id: str, outcome: str) -> float:
-    """Close the run with its total cost, which is returned."""
+def reopen(conn: Conn, run_id: str, *, user_id: str) -> None:
+    """A failed run whose job is being tried again."""
+    conn.execute(
+        """
+        update agent_run set status = 'running', completed_at = null, error = null
+        where id = %s and user_id = %s and status = 'failed'
+        """,
+        [run_id, user_id],
+    )
+
+
+def complete(conn: Conn, run_id: str, *, user_id: str, outcome: str | None) -> float:
+    """Close the run with its total cost, which is returned. Without an
+    outcome it keeps the one it has."""
     return one(
         conn,
         f"""
         update agent_run
-        set status = 'completed', completed_at = now(), outcome = %(outcome)s,
+        set status = 'completed', completed_at = now(), error = null,
+            outcome = coalesce(%(outcome)s::text, outcome),
             total_cost_usd = {_RUN_COST}
         where id = %(id)s and user_id = %(user_id)s returning total_cost_usd
         """,

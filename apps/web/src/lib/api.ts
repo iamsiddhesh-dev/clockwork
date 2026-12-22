@@ -268,17 +268,10 @@ export type Invoice = {
   updated_at: string;
 };
 
-/** chase_payment returns one of two shapes: it drafted a reminder, or it
- * correctly decided there was nothing to chase. */
-export type ChaseResult =
-  | { action: "none"; reason: string }
-  | {
-      action: "chase_drafted";
-      approval_id: string;
-      invoice_id: string;
-      days_overdue: number;
-      body: string;
-    };
+/** What a `202` answers: the work goes on in the background as this run.
+ *  Follow it with followRun (lib/follow-run.ts); its `outcome` says what
+ *  came of it. */
+export type Accepted = { run_id: string };
 
 export type SearchHit = {
   kind: "opportunity" | "thread" | "message" | "deal" | "invoice" | "run";
@@ -381,11 +374,12 @@ export type AgentRun = {
   outcome: string | null;
   total_cost_usd: number;
   error: string | null;
-  /** The job that started this run, for scheduled work. */
+  /** The job that started this run or carries it on. */
   job_id?: string | null;
 };
 
-/** One execution of background work: a scheduled check-in or payment check. */
+/** One execution of background work: a scheduled check, or something a
+ *  person asked for with a button. */
 export type Job = {
   id: string;
   kind: string;
@@ -418,12 +412,13 @@ export type AgentEvent = {
 /** Statuses that mean "the server wasn't ready", not "the request was wrong". */
 const TRANSIENT = new Set([502, 503, 504]);
 
-/** Waits between attempts for a read that failed transiently. Short, because
- *  a person is looking at a loading page while these run. */
-const READ_RETRY_DELAYS_MS = [700, 1800];
+/** Waits between attempts for a request that failed transiently. Short,
+ *  because a person is looking at the screen while these run. */
+const RETRY_DELAYS_MS = [700, 1800];
 
 async function request(path: string, token: string, init?: RequestInit) {
   const method = (init?.method ?? "GET").toUpperCase();
+  const repeatable = method === "GET" || new Headers(init?.headers).has("Idempotency-Key");
   const send = () =>
     fetch(`${apiBase()}${path}`, {
       ...init,
@@ -437,19 +432,20 @@ async function request(path: string, token: string, init?: RequestInit) {
   // Reads retry a couple of times on a network failure or a gateway error.
   // The API runs serverless: after a quiet spell the first request lands on
   // a cold instance, and one failed attempt used to put "Can't reach the
-  // agent" in front of whoever happened to arrive first. Writes never
-  // retry -- a POST that timed out may still have happened, and doing it
-  // again could draft a second pitch or approve something twice.
+  // agent" in front of whoever happened to arrive first. A write that
+  // failed that way may still have happened, so it retries only when it
+  // carries an Idempotency-Key (see `write`): the API then answers the
+  // repeat with what the first attempt did instead of doing it again.
   let res: Response | undefined;
   for (let attempt = 0; ; attempt += 1) {
-    const canRetry = method === "GET" && attempt < READ_RETRY_DELAYS_MS.length;
+    const canRetry = repeatable && attempt < RETRY_DELAYS_MS.length;
     try {
       res = await send();
       if (!canRetry || !TRANSIENT.has(res.status)) break;
     } catch (err) {
       if (!canRetry) throw err;
     }
-    await new Promise((resolve) => setTimeout(resolve, READ_RETRY_DELAYS_MS[attempt]));
+    await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
   }
 
   if (!res) throw new ApiError(0, "Couldn't reach Clockwork. Check your connection and try again.");
@@ -499,6 +495,21 @@ async function apiFetch<T>(path: string, token: string, init?: RequestInit): Pro
   return res.json() as Promise<T>;
 }
 
+/**
+ * A write that is safe to retry. The key names this one action, so every
+ * attempt `request` makes at it counts as the same request.
+ *
+ * Only for routes that take the header (`once` in apps/agent's api.py). The
+ * others ignore it, and would do the work again.
+ */
+function write<T>(path: string, token: string, method = "POST", body?: unknown): Promise<T> {
+  return apiFetch<T>(path, token, {
+    method,
+    headers: { "Idempotency-Key": crypto.randomUUID() },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+}
+
 /** One page of a list, and how many there are in total. */
 export type Page<T> = { items: T[]; total: number };
 
@@ -539,14 +550,11 @@ export const api = {
   listApprovals: (token: string, status: "pending" | "decided" = "pending") =>
     apiFetch<Approval[]>(`/approvals?status=${status}`, token, { cache: "no-store" }),
   approve: (token: string, id: string) =>
-    apiFetch<{ status: string }>(`/approvals/${id}/approve`, token, { method: "POST" }),
+    write<Accepted & { status: "approved" | "executed" }>(`/approvals/${id}/approve`, token),
   reject: (token: string, id: string) =>
-    apiFetch<{ status: string }>(`/approvals/${id}/reject`, token, { method: "POST" }),
+    write<{ status: string }>(`/approvals/${id}/reject`, token),
   editApproval: (token: string, id: string, payload: Record<string, unknown>) =>
-    apiFetch<Approval>(`/approvals/${id}`, token, {
-      method: "PATCH",
-      body: JSON.stringify({ payload }),
-    }),
+    write<Approval>(`/approvals/${id}`, token, "PATCH", { payload }),
 
   listThreads: (token: string, page?: PageQuery) =>
     apiPage<Thread>(`/threads${pageQuery(page)}`, token, { cache: "no-store" }),
@@ -583,22 +591,22 @@ export const api = {
     apiFetch<Quote[]>(`/quotes`, token, { cache: "no-store" }),
   /** Human-only: the agent has no tool for these three. */
   acceptQuote: (token: string, id: string) =>
-    apiFetch<Quote>(`/quotes/${id}/accepted`, token, { method: "POST" }),
+    write<Quote>(`/quotes/${id}/accepted`, token),
   declineQuote: (token: string, id: string) =>
-    apiFetch<Quote>(`/quotes/${id}/declined`, token, { method: "POST" }),
+    write<Quote>(`/quotes/${id}/declined`, token),
   invoiceQuote: (token: string, id: string) =>
-    apiFetch<{ approval_id: string; invoice_id: string; number: string; body: string }>(
+    write<{ approval_id: string; invoice_id: string; number: string; body: string }>(
       `/quotes/${id}/invoice`,
       token,
-      { method: "POST" },
     ),
 
   listInvoices: (token: string) =>
     apiFetch<Invoice[]>(`/invoices`, token, { cache: "no-store" }),
   markInvoicePaid: (token: string, id: string) =>
-    apiFetch<Invoice>(`/invoices/${id}/paid`, token, { method: "POST" }),
+    write<Invoice>(`/invoices/${id}/paid`, token),
+  /** Drafts the next reminder in the background. */
   chaseInvoice: (token: string, id: string) =>
-    apiFetch<ChaseResult>(`/invoices/${id}/chase`, token, { method: "POST" }),
+    write<Accepted>(`/invoices/${id}/chase`, token),
 
   listOpportunities: (token: string, page?: PageQuery) =>
     apiPage<Opportunity>(`/opportunities${pageQuery(page)}`, token, { cache: "no-store" }),
@@ -639,7 +647,7 @@ export const api = {
       body: JSON.stringify({ score_limit: scoreLimit, pitch_top: pitchTop }),
     }),
   dismissOpportunity: (token: string, id: string) =>
-    apiFetch<Opportunity>(`/opportunities/${id}/dismiss`, token, { method: "POST" }),
+    write<Opportunity>(`/opportunities/${id}/dismiss`, token),
 
   /** Reads a GitHub token, a site and a pasted CV into a suggestion.
    *  Saves nothing -- the caller shows it back for confirmation. */
@@ -655,7 +663,7 @@ export const api = {
   getProfile: (token: string) =>
     apiFetch<Profile | null>(`/profile`, token, { cache: "no-store" }),
   saveProfile: (token: string, profile: Omit<Profile, "id" | "user_id">) =>
-    apiFetch<Profile>(`/profile`, token, { method: "PUT", body: JSON.stringify(profile) }),
+    write<Profile>(`/profile`, token, "PUT", profile),
 
   listRuns: (token: string, page?: PageQuery) =>
     apiPage<AgentRun>(`/runs${pageQuery({ limit: 20, ...page })}`, token, {
@@ -669,10 +677,10 @@ export const api = {
     apiPage<Job>(`/jobs?status=dead&limit=20`, token, { cache: "no-store" }),
   /** Sends a dead job back to the queue; the worker picks it up. */
   retryJob: (token: string, id: string) =>
-    apiFetch<Job>(`/jobs/${id}/retry`, token, { method: "POST" }),
+    write<Job>(`/jobs/${id}/retry`, token),
 
-  /** The run's events as they happen. Read with fetch rather than
-   *  EventSource, which cannot send the Authorization header. */
+  /** The run's events as they happen. Use followRun (lib/follow-run.ts),
+   *  which reads and reopens it. */
   streamRunEvents: (token: string, runId: string, signal: AbortSignal) =>
     fetch(`${API_URL}/runs/${runId}/events`, {
       headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },

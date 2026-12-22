@@ -10,6 +10,8 @@ import { LocalTime } from "@/components/local-time";
 const KIND_LABEL: Record<string, string> = {
   scheduled_run: "Scheduled check-in",
   payment_check: "Payment check",
+  chase_invoice: "Payment reminder",
+  deliver_letter: "Sending an approved message",
 };
 
 /**
