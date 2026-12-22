@@ -37,5 +37,21 @@ a drain with nothing due is 8 round trips against 5: the reap is now a transacti
 | approve, picked up to delivered | 0.21 s |
 | approve with its first response dropped, click to "Sent" on screen | 1.1 s, of which 0.7 s is the client's wait before retrying. one key, two requests (178 ms, then 22 ms for the replay), one message |
 
+## on the hosted app
+2026-12-22, `scripts/measure_hosted.py` from a laptop in india against the deployed api (vercel, mumbai) and supabase (mumbai). real pg_net wake-ups and a real model. "done" is click to the end of the run's event stream, which is when the screen changes. seconds.
+
+| click | n | answered p50 (max) | picked up p50 (max) | job ran p50 (max) | done p50 (max) |
+|---|---|---|---|---|---|
+| approve a reply | 10 | 0.11 (0.49) | 0.80 (0.90) | 0.02 (0.02) | 0.96 (1.35) |
+| chase now | 4 | 0.10 (0.12) | 0.76 (0.81) | 0.95 (1.04) | 1.98 (2.02) |
+| approve, first of the session | 1 | 0.14 | 0.14 | 0.02 | 0.47 |
+| chase, first model call | 1 | 0.13 | 0.06 | 7.23 | 7.54 |
+
+- without the trigger a job waits for the cron, up to 60 s.
+- nearly all of an approve is the wait for the worker to be called. the first two clicks were picked up in 0.06 and 0.14 s, the ones sent back to back after them in 0.5 to 0.9 s. why was not looked into.
+- the first chase after a deploy pays for loading the model library: 7.2 s of work against about 1 s after.
+- the same approve sent three times, two at once: one run, one letter, and `Idempotency-Replayed` on two of the three answers.
+- the old baseline, approve at 1.1 to 2.1 s (`baseline.md`), was a local api against the same database, so it is not a like-for-like "before".
+
 ## not measured
-- anything hosted: how soon the pg_net trigger gets a job picked up on vercel, and how much of that is a cold start. the baseline to beat is approve at 1.1 to 2.1 s (`baseline.md`).
+- a cold start: the api had been used a few minutes before the first click.
