@@ -32,7 +32,8 @@ each handler says how it is. An agent run goes on from its last saved step
 (steps.py); the rest start from the top. See docs/adr/0008-job-queue.md.
 
 A job that found no model with room is not spending an attempt: it waits
-for as long as the providers say and goes again, for up to `DEFER_FOR`. Each
+for as long as the providers say and goes again, for up to `DEFER_FOR`. So
+does a letter once the mailbox has sent its day's worth (delivery.py). Each
 kind also says whose share of a day's allowance it may eat into
 (llm/capacity.py). See docs/adr/0013-when-capacity-runs-low.md.
 
@@ -66,7 +67,7 @@ from .context import event_sequence, job_context, next_event_seq, run_context, s
 from .db import Conn, as_service, as_user, close_pool, connection, listen, transaction
 from .ledger import CACHE_DAYS
 from .repo import idempotency, jobs, llm_cache, runs, steps
-from .retry import root_rate_limit_error, transient_error
+from .retry import TryLater, root_rate_limit_error, transient_error
 from .runs import record_step
 from .scheduler import run_task_job
 
@@ -142,9 +143,10 @@ KINDS: dict[str, Kind] = {
     "draft_quote": Kind(requested.draft_quote, expect_seconds=20, timeout_seconds=120),
     # A message to answer: the same size of work as a scheduled run.
     "run_agent": Kind(requested.agent_run, expect_seconds=60, timeout_seconds=280),
-    # Two short transactions and whatever the transport takes.
+    # A few short transactions around half a dozen calls to Gmail, which stop
+    # being made after gmail.SESSION_SECONDS.
     "deliver_letter": Kind(
-        delivery.deliver, expect_seconds=5, timeout_seconds=60, gave_up=delivery.gave_up
+        delivery.deliver, expect_seconds=10, timeout_seconds=120, gave_up=delivery.gave_up
     ),
 }
 
@@ -254,9 +256,10 @@ def _span(seconds: float) -> str:
 
 
 def _record_deferral(
-    conn: Conn, job: dict, run_id: str | None, passed_over: tuple[str, ...], retry_in: float
+    conn: Conn, job: dict, run_id: str | None, why: str, retry_in: float,
+    passed_over: tuple[str, ...] = (),
 ) -> None:
-    """On the run: that it is waiting for a model, and for about how long."""
+    """On the run: what it is waiting for, and for about how long."""
     if run_id is None:
         # A run the job opened itself (a check-in) was closed as failed on the
         # way out. It has not failed: the next attempt carries it on.
@@ -264,7 +267,7 @@ def _record_deferral(
         if run_id is None:
             return
         runs.reopen(conn, run_id, user_id=job["user_id"])
-    waiting = f"No model has room right now. This carries on by itself in about {_span(retry_in)}."
+    waiting = f"{why} This carries on by itself in about {_span(retry_in)}."
     tried = f" Tried: {'; '.join(passed_over)}." if passed_over else ""
     record_step(
         conn, run_id, user_id=job["user_id"], seq=next_event_seq() or 0,
@@ -286,10 +289,17 @@ def run_one(job: dict) -> dict:
             error = _error_text(exc)
             passing = transient_error(exc)
             delay, limited, deferred = None, None, False
+            why = "No model has room right now."
             if passing is not None:
                 limited = root_rate_limit_error(passing)
-                delay = backoff_seconds(fence, at_least=limited.retry_after if limited else 0.0)
-                deferred = (
+                named = limited or (passing if isinstance(passing, TryLater) else None)
+                delay = backoff_seconds(fence, at_least=named.retry_after if named else 0.0)
+                # A limit that names its own end is waited out, however long
+                # the queue behind it. A model's may be a sign of worse.
+                deferred = isinstance(passing, TryLater) and passing.free
+                if deferred:
+                    why = str(passing)
+                deferred = deferred or (
                     limited is not None
                     and datetime.now(timezone.utc) - datetime.fromisoformat(job["created_at"]) < DEFER_FOR
                 )
@@ -298,8 +308,10 @@ def run_one(job: dict) -> dict:
                     conn, job["id"], user_id=user_id, fence=fence,
                     error=error, retry_in_seconds=delay, spends_attempt=not deferred,
                 )
-                if limited and delay and deferred and status == "queued":
-                    _record_deferral(conn, job, run_id, limited.passed_over, delay)
+                if delay and deferred and status == "queued":
+                    _record_deferral(
+                        conn, job, run_id, why, delay, limited.passed_over if limited else ()
+                    )
                 elif run_id and status:
                     _record_failure(conn, job, run_id, error, delay if status == "queued" else None)
                 if status == "dead":

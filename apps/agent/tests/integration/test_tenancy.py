@@ -27,6 +27,7 @@ FOREIGN = {
     ("GET", "/runs/{run_id}"): None,
     ("GET", "/runs/{run_id}/events"): None,
     ("GET", "/threads/{thread_id}"): None,
+    ("PATCH", "/threads/{thread_id}"): {"contact_email": "b@example.com"},
     ("POST", "/threads/{thread_id}/messages"): {"body": "hello"},
     ("POST", "/opportunities/{opportunity_id}/pitch"): None,
     ("POST", "/opportunities/{opportunity_id}/dismiss"): None,
@@ -40,6 +41,7 @@ FOREIGN = {
     ("POST", "/approvals/{approval_id}/approve"): None,
     ("POST", "/approvals/{approval_id}/reject"): None,
     ("POST", "/jobs/{job_id}/retry"): None,
+    ("DELETE", "/suppressions/{suppression_id}"): None,
 }
 
 # Reads of the caller's own workspace. B's answer must not mention A.
@@ -60,6 +62,8 @@ LISTS = {
     ("GET", "/approvals"),
     ("GET", "/clock"),
     ("GET", "/jobs"),
+    ("GET", "/mailbox"),
+    ("GET", "/suppressions"),
 }
 
 # Writes to the caller's own workspace that take no row id from the caller.
@@ -77,6 +81,10 @@ OWN_WRITES = {
     ("POST", "/opportunities/verify"),
     ("POST", "/clock/advance"),
     ("POST", "/clock/reset"),
+    ("POST", "/mailbox/connect"),
+    ("POST", "/mailbox/callback"),
+    ("DELETE", "/mailbox"),
+    ("POST", "/suppressions"),
 }
 
 # No sign-in at all, by design.
@@ -85,6 +93,9 @@ PUBLIC = {
     ("GET", "/intake/{user_id}"),
     ("POST", "/intake/{user_id}"),
     ("POST", "/internal/worker/drain"),
+    # Need a letter's id, which only its reader has (test_gmail.py).
+    ("GET", "/stop/{user_id}/{letter_id}"),
+    ("POST", "/stop/{user_id}/{letter_id}"),
 }
 
 
@@ -122,7 +133,15 @@ class CrossWorkspaceTest(DatabaseTest):
         approval = self.approval(a, "send_email", body=MARKER, thread_id=thread)
         job = self.insert("job", user_id=a, kind="scheduled_run", status="dead",
                           attempts=1, last_error=MARKER)
+        self.db.execute(
+            "insert into mailbox (user_id, email, refresh_token) values (%s, 'a-marker@example.com', 'x')",
+            [a],
+        )
+        suppression = self.insert(
+            "suppression", user_id=a, email="a-marker@example.com", reason="manual"
+        )
         self.ids = {
+            "suppression_id": suppression,
             "run_id": run,
             "thread_id": thread,
             "deal_id": deal,
@@ -145,7 +164,7 @@ class CrossWorkspaceTest(DatabaseTest):
             ).fetchall()
             for table in (
                 "thread", "message", "deal", "opportunity", "quote", "invoice",
-                "approval", "task", "agent_run", "job", "outbox",
+                "approval", "task", "agent_run", "job", "outbox", "suppression",
             )
         }
 

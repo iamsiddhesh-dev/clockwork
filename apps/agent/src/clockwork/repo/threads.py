@@ -42,6 +42,18 @@ def add_message(conn: Conn, thread_id: str, *, user_id: str, direction: str, bod
     )
 
 
+def set_contact_email(conn: Conn, thread_id: str, *, user_id: str, email: str | None) -> dict:
+    return one(
+        conn,
+        """
+        update thread set contact_email = %(email)s
+        where id = %(id)s and user_id = %(user_id)s returning *
+        """,
+        {"id": thread_id, "user_id": user_id, "email": email},
+        what="thread", row_id=thread_id,
+    )
+
+
 def lock(conn: Conn, thread_id: str, *, user_id: str) -> None:
     """Hold the conversation until the transaction ends."""
     one(

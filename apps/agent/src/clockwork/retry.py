@@ -37,6 +37,20 @@ MAX_WAIT_SECONDS = 30.0
 SHORT_WAIT_SECONDS = 120.0
 
 
+class TryLater(Exception):
+    """Trouble elsewhere that passes, from anything but a model. The message
+    is fit to show a person.
+
+    `free` is a wait that is nobody's fault, such as a limit that names its
+    own end: the job waits it out without spending an attempt.
+    """
+
+    def __init__(self, message: str, *, retry_after: float = 0.0, free: bool = False):
+        super().__init__(message)
+        self.retry_after = retry_after
+        self.free = free
+
+
 def _chain(exc: BaseException):
     """Yield `exc` and everything it was raised from or while handling."""
     seen: set[int] = set()
@@ -110,6 +124,8 @@ def transient_error(exc: BaseException) -> BaseException | None:
     rate_limit_exc = root_rate_limit_error(exc)
     if rate_limit_exc is not None:
         return rate_limit_exc
+    if isinstance(exc, TryLater):
+        return exc
     # The last provider tried was in trouble, and none was merely out of room.
     for item in _chain(exc):
         if isinstance(item, ProviderError) and item.outage:

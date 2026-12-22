@@ -1,6 +1,7 @@
 import { api, type Profile } from "@/lib/api";
 import { requireToken } from "@/lib/account-server";
 import { ApiDown, PageHead } from "@/components/ui";
+import { GmailCard, OptOutCard } from "./gmail-card";
 import { SettingsView } from "./settings-view";
 
 export const dynamic = "force-dynamic";
@@ -11,12 +12,15 @@ export const metadata = { title: "Settings" };
  *  with "there is no profile yet" -- see below. */
 const UNREACHABLE = Symbol("unreachable");
 
-export default async function SettingsPage() {
+export default async function SettingsPage(props: PageProps<"/settings">) {
   const token = await requireToken();
-  const [profile, summary, record] = await Promise.all([
+  const { gmail } = await props.searchParams;
+  const [profile, summary, record, mailbox, optedOut] = await Promise.all([
     api.getProfile(token).catch((): typeof UNREACHABLE => UNREACHABLE),
     api.summary(token).catch(() => null),
     api.getAccount(token).catch(() => null),
+    api.getMailbox(token).catch(() => null),
+    api.listSuppressions(token).catch(() => null),
   ]);
 
   // A failed fetch used to be caught into null, which the form reads as
@@ -32,7 +36,14 @@ export default async function SettingsPage() {
         profile={profile as Profile | null}
         account={record}
         dailyCapUsd={summary?.daily_cap_usd ?? 5}
-      />
+      >
+        <GmailCard
+          state={mailbox}
+          demo={record?.anonymous ?? false}
+          outcome={typeof gmail === "string" ? gmail : undefined}
+        />
+        {optedOut && <OptOutCard people={optedOut} />}
+      </SettingsView>
     </>
   );
 }

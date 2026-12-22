@@ -7,6 +7,30 @@ from psycopg.types.json import Jsonb
 from ..db import Conn
 from . import one
 
+#: An approval with what decides how it would go out (letters.py): who the
+#: conversation is with, the workspace's mailbox, whether that person opted
+#: out, and the subjects already used with them from this mailbox.
+_CARD = """
+    select a.*, t.contact_email, p.name as sender_name,
+           m.email as mailbox_email, m.status as mailbox_status,
+           exists (
+               select 1 from suppression s
+               where s.user_id = a.user_id and s.email = lower(trim(t.contact_email))
+           ) as opted_out,
+           (
+               select array_agg(o.subject order by o.sent_at desc)
+               from outbox o join message sent on sent.id = o.message_id
+               where o.user_id = a.user_id and sent.thread_id = t.id and o.status = 'sent'
+                 and o.transport = 'gmail' and o.sent_from = m.email
+           ) as sent_subjects
+    from approval a
+    left join thread t on t.user_id = a.user_id and t.id::text = a.payload->>'thread_id'
+    left join mailbox m on m.user_id = a.user_id
+    left join lateral (
+        select name from profile where profile.user_id = a.user_id limit 1
+    ) p on true
+"""
+
 
 def create(
     conn: Conn,
@@ -51,6 +75,15 @@ def lock(conn: Conn, approval_id: str, *, user_id: str) -> dict:
     return one(
         conn,
         "select * from approval where id = %(id)s and user_id = %(user_id)s for update",
+        {"id": approval_id, "user_id": user_id},
+        what="approval", row_id=approval_id,
+    )
+
+
+def card(conn: Conn, approval_id: str, *, user_id: str) -> dict:
+    return one(
+        conn,
+        _CARD + "where a.id = %(id)s and a.user_id = %(user_id)s",
         {"id": approval_id, "user_id": user_id},
         what="approval", row_id=approval_id,
     )
@@ -134,7 +167,7 @@ def reject_pending_chases(conn: Conn, *, user_id: str, invoice_id: str) -> None:
 def waiting(conn: Conn, *, user_id: str, status: str) -> list[dict]:
     """Approvals in one status, oldest first: the order to work through them."""
     return conn.execute(
-        "select * from approval where user_id = %s and status = %s order by created_at, id",
+        _CARD + "where a.user_id = %s and a.status = %s order by a.created_at, a.id",
         [user_id, status],
     ).fetchall()
 
@@ -142,8 +175,10 @@ def waiting(conn: Conn, *, user_id: str, status: str) -> list[dict]:
 def decided(conn: Conn, *, user_id: str, statuses: list[str], limit: int) -> list[dict]:
     return conn.execute(
         """
-        select * from approval where user_id = %s and status = any(%s)
-        order by decided_at desc nulls last, id limit %s
+        select a.*, o.delivered_via from approval a
+        left join outbox o on o.approval_id = a.id and o.user_id = a.user_id
+        where a.user_id = %s and a.status = any(%s)
+        order by a.decided_at desc nulls last, a.id limit %s
         """,
         [user_id, statuses, limit],
     ).fetchall()

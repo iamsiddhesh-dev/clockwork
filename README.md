@@ -90,7 +90,8 @@ Costs are logged per run. A daily spend cap switches the orchestrator to the wri
 
 ## Known limits
 
-- **No email is sent or received.** Approving a message records it as sent; you send it from the job board or your inbox, and paste replies back in. Gmail's send permission needs a security review that didn't fit the hackathon.
+- **Sending needs your own Google app.** With Gmail connected, approved messages go out from your address, each with an opt-out link ([how it avoids sending twice](docs/adr/0014-gmail-send.md)). Opening that to everyone needs a yearly Google security assessment, so on the live site only the owner's account can connect. For everyone else, and for a client with no email address, approving records the message and you send it yourself.
+- **No email is read.** You paste a client's reply into the conversation.
 - **Sign-in is by email link.** Supabase Auth sends a magic link; "Try the demo" signs in anonymously and opens a workspace with sample data. Sending links to anyone outside the Supabase project's team needs an SMTP sender configured.
 - **No payment processor or tax handling.** Marking an invoice paid is a manual step.
 - **Free-tier model limits.** The providers allow tens to hundreds of requests a day each; a busy day can use them all. Gemini's free tier also uses what you send to improve Google's products.

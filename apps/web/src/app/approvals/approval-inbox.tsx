@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { api, type Approval } from "@/lib/api";
+import { api, type Approval, type Delivery } from "@/lib/api";
 import { accessToken } from "@/lib/account";
 import { followRun } from "@/lib/follow-run";
 import { Empty } from "@/components/ui";
@@ -14,6 +14,36 @@ const POLL_MS = 5000;
 
 function timeOf(iso: string) {
   return new Date(iso).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
+}
+
+/** Where this message goes if approved, or that it goes nowhere by itself. */
+function HowItGoes({ delivery }: { delivery?: Delivery }) {
+  if (delivery?.blocked) return <span style={{ color: "var(--bad)" }}>{delivery.blocked}</span>;
+  if (delivery?.transport !== "gmail") {
+    return (
+      <>
+        {delivery?.why_not} Approving records it, and you send it yourself.
+      </>
+    );
+  }
+  return (
+    <>
+      By Gmail, as soon as you approve.
+      <dl style={{ margin: "8px 0 0", overflowWrap: "anywhere" }}>
+        {[
+          ["From", delivery.sent_from],
+          ["To", delivery.to_email],
+          ["Subject", delivery.subject],
+        ].map(([name, value]) => (
+          <div key={name}>
+            <dt style={{ display: "inline", color: "var(--quiet)" }}>{name}: </dt>
+            <dd style={{ display: "inline", margin: 0 }}>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <span style={{ color: "var(--quiet)" }}>An opt-out link is added at the end.</span>
+    </>
+  );
 }
 
 export function ApprovalInbox({ initialApprovals }: { initialApprovals: Approval[] }) {
@@ -335,7 +365,7 @@ export function ApprovalInbox({ initialApprovals }: { initialApprovals: Approval
                       <>
                         <button
                           className="cw-btn cw-btn-primary"
-                          disabled={isBusy}
+                          disabled={isBusy || Boolean(approval.delivery?.blocked)}
                           onClick={() => decide(approval, "approve")}
                         >
                           Approve
@@ -384,9 +414,9 @@ export function ApprovalInbox({ initialApprovals }: { initialApprovals: Approval
                   </div>
 
                   <div>
-                    <div className="cw-label">Sent?</div>
+                    <div className="cw-label">How it goes</div>
                     <div style={{ marginTop: 10, fontSize: 13, lineHeight: 1.55, color: "var(--dim)" }}>
-                      Not yet. Nothing sends until you approve.
+                      <HowItGoes delivery={approval.delivery} />
                     </div>
                   </div>
                 </div>

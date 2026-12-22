@@ -40,8 +40,44 @@ export type Approval = {
   citations: string[];
   state_diff: Record<string, unknown>;
   status: "pending" | "approved" | "rejected" | "executed" | "failed";
+  /** How it would go out if approved now. Only on pending ones. */
+  delivery?: Delivery;
+  /** What carried it, once sent. Only on decided ones. */
+  delivered_via?: "gmail" | "stub" | null;
   decided_at: string | null;
   executed_at: string | null;
+  created_at: string;
+};
+
+export type Delivery = {
+  /** `stub`: only recorded, and the freelancer sends it. */
+  transport: "gmail" | "stub";
+  to_email: string | null;
+  subject: string | null;
+  sent_from: string | null;
+  /** Why Clockwork does not send this one itself. */
+  why_not: string | null;
+  /** Why it cannot be approved at all right now. */
+  blocked: string | null;
+};
+
+export type MailboxState = {
+  /** Whether this deployment can connect a Gmail account. */
+  available: boolean;
+  mailbox: {
+    email: string;
+    /** `lapsed`: Google no longer accepts the connection. */
+    status: "connected" | "lapsed";
+    daily_cap: number;
+    sent_today: number;
+    connected_at: string;
+  } | null;
+};
+
+export type Suppression = {
+  id: string;
+  email: string;
+  reason: "opt_out" | "manual";
   created_at: string;
 };
 
@@ -576,6 +612,30 @@ export const api = {
   /** Paste in what a client wrote back; the agent qualifies it and drafts a reply. */
   logReply: (token: string, threadId: string, body: string) =>
     write<Accepted>(`/threads/${threadId}/messages`, token, "POST", { body }),
+
+  setContactEmail: (token: string, threadId: string, email: string | null) =>
+    write<Thread>(`/threads/${threadId}`, token, "PATCH", { contact_email: email }),
+
+  getMailbox: (token: string) =>
+    apiFetch<MailboxState>(`/mailbox`, token, { cache: "no-store" }),
+  /** Google's consent page, to send the browser to. */
+  connectMailbox: (token: string) =>
+    apiFetch<{ url: string }>(`/mailbox/connect`, token, { method: "POST" }),
+  /** The code Google sent the browser back with works once: never retried. */
+  finishMailbox: (token: string, code: string, state: string) =>
+    apiFetch<MailboxState>(`/mailbox/callback`, token, {
+      method: "POST",
+      body: JSON.stringify({ code, state }),
+    }),
+  disconnectMailbox: (token: string) =>
+    apiFetch<MailboxState>(`/mailbox`, token, { method: "DELETE" }),
+  /** Who is not to get email. */
+  listSuppressions: (token: string) =>
+    apiFetch<Suppression[]>(`/suppressions`, token, { cache: "no-store" }),
+  addSuppression: (token: string, email: string) =>
+    write<{ email: string }>(`/suppressions`, token, "POST", { email }),
+  removeSuppression: (token: string, id: string) =>
+    write<{ removed: boolean }>(`/suppressions/${id}`, token, "DELETE"),
 
   search: (token: string, q: string) =>
     apiFetch<SearchResult>(`/search?q=${encodeURIComponent(q)}`, token, { cache: "no-store" }),

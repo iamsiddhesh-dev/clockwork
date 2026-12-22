@@ -103,7 +103,7 @@ export function ShellProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   useEffect(() => {
     // Pages for signed-out visitors have no workspace to summarise.
-    if (pathname.startsWith("/signin") || pathname.startsWith("/intake/")) return;
+    if (["/signin", "/intake/", "/stop/"].some((open) => pathname.startsWith(open))) return;
     refreshSummary();
     const id = window.setInterval(refreshSummary, SUMMARY_POLL_MS);
     return () => window.clearInterval(id);
