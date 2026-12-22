@@ -26,6 +26,9 @@ jobs:
         continue-on-error: true
       - name: start postgres, applying the migrations
         run: |
+          # 54322 is a port linux also gives to outgoing connections, and the
+          # image pull opens some just before postgres needs it
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports=54322
           touch .env
           docker compose run --rm migrate
       - run: python -m unittest discover -s tests -t .
