@@ -24,5 +24,23 @@ date: 2026-12-22. before is `4fc744f`. after answers 202 and does the work in a 
 ## in a browser, local stack
 every changed screen clicked through once with a worker running: quote, fetch, score ("scored 5 of 10" after the first batch), pitch, check links (37 s for 40 links that time), a logged reply, the intake form, reading github from settings, and onboarding's five stages. with the worker's model keys made invalid, a pitch said "couldn't draft the pitch" about 18 s after the click and the job appeared under "needs a retry".
 
+## on the hosted app
+`606f3b8`, after the deploy, one demo workspace clicked through in a browser. from the job row: `created_at` to `finished_at`, so it includes the wait to be picked up. seconds, one sample each.
+
+| click | done |
+|---|---|
+| fetch leads (39 new) | 1.9 |
+| read my links | 3.0 |
+| draft a pitch | 8.0 |
+| draft a quote | 8.1 |
+| score 10 | 19.7 |
+| intake form | 21.7 |
+| log a reply | 29.5 |
+| check links (40) | 34.0 |
+
+- all eight jobs succeeded on the first attempt.
+- not comparable with the local table: another machine and database, different model answers, and the pick-up is counted.
+
 ## not measured
-- the hosted app. nothing there needs a migration or a setting, so it can be measured after the next deploy.
+- time to answer on the hosted app.
+- repeated runs, local or hosted.
