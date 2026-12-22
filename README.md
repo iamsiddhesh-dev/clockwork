@@ -58,8 +58,8 @@ Models run on free tiers. If a step reports a rate limit, wait a minute and retr
 | `Agent` + `@tool` | 12 typed tools: `recall`, `get_thread`, `log_message`, `extract_requirements`, `qualify_lead`, `draft_reply`, `schedule_task`, `score_fit`, `draft_pitch`, `draft_quote`, `draft_invoice`, `chase_payment` |
 | `structured_output_model` | Pydantic schemas for fit scores, lead qualification, requirement extraction, quote line items and the profile import |
 | Hooks | `BeforeToolCallEvent`, `AfterToolCallEvent`, `AfterInvocationEvent` record each tool call's input, result and latency; model tokens and cost go to a ledger; the Run Trace streams both live |
-| `ModelRetryStrategy` | Subclassed to also retry the provider's rate-limit error, retrying only the refused model call rather than the whole run |
-| LiteLLM model provider | Models routed by role, with fallback across providers (below) |
+| `ModelRetryStrategy` | Subclassed to also retry when no provider has capacity, retrying only the refused model call rather than the whole run |
+| Custom `Model` | Clockwork's own gateway: models routed by role, free allowances shared across instances, fallback across providers (below) |
 
 | Role | Tried first | Then | Job |
 |---|---|---|---|
@@ -68,7 +68,7 @@ Models run on free tiers. If a step reports a rate limit, wait a minute and retr
 | Writer | Groq gpt-oss-20b | Gemini, OpenRouter | pitches, replies, quotes, reminders |
 | Extractor | Gemini Flash-Lite | Groq gpt-oss-20b, OpenRouter | fit scores, qualifying, requirements |
 
-A provider without a key is skipped, and a rate-limited one is left alone until its limit clears ([why](docs/adr/0002-provider-fallback.md)).
+A provider without a key is skipped. What is left of each free allowance is counted in Postgres, so a call goes to a provider with room for it instead of finding out by being refused, and one that is down is left alone until a single test call gets through ([why](docs/adr/0011-llm-gateway.md)).
 
 Costs are logged per run. A daily spend cap switches the orchestrator to the writer's cheaper models and records that in the trace. I planned to use Amazon Bedrock, but my AWS account's quota increase wasn't approved during the hackathon, so Clockwork runs on free tiers.
 

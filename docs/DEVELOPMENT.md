@@ -97,7 +97,7 @@ CI runs both, plus `ruff`, `mypy` (reported, not yet enforced) and the web typec
 - evidence verification and score caps
 - greetings
 - rate-limit and transient-error retry detection
-- provider fallback and cooldowns, and the pre-filter before scoring
+- the model gateway: what each provider's refusal means, which one is asked next, and the pre-filter before scoring
 - cleaning ids the model copies back with look-alike dashes
 - workflow counts and page-window arithmetic
 
@@ -144,7 +144,9 @@ A 403 or 429 is recorded as "couldn't check", not "gone". Hacker News postings a
 
 **Check-ins.** A scheduled follow-up or quote check-in is pushed back 3 days, without a model call, while a drafted reply on that conversation is still waiting for approval. A pitch follow-up for a pitch that was never approved is skipped.
 
-**Model roles.** `models.py` and `ledger.invoke_model` are the only places a model provider is named. Every other call site passes a `Role`.
+**Model roles.** `models.py` and `llm/` are the only places a model provider is named. Every other call site passes a `Role`.
+
+**Model capacity.** What is left of each free allowance is in `llm_budget` and `llm_bucket`, shared by every instance. A call reserves its share first and settles up after (`docs/adr/0011-llm-gateway.md`). To see it: `select * from llm_bucket join llm_budget using (budget)`. `remaining` is as of `refilled_at`. Deleting a budget's row resets it. A new provider or model needs a `Budget` in `models.py`; leave a limit as `None` if it is not published.
 
 ## Code layout
 
@@ -166,6 +168,7 @@ apps/agent/                FastAPI + the Strands agent
     ids.py                 cleans ids the model copies back with look-alike dashes
     importer.py            reads GitHub and a portfolio site into the profile
     ledger.py              model calls, token costs, daily spend cap
+    llm/                   the model gateway: capacity, http client, router
     models.py              model per role, and pricing
     repo/                  all the SQL; user_id required
     requested.py           jobs a button queues

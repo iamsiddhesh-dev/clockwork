@@ -1,6 +1,6 @@
 # adr-0002: an ordered list of free providers per model role
 
-status: accepted · date: 2026-12-20
+status: accepted; litellm and the per-process cooldowns are replaced by adr-0011 · date: 2026-12-20
 
 ## context
 every model call went to groq's free tier. groq's rate limit page now lists 10 requests a minute, 100 a day, 8k tokens a minute and 200k a day for each gpt-oss model, per organisation. one onboarding plus one demo run was 22 agent invocations, several requests each, so two or three visitors could spend a day's allowance.

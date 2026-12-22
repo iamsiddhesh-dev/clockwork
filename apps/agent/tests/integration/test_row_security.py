@@ -18,8 +18,9 @@ from clockwork.repo import profiles, threads
 from tests.integration.base import DatabaseTest
 
 ROLE = "clockwork_user"
-# Tables the api never touches as a workspace.
-NOT_A_WORKSPACE_TABLE = {"schema_migrations"}
+# Tables the api never touches as a workspace. The free model allowance is
+# shared by all of them (clockwork/llm/capacity.py).
+NOT_A_WORKSPACE_TABLE = {"schema_migrations", "llm_budget", "llm_bucket"}
 WRITE = {"SELECT", "INSERT", "UPDATE", "DELETE"}
 
 

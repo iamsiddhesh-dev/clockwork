@@ -16,7 +16,8 @@ from strands.agent.agent_result import AgentResult
 
 from .context import current_run_id, current_user_id, next_event_seq
 from .db import connection
-from .fallback import Candidate, FallbackModel
+from .llm.providers import Candidate
+from .llm.strands_model import GatewayModel
 from .models import Role, get_model
 from .repo import ledger as ledger_repo
 from .repo import settings as setting_repo
@@ -75,7 +76,7 @@ def resolve_role(user_id: str, role: Role, run_id: str | None = None) -> Role:
 
 
 def record_usage(
-    *, user_id: str, run_id: str | None, role: Role, model: FallbackModel
+    *, user_id: str, run_id: str | None, role: Role, model: GatewayModel
 ) -> float:
     """Write what one agent invocation used to the ledger: a row for each
     model that answered, since a fallback can split one invocation across

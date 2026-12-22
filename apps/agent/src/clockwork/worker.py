@@ -58,7 +58,7 @@ from .config import settings
 from .context import event_sequence, job_context, next_event_seq, run_context
 from .db import Conn, as_service, as_user, close_pool, connection, listen, transaction
 from .repo import idempotency, jobs, runs
-from .retry import retry_after_seconds, root_rate_limit_error, transient_error
+from .retry import root_rate_limit_error, transient_error
 from .runs import record_step
 from .scheduler import run_task_job
 
@@ -239,12 +239,8 @@ def run_one(job: dict) -> dict:
             passing = transient_error(exc)
             delay = None
             if passing is not None:
-                asked = (
-                    retry_after_seconds(passing, default=0.0)
-                    if root_rate_limit_error(passing) is not None
-                    else 0.0
-                )
-                delay = backoff_seconds(fence, at_least=asked)
+                limited = root_rate_limit_error(passing)
+                delay = backoff_seconds(fence, at_least=limited.retry_after if limited else 0.0)
             with transaction() as conn:
                 status = jobs.fail(
                     conn, job["id"], user_id=user_id, fence=fence,

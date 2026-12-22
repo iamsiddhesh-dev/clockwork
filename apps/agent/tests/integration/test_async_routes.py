@@ -10,10 +10,9 @@ import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from litellm.exceptions import RateLimitError
-
 from clockwork.context import run_context
 from clockwork.db import as_user
+from clockwork.llm.errors import ProvidersUnavailable
 from clockwork.repo import accounts, jobs
 from clockwork.schemas import BatchFitScores, ImportedProfile, PostingScore
 from clockwork.sources import ADAPTERS
@@ -315,8 +314,7 @@ class ScoreTest(AsyncTest):
         self.assertEqual(self.result(run)["scored"], 7)
 
     def test_a_spent_quota_finishes_with_what_there_is(self):
-        limited = RateLimitError("slow down", llm_provider="p", model="m")
-        limited.litellm_response_headers = {"retry-after": "3600"}
+        limited = ProvidersUnavailable("slow down", retry_after=3600)
         run = self.score()
         with self.model(None, limited):
             self.drain()
