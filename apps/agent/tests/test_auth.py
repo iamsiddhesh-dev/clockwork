@@ -146,6 +146,13 @@ class KeyFetchTest(unittest.TestCase):
                     auth.verify(tokens.mint(USER, headers={"kid": f"made-up-{n}"}))
         self.assertEqual(fetch.call_count, 1)
 
+    def test_a_server_that_has_just_started_fetches_the_keys(self):
+        """time.monotonic() counts from boot on linux, so soon after one it is
+        smaller than the pause between two fetches."""
+        with patch.object(auth._Keys, "_fetch", return_value=tokens.JWKS), \
+                patch.object(auth.time, "monotonic", return_value=5.0):
+            self.assertEqual(auth.verify(tokens.mint(USER)).user_id, USER)
+
     def test_a_new_key_is_picked_up_after_the_wait(self):
         """Supabase rotates keys. A token signed by one we have not seen makes
         us fetch again, once the last fetch is old enough."""

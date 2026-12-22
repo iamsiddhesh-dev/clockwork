@@ -65,7 +65,9 @@ class _Keys:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._keys: dict[str, Any] = {}
-        self._fetched_at = 0.0
+        #: Never, at first. Not 0: monotonic() may count from boot, and 0 would
+        #: then read as just now on a server that has only started.
+        self._fetched_at: float | None = None
         self._fixed = False
 
     def use(self, jwks: dict) -> None:
@@ -76,7 +78,7 @@ class _Keys:
 
     def reset(self) -> None:
         with self._lock:
-            self._keys, self._fetched_at, self._fixed = {}, 0.0, False
+            self._keys, self._fetched_at, self._fixed = {}, None, False
 
     def get(self, kid: str) -> Any:
         key = self._keys.get(kid)
@@ -84,7 +86,10 @@ class _Keys:
             return key
         with self._lock:
             key = self._keys.get(kid)
-            if key is None and time.monotonic() - self._fetched_at >= REFETCH_AFTER_SECONDS:
+            if key is None and (
+                self._fetched_at is None
+                or time.monotonic() - self._fetched_at >= REFETCH_AFTER_SECONDS
+            ):
                 self._keys = self._parse(self._fetch())
                 self._fetched_at = time.monotonic()
                 key = self._keys.get(kid)
