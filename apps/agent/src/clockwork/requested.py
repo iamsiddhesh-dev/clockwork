@@ -16,15 +16,17 @@ broke.
 
 import logging
 
+from . import intake
 from .agent import Trigger, run_agent
-from .db import connection
+from .db import connection, transaction
 from .importer import import_profile as read_links
-from .repo import NotFound, approvals, opportunities
+from .repo import NotFound, approvals, deals, opportunities, threads
 from .repo import runs as run_repo
 from .retry import long_wait, root_rate_limit_error, transient_error
 from .runs import RunRecord
 from .sources import sync_sources as fetch_sources
 from .sources.checking import verify_opportunities
+from .steps import hold_run
 from .tools.approvals import Refused
 from .tools.money import chase_payment_for, draft_quote_for
 from .tools.pitching import draft_pitch_for
@@ -231,6 +233,41 @@ def draft_quote(job: dict) -> dict:
         job, outcome, tool="draft_quote",
         result={k: result.get(k) for k in ("approval_id", "quote_id", "total", "currency")},
     )
+
+
+def intake_message(job: dict) -> dict:
+    """An `intake_message` job: sort a message from the public form, and have
+    the agent answer it unless it is spam (intake.py).
+
+    Run again, it reads the verdict saved on the run instead of asking twice,
+    and goes on as an agent run does.
+    """
+    user_id, payload, record = job["user_id"], job["payload"], _record(job)
+    thread_id = payload["trigger_ref"]
+    with connection() as conn:
+        steps = run_repo.events(conn, record.id, user_id=user_id)
+    verdict = next((s["payload"]["triage"] for s in steps if "triage" in s["payload"]), None)
+    if verdict is None:
+        verdict = intake.judge(thread_id, user_id=user_id, honeypot=payload["honeypot"])
+        with transaction() as conn:
+            hold_run(conn, user_id=user_id)
+            if verdict["spam"]:
+                threads.set_spam(conn, thread_id, user_id=user_id, reason=verdict["reason"])
+            elif not deals.for_thread(conn, thread_id, user_id=user_id):
+                deals.create(conn, user_id=user_id, thread_id=thread_id, source="intake_form")
+        kind = "Looks like spam" if verdict["spam"] else "Looks like a real enquiry"
+        record.step(f"{kind}: {verdict['reason']}", payload={"triage": verdict})
+    if verdict["spam"]:
+        outcome = f"Held as spam, nothing drafted: {verdict['reason']}"
+        return _finish(job, outcome, tool="triage")
+
+    with connection() as conn:
+        deal_id = deals.for_thread(conn, thread_id, user_id=user_id)
+    prompt = (
+        f"A new inbound message just arrived on thread {thread_id} "
+        f"(deal {deal_id}). Qualify the lead and draft a reply."
+    )
+    return agent_run(job | {"payload": payload | {"prompt": prompt}})
 
 
 def agent_run(job: dict) -> dict:

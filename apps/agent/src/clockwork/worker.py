@@ -61,12 +61,13 @@ from typing import Callable, Iterator
 
 import psycopg
 
-from . import delivery, inbox, requested
+from . import delivery, inbox, intake, requested
 from .config import settings
 from .context import event_sequence, job_context, next_event_seq, run_context, spending
 from .db import Conn, as_service, as_user, close_pool, connection, listen, transaction
 from .ledger import CACHE_DAYS
 from .repo import idempotency, jobs, llm_cache, runs, steps
+from .repo import llm as llm_repo
 from .retry import TryLater, root_rate_limit_error, transient_error
 from .runs import record_step
 from .scheduler import run_task_job
@@ -141,6 +142,11 @@ KINDS: dict[str, Kind] = {
     "import_profile": Kind(requested.import_profile, expect_seconds=20, timeout_seconds=180),
     "draft_pitch": Kind(requested.draft_pitch, expect_seconds=20, timeout_seconds=120),
     "draft_quote": Kind(requested.draft_quote, expect_seconds=20, timeout_seconds=120),
+    # A stranger's message from the public form: sorted, then answered unless
+    # it is spam. Nobody signed in asked for it.
+    "intake_message": Kind(
+        requested.intake_message, expect_seconds=60, timeout_seconds=280, spends="scheduled"
+    ),
     # A message to answer: the same size of work as a scheduled run.
     "run_agent": Kind(requested.agent_run, expect_seconds=60, timeout_seconds=280),
     # A few short transactions around half a dozen calls to Gmail, which stop
@@ -357,6 +363,7 @@ def _upkeep() -> tuple[int, int, dict[str, float]]:
         jobs.forget_finished(conn, days=KEEP_SUCCEEDED_DAYS)
         idempotency.forget_expired(conn)
         llm_cache.forget_expired(conn, days=CACHE_DAYS)
+        llm_repo.forget_idle(conn, prefix=intake.PREFIX)
         measured = jobs.durations(conn, kinds=list(KINDS), last=SAMPLE_RUNS)
     for job in reaped:
         logger.warning("job %s (%s): lease ran out, now %s", job["id"], job["kind"], job["status"])

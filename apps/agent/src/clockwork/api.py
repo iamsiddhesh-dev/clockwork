@@ -30,8 +30,9 @@ Routes:
   POST  /approvals/{id}/approve    -> 202 + a run: carry it out, then deliver
   POST  /approvals/{id}/reject     -> reject, no side effect
   GET   /intake/{id}               -> public: who this intake link reaches
-  POST  /intake/{id}               -> public, no auth -- creates thread +
-                                       message, 202 + a run
+  POST  /intake/{id}               -> public, no auth, limited -- creates
+                                       thread + message, 202 + a run
+  POST  /threads/{id}/not-spam     -> answer a message held as spam, 202 + a run
   GET   /mailbox                   -> the Gmail account letters go out from
   POST  /mailbox/connect           -> Google's consent page to send the
                                        browser to
@@ -102,12 +103,13 @@ import time
 from contextlib import asynccontextmanager
 from typing import Any, Callable, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import clock, demo, letters, mailbox, worker
+from . import intake as intake_guard
 from .auth import (
     Caller,
     cron_authorized,
@@ -142,7 +144,13 @@ from .repo import (
     threads,
 )
 from .repo import runs as run_repo
-from .runs import queue_conversation_run, queue_run, record_failure, record_step
+from .runs import (
+    queue_conversation_run,
+    queue_intake_run,
+    queue_run,
+    record_failure,
+    record_step,
+)
 from .search import search as run_search
 from .sources import ensure_sources
 from .tools.approvals import Refused
@@ -164,6 +172,8 @@ app = FastAPI(title="Clockwork Agent API", lifespan=lifespan)
 # Which browser origins may call this API. Read from ALLOWED_ORIGINS so the
 # same code serves the local dev server and the deployed frontend; see
 # config.py for the defaults.
+# Added first so it runs inside CORS: the form's page must be able to read a 413.
+app.add_middleware(intake_guard.BodyLimit)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=parse_origins(settings.allowed_origins),
@@ -1140,9 +1150,12 @@ def reject(
 
 
 class IntakeRequest(BaseModel):
-    contact_name: str | None = None
-    contact_email: str | None = None
-    message: str
+    contact_name: str | None = Field(default=None, max_length=100)
+    contact_email: str | None = Field(default=None, max_length=254)
+    message: str = Field(min_length=1, max_length=5000)
+    #: The honeypot: a field the form hides, so only a program fills it in.
+    referral_code: str | None = Field(default=None, max_length=200)
+    turnstile_token: str | None = Field(default=None, max_length=2048)
 
 
 @app.get("/intake/{user_id}")
@@ -1158,23 +1171,30 @@ def intake_details(user_id: str = Depends(intake_workspace)) -> dict:
         card = profiles.public_card(conn, user_id=user_id)
     if not card:
         raise HTTPException(404, "this intake link has no profile behind it yet")
+    if intake_guard.turnstile_on():
+        card = card | {"turnstile_site_key": settings.turnstile_site_key}
     return card
 
 
 @app.post("/intake/{user_id}", status_code=202)
-def intake(req: IntakeRequest, user_id: str = Depends(intake_workspace)) -> dict:
+def intake(
+    req: IntakeRequest, request: Request, user_id: str = Depends(intake_workspace)
+) -> dict:
     """Public, unauthenticated -- the point of a lead-capture form is
-    that strangers can post to it.
+    that strangers can post to it. So it is limited (intake.admit), and what it
+    saves is sorted before the agent sees it (requested.intake_message).
 
     The workspace id is checked first so a mistyped link fails as a clean
     404 rather than inserting orphan rows keyed to a workspace that does
     not exist.
 
     The message and the job that will read it are saved together, and the
-    sender is answered at once. Whether the agent then manages is the
-    freelancer's business: a run that fails says so on their Runs screen, and
-    the conversation is waiting for them either way.
+    sender is answered at once, the same way whatever the message turns out
+    to be. Whether the agent then manages is the freelancer's business: a run
+    that fails says so on their Runs screen, and the conversation is waiting
+    for them either way.
     """
+    intake_guard.admit(request, workspace=user_id, token=req.turnstile_token)
     with transaction() as conn:
         thread_id = threads.create(
             conn,
@@ -1186,7 +1206,32 @@ def intake(req: IntakeRequest, user_id: str = Depends(intake_workspace)) -> dict
         threads.add_message(
             conn, thread_id, user_id=user_id, direction="inbound", body=req.message
         )
-        deal_id = deals.create(conn, user_id=user_id, thread_id=thread_id, source="intake_form")
+        run_id = queue_intake_run(
+            conn, user_id=user_id, thread_id=thread_id, honeypot=bool(req.referral_code)
+        )
+
+    return {"thread_id": thread_id, "run_id": run_id}
+
+
+@app.post("/threads/{thread_id}/not-spam", status_code=202)
+def not_spam(
+    thread_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
+    """The freelancer says a held message is a real one: it becomes a deal and
+    the agent answers it, as if it had never been held."""
+
+    def act(conn: Conn) -> dict:
+        try:
+            threads.lock(conn, thread_id, user_id=user_id)
+        except NotFound as exc:
+            raise HTTPException(404, "thread not found") from exc
+        thread = threads.get(conn, thread_id, user_id=user_id)
+        if not thread or thread["spam_reason"] is None:
+            raise HTTPException(409, "this conversation is not held as spam")
+        threads.set_spam(conn, thread_id, user_id=user_id, reason=None)
+        deal_id = deals.for_thread(conn, thread_id, user_id=user_id) or deals.create(
+            conn, user_id=user_id, thread_id=thread_id, source="intake_form"
+        )
         run_id = queue_conversation_run(
             conn, user_id=user_id, thread_id=thread_id,
             prompt=(
@@ -1194,8 +1239,9 @@ def intake(req: IntakeRequest, user_id: str = Depends(intake_workspace)) -> dict
                 f"(deal {deal_id}). Qualify the lead and draft a reply."
             ),
         )
+        return {"thread_id": thread_id, "run_id": run_id}
 
-    return {"thread_id": thread_id, "deal_id": deal_id, "run_id": run_id}
+    return once.do(act, status_code=202)
 
 
 class InboundMessage(BaseModel):

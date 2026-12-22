@@ -87,14 +87,16 @@ def current_job() -> tuple[str, int] | None:
     return _job.get()
 
 
-#: Whether the work being done has read a client's email. From then on only
-#: models that do not train on what they are sent may be asked (llm/router.py):
-#: Google forbids Gmail data being used to train a general model.
+#: Whether the work being done has read a client's own words: an email, or a
+#: message from the intake form. From then on only models that do not train on
+#: what they are sent may be asked (llm/router.py): Google forbids Gmail data
+#: being used to train a general model, and Gemini's free tier asks not to be
+#: sent personal information.
 _read_email: ContextVar[bool] = ContextVar("clockwork_read_email", default=False)
 
 
 def note_email() -> None:
-    """A client's email is now among what this work knows. Lasts until the
+    """A client's own words are now among what this work knows. Lasts until the
     enclosing `run_context` ends."""
     _read_email.set(True)
 

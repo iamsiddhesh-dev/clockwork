@@ -21,6 +21,17 @@ class LeadScore(BaseModel):
     )
 
 
+class IntakeVerdict(BaseModel):
+    """Whether a message from the public contact form is spam."""
+
+    spam: bool = Field(
+        description="True only for advertising or selling something to the freelancer, a scam, "
+        "or text with no meaning. A request for work is not spam, however vague, short or "
+        "badly written."
+    )
+    reason: str = Field(description="One short sentence, for the freelancer")
+
+
 class FitScore(BaseModel):
     """How well a sourced opportunity matches this freelancer's practice."""
 

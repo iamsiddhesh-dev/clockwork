@@ -34,6 +34,7 @@ WITHOUT_USER_ID = {
     # The free model allowance, which every workspace spends.
     "llm.reserve",
     "llm.settle",
+    "llm.forget_idle",  # the intake form's limits, which are nobody's rows either
 }
 
 #: The only functions that may run as the table owner, past row level
@@ -44,6 +45,7 @@ AS_SERVICE = {
     "worker.py _seconds_to_next_job",  # when the soonest queued job may run
     "llm/capacity.py reserve",  # the free model allowance, which is nobody's row
     "llm/capacity.py _settle",  # likewise
+    "intake.py _take",  # the intake form's limits, kept in the same rows
     "auth.py delete_account",  # removes the sign-in from auth.users too
 }
 

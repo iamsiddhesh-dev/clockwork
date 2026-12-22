@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { API_URL } from "@/lib/api";
 import { Logo } from "@/components/shell/icons";
+import { Turnstile } from "./turnstile";
 
 type Stage = "form" | "sending" | "sent" | "error";
 
@@ -20,18 +21,26 @@ type Stage = "form" | "sending" | "sent" | "error";
 export function IntakeForm({
   account,
   freelancer,
+  siteKey,
 }: {
   account: string;
   freelancer: { name: string; title: string | null; positioning: string | null } | null;
+  /** Set when the api asks for Cloudflare's check. */
+  siteKey?: string;
 }) {
   const [stage, setStage] = useState<Stage>("form");
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({ contact_name: "", contact_email: "", message: "" });
+  // The honeypot, and Cloudflare's token with a count of the widgets used up.
+  const [referral, setReferral] = useState("");
+  const [token, setToken] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   const invalid =
     !form.contact_name.trim() ||
     !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(form.contact_email.trim()) ||
-    form.message.trim().length < 20;
+    form.message.trim().length < 20 ||
+    (siteKey !== undefined && token === null);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -42,13 +51,16 @@ export function IntakeForm({
       const response = await fetch(`${API_URL}/intake/${account}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
+        body: JSON.stringify({ ...form, referral_code: referral, turnstile_token: token }),
       });
-      if (!response.ok) throw new Error(await response.text().catch(() => `HTTP ${response.status}`));
+      if (!response.ok) throw new Error(await refusal(response));
       setStage("sent");
     } catch (err) {
       setError((err as Error).message);
       setStage("error");
+      // The token is spent whether or not the message was taken.
+      setToken(null);
+      setAttempt((n) => n + 1);
     }
   }
 
@@ -88,6 +100,7 @@ export function IntakeForm({
             value={form.contact_name}
             onChange={(e) => setForm({ ...form, contact_name: e.target.value })}
             placeholder="Priya Shah"
+            maxLength={100}
             autoComplete="name"
             disabled={stage === "sending"}
           />
@@ -102,6 +115,7 @@ export function IntakeForm({
             value={form.contact_email}
             onChange={(e) => setForm({ ...form, contact_email: e.target.value })}
             placeholder="priya@example.com"
+            maxLength={254}
             autoComplete="email"
             disabled={stage === "sending"}
           />
@@ -119,23 +133,45 @@ export function IntakeForm({
             value={form.message}
             onChange={(e) => setForm({ ...form, message: e.target.value })}
             placeholder="We run a small design agency and our client invoicing is still in spreadsheets. We'd like to move to Stripe with recurring retainer billing, ideally within a month. Budget is around $5k."
+            maxLength={5000}
             disabled={stage === "sending"}
           />
         </label>
+
+        {/* People never see or reach this; programs that fill every field do. */}
+        <div aria-hidden="true" style={{ position: "absolute", left: -9999, width: 1, height: 1, overflow: "hidden" }}>
+          <input
+            name="referral_code"
+            tabIndex={-1}
+            autoComplete="off"
+            value={referral}
+            onChange={(e) => setReferral(e.target.value)}
+          />
+        </div>
+
+        {siteKey && <Turnstile key={attempt} siteKey={siteKey} onToken={setToken} />}
 
         <div className="cw-row">
           <button className="cw-btn cw-btn-primary" disabled={invalid || stage === "sending"}>
             {stage === "sending" ? "Sending…" : "Send"}
           </button>
           {error && (
-            <span style={{ fontSize: 13, color: "var(--bad)", flex: "1 1 100%" }}>
-              That didn&rsquo;t go through: {error}
+            <span role="alert" style={{ fontSize: 13, color: "var(--bad)", flex: "1 1 100%" }}>
+              That didn&rsquo;t go through. {error}
             </span>
           )}
         </div>
       </form>
     </Frame>
   );
+}
+
+/** What the api said was wrong, in its own words when it has some. */
+async function refusal(response: Response): Promise<string> {
+  const body = (await response.json().catch(() => null)) as { detail?: unknown } | null;
+  if (typeof body?.detail === "string") return body.detail;
+  if (response.status === 422) return "Please check what you typed and try again.";
+  return "Please try again in a moment.";
 }
 
 function Frame({

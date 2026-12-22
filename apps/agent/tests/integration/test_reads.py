@@ -251,7 +251,7 @@ class ListTest(ReadTest):
         self.assertEqual(
             set(rest.json()[0]),
             {"id", "user_id", "contact_name", "contact_email", "channel", "status",
-             "last_message_at", "created_at"},
+             "last_message_at", "created_at", "spam_reason"},
         )
 
     def test_a_page_past_the_end_is_empty_but_keeps_the_total(self):

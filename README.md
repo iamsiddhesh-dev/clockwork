@@ -21,7 +21,7 @@ Source → Score → Pitch → Reply → Quote → Invoice → Chase → Paid
 1. **Finds work.** It pulls contract and freelance postings from Hacker News "Who is hiring", Remotive and RemoteOK, and checks posting links are still open before scoring.
 2. **Scores each lead against your own work.** It reads your GitHub and portfolio site at setup, then scores each lead 0–100. Every reason must cite one of your projects or skills; code drops citations that don't match and caps unsupported scores. Reasons that cite a project link to it.
 3. **Drafts a pitch** when you choose a lead.
-4. **Handles the reply.** A client writes in through your public intake form or answers an email you sent from Gmail, or you paste their reply into the conversation. The agent qualifies the lead and drafts your answer, plus a quote when one is needed.
+4. **Handles the reply.** A client writes in through your public intake form or answers an email you sent from Gmail, or you paste their reply into the conversation. The agent qualifies the lead and drafts your answer, plus a quote when one is needed. A form message that looks like spam is kept aside instead.
 5. **Quotes, invoices and chases.** Line items come from the model; totals, invoice numbers and due dates are calculated in Python. No invoice until you record that the client accepted. Overdue invoices get a reminder whose tone escalates each time.
 6. **Follows up by itself.** Drafting a pitch or reply, or sending a quote or invoice, schedules a check-in. When it's due, the agent runs with no one present and nudges only if the client hasn't answered. A check-in waits while a drafted reply is still unapproved, and a payment check drafts a reminder once an invoice is overdue.
 7. **Asks first.** Every client-facing action waits in an Approval Inbox with the text, the reason, what it read, and what will change.
@@ -73,7 +73,7 @@ The loop is about 150 lines of its own code, with no agent framework ([why](docs
 | Writer | Groq gpt-oss-20b | Gemini, OpenRouter | pitches, replies, quotes, reminders |
 | Extractor | Gemini Flash-Lite | Groq gpt-oss-20b, OpenRouter | fit scores, qualifying, requirements |
 
-A client's email read from Gmail only goes to providers that don't train on it: Groq, then OpenRouter. Gemini is skipped for that conversation.
+A client's own words, from Gmail or typed into the intake form, only go to providers that don't train on them: Groq, then OpenRouter. Gemini is skipped for that conversation.
 
 A provider without a key is skipped. What is left of each free allowance is counted in Postgres, so a call goes to a provider with room for it instead of finding out by being refused, and one that is down is left alone until a single test call gets through ([why](docs/adr/0011-llm-gateway.md)).
 
@@ -84,6 +84,7 @@ Costs are logged per run. A daily spend cap switches the orchestrator to the wri
 ## Design choices
 
 - **Arithmetic in code.** Quote totals, invoice numbers and due dates are calculated in Python, never by the model.
+- **The public form is guarded.** Limits per sender and per workspace, a size limit, a hidden field and Cloudflare Turnstile, then rules in code and one small model call before the agent sees anything ([why](docs/adr/0016-intake-protection.md)). What is judged spam is kept, and you can overrule it.
 - **Only a human records acceptance and payment.** No tool can mark a quote accepted or an invoice paid.
 - **Fewer model calls.** Postings with a dead link, a stated budget under your floor or none of your skills are set aside in code, and the rest are scored five to a call.
 - **Scores need evidence.** Citations are checked against a numbered list of the freelancer's real projects. Skills alone cap a score at 59; no valid evidence caps it at 40.
@@ -98,7 +99,7 @@ Costs are logged per run. A daily spend cap switches the orchestrator to the wri
 - **Only answers to its own letters are read.** Mail in spam, automatic replies, bounces and anything you type back in Gmail yourself are not picked up. Paste those into the conversation.
 - **Sign-in is by email link.** Supabase Auth sends a magic link; "Try the demo" signs in anonymously and opens a workspace with sample data. Sending links to anyone outside the Supabase project's team needs an SMTP sender configured.
 - **No payment processor or tax handling.** Marking an invoice paid is a manual step.
-- **Free-tier model limits.** The providers allow tens to hundreds of requests a day each; a busy day can use them all. Gemini's free tier also uses what you send to improve Google's products, so it is never sent a client's email, which leaves about 30 email replies a day on Groq.
+- **Free-tier model limits.** The providers allow tens to hundreds of requests a day each; a busy day can use them all. Gemini's free tier also uses what you send to improve Google's products, so it is never sent a client's email or form message, which leaves about 30 replies a day on Groq.
 
 ## Run it locally
 

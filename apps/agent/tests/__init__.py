@@ -36,5 +36,8 @@ os.environ.update(
         "DATABASE_URL": LOCAL_DATABASE_URL if DB_TESTS else "postgresql://tests.invalid/none",
         "GROQ_API_KEY": "test-groq-key",
         "SUPABASE_URL": SUPABASE_URL,
+        # Off unless a test turns it on, whatever .env says.
+        "TURNSTILE_SITE_KEY": "",
+        "TURNSTILE_SECRET_KEY": "",
     }
 )

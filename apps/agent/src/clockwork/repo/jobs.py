@@ -21,6 +21,8 @@ from . import page
 #: Priority of a job someone is watching a screen for. Lower runs first; the
 #: default, for work nobody is waiting on, is 100.
 SOMEONE_IS_WAITING = 10
+#: Priority of work nobody is waiting on.
+BACKGROUND = 100
 
 #: The reason a reaped job gives.
 LEASE_EXPIRED = "the worker stopped before the job finished (its lease ran out)"

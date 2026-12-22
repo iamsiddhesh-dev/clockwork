@@ -92,6 +92,8 @@ export type Thread = {
   status: "open" | "closed";
   last_message_at: string | null;
   created_at: string;
+  /** Why an intake form message is held as spam. Null: it is not. */
+  spam_reason: string | null;
 };
 
 export type Message = {
@@ -617,6 +619,10 @@ export const api = {
   /** Paste in what a client wrote back; the agent qualifies it and drafts a reply. */
   logReply: (token: string, threadId: string, body: string) =>
     write<Accepted>(`/threads/${threadId}/messages`, token, "POST", { body }),
+
+  /** Say a held message is a real one; the agent then answers it. */
+  notSpam: (token: string, threadId: string) =>
+    write<Accepted>(`/threads/${threadId}/not-spam`, token),
 
   setContactEmail: (token: string, threadId: string, email: string | null) =>
     write<Thread>(`/threads/${threadId}`, token, "PATCH", { contact_email: email }),

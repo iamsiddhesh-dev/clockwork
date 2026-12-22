@@ -16,6 +16,8 @@ const STEP_LABELS: Record<string, string> = {
   qualify_lead: "Qualified the lead",
   draft_reply: "Drafted a reply",
   schedule_task: "Scheduled a check-in",
+  triage: "Sorted the message",
+  IntakeVerdict: "Checked for spam",
   score_fit: "Scored leads",
   draft_pitch: "Drafted a pitch",
   draft_quote: "Drafted a quote",

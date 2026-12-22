@@ -52,6 +52,11 @@ class Settings(BaseSettings):
     # Unset means the endpoint refuses everything rather than running open.
     cron_secret: str | None = None
 
+    # Cloudflare Turnstile on the public intake form (intake.py). Both, or the
+    # form asks for no check.
+    turnstile_site_key: str | None = None
+    turnstile_secret_key: str | None = None
+
     # Sending from the freelancer's Gmail (mailbox.py). All four, or the
     # feature is off and approved messages are only recorded.
     google_client_id: str | None = None

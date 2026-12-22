@@ -25,6 +25,22 @@ def reserve(
     return row
 
 
+def forget_idle(conn: Conn, *, prefix: str, hours: int = 24) -> None:
+    """Drop budgets named `prefix...` that nothing has asked of for this long.
+    Only for allowances that are whole again after a day, so that a missing row
+    and a kept one mean the same: the intake form's (intake.py)."""
+    conn.execute(
+        """
+        delete from llm_budget b
+        where b.budget like %s and not exists (
+            select 1 from llm_bucket k
+            where k.budget = b.budget and k.refilled_at > now() - make_interval(hours => %s)
+        )
+        """,
+        [prefix + "%", hours],
+    )
+
+
 def settle(
     conn: Conn,
     *,

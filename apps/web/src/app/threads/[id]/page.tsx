@@ -5,6 +5,7 @@ import { requireToken } from "@/lib/account-server";
 import { Card, compactMoney } from "@/components/ui";
 import { ContactEmail } from "./contact-email";
 import { ReplyBox } from "./reply-box";
+import { SpamNotice } from "./spam-notice";
 import { CHANNEL_LABELS } from "@/lib/humanize";
 import { LocalTime } from "@/components/local-time";
 import { RichText } from "@/components/rich-text";
@@ -49,6 +50,8 @@ export default async function ThreadDetailPage(props: PageProps<"/threads/[id]">
           )}
         </div>
       </header>
+
+      {thread.spam_reason && <SpamNotice threadId={thread.id} reason={thread.spam_reason} />}
 
       {deal && (
         <Card pad={22}>
