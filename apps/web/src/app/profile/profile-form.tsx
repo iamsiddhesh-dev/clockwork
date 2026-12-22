@@ -400,7 +400,11 @@ function ProofFields({
       const { form: next, note: message } = await readLinks(await accessToken(), form, signal);
       if (signal?.aborted) return;
       setForm(next);
-      setNote(message);
+      setNote(
+        JSON.stringify(next) === JSON.stringify(form)
+          ? message
+          : `${message ?? "Read your links."} Save to keep what it found.`,
+      );
     });
   }
 
@@ -548,6 +552,9 @@ export function ProfileForm({
     ...(initial ?? {}),
   }));
 
+  // The form as it was last read or saved, to tell what isn't saved yet.
+  const [kept, setKept] = useState(form);
+
   // The browser's zone is only knowable in the browser. Seeding it in
   // the initial state made the server render "UTC" into an input the
   // client then rendered as "Asia/Calcutta", which is the hydration
@@ -555,11 +562,24 @@ export function ProfileForm({
   // the general case and wrong about this one: one extra render at
   // mount is the price of the markup agreeing with itself.
   useEffect(() => {
+    const seed = (f: ProfileDraft) => (f.timezone ? f : { ...f, timezone: guessTimeZone() });
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setForm((f) => (f.timezone ? f : { ...f, timezone: guessTimeZone() }));
+    setForm(seed);
+    setKept(seed);
   }, []);
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
+
+  const unsaved = useMemo(() => JSON.stringify(form) !== JSON.stringify(kept), [form, kept]);
+
+  // Reading the links only fills in the form, and leaving drops it. The
+  // browser asks first on a reload or a trip to another site, such as Google.
+  useEffect(() => {
+    if (!unsaved) return;
+    const ask = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", ask);
+    return () => window.removeEventListener("beforeunload", ask);
+  }, [unsaved]);
 
   const errors = useMemo(() => stepErrors(form), [form]);
   const firstError = STEPS.map((s) => errors[s.key]).find(Boolean) ?? null;
@@ -576,6 +596,7 @@ export function ProfileForm({
       const account = await accessToken();
       const saved = await api.saveProfile(account, { ...form, portfolio: usablePortfolio(form) });
       setStatus("saved");
+      setKept(form);
       onSaved?.(saved);
     } catch (err) {
       setError((err as Error).message);
@@ -592,8 +613,13 @@ export function ProfileForm({
         <button className="cw-btn cw-btn-primary" onClick={save} disabled={status === "saving"}>
           {status === "saving" ? "Saving…" : submitLabel}
         </button>
-        {status === "saved" && !onSaved && (
-          <span style={{ fontSize: 13, color: "var(--ok)" }}>Saved.</span>
+        {unsaved && status !== "saving" ? (
+          <span role="status" style={{ fontSize: 13, color: "var(--warn)" }}>
+            Not saved yet.
+          </span>
+        ) : (
+          status === "saved" &&
+          !onSaved && <span style={{ fontSize: 13, color: "var(--ok)" }}>Saved.</span>
         )}
         {error && <span style={{ fontSize: 13, color: "var(--bad)" }}>{error}</span>}
       </div>

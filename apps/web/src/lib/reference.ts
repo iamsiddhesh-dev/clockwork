@@ -168,11 +168,11 @@ export function utcOffsetLabel(zone: string, at = new Date()): string {
   return zoneName(zone, "longOffset", at) || "GMT+00:00";
 }
 
-/** Minutes east of UTC, parsed back out of the offset label. Used only
+/** Minutes east of UTC, parsed out of an offset label. Used only
  *  for ordering, which is why a zone that cannot be read sorts last
  *  rather than throwing. */
-function offsetMinutes(zone: string, at = new Date()): number {
-  const match = /GMT([+-])(\d{2}):(\d{2})/.exec(utcOffsetLabel(zone, at));
+function offsetMinutes(label: string): number {
+  const match = /GMT([+-])(\d{2}):(\d{2})/.exec(label);
   if (!match) return 9999;
   const sign = match[1] === "-" ? -1 : 1;
   return sign * (Number(match[2]) * 60 + Number(match[3]));
@@ -211,8 +211,20 @@ export type Option = {
  * the offset first, because that is what makes a long list scannable,
  * then the place. Ordered by offset rather than alphabetically, so the
  * list reads as a sweep around the world instead of an index.
+ *
+ * Kept for the hour. Naming every zone means building hundreds of `Intl`
+ * formatters, on the server for each render and again in the browser, and
+ * offsets only move when daylight saving does.
  */
 export function timeZoneOptions(at = new Date()): Option[] {
+  const hour = Math.floor(at.getTime() / 3_600_000);
+  if (zonesThisHour?.hour !== hour) zonesThisHour = { hour, options: buildTimeZoneOptions(at) };
+  return zonesThisHour.options;
+}
+
+let zonesThisHour: { hour: number; options: Option[] } | null = null;
+
+function buildTimeZoneOptions(at: Date): Option[] {
   const all = allTimeZones();
   const supported = new Set(all);
 
@@ -222,13 +234,17 @@ export function timeZoneOptions(at = new Date()): Option[] {
   const prominentSet = new Set(prominent);
   const rest = all.filter((z) => !prominentSet.has(z));
 
+  // Read once per zone: the sort below asks for them thousands of times.
+  const offsets = new Map(all.map((z) => [z, utcOffsetLabel(z, at)]));
+  const minutes = new Map(all.map((z) => [z, offsetMinutes(offsets.get(z) ?? "")]));
+
   const toOption = (zone: string, group: string): Option => {
     const longName = zoneName(zone, "long", at);
     const spellings = zoneSpellings(zone);
     // Terms are keyed on the modern spelling; look under both so the
     // runtime's choice of name does not decide whether India is findable.
     const extra = spellings.map((s) => ZONE_SEARCH_TERMS[s] ?? "").join(" ");
-    const offset = utcOffsetLabel(zone, at);
+    const offset = offsets.get(zone) ?? utcOffsetLabel(zone, at);
     return {
       value: zone,
       label: `(${offset}) ${zoneCity(zone)}`,
@@ -249,7 +265,7 @@ export function timeZoneOptions(at = new Date()): Option[] {
   };
 
   const byOffset = (a: string, b: string) =>
-    offsetMinutes(a, at) - offsetMinutes(b, at) || a.localeCompare(b);
+    (minutes.get(a) ?? 9999) - (minutes.get(b) ?? 9999) || a.localeCompare(b);
 
   return [
     ...prominent.sort(byOffset).map((z) => toOption(z, "Common")),
@@ -316,7 +332,13 @@ export function currencySymbol(code: string): string {
   }
 }
 
+let currencies: Option[] | null = null;
+
 export function currencyOptions(): Option[] {
+  return (currencies ??= buildCurrencyOptions());
+}
+
+function buildCurrencyOptions(): Option[] {
   const all = allCurrencies();
   const prominent = PROMINENT_CURRENCIES.filter((c) => all.includes(c));
   const rest = all.filter((c) => !prominent.includes(c));
