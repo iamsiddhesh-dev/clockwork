@@ -71,6 +71,8 @@ export type MailboxState = {
     daily_cap: number;
     sent_today: number;
     connected_at: string;
+    /** When the inbox was last looked at for replies. */
+    checked_at: string | null;
   } | null;
 };
 
@@ -100,6 +102,9 @@ export type Message = {
   body: string;
   sent_at: string;
   created_at: string;
+  /** Set on a reply read from Gmail, with the address it came from. */
+  gmail_message_id: string | null;
+  sender: string | null;
 };
 
 export type Deal = {
@@ -627,6 +632,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ code, state }),
     }),
+  /** Look for replies now instead of in a few minutes. */
+  checkMailbox: (token: string) =>
+    apiFetch<MailboxState>(`/mailbox/check`, token, { method: "POST" }),
   disconnectMailbox: (token: string) =>
     apiFetch<MailboxState>(`/mailbox`, token, { method: "DELETE" }),
   /** Who is not to get email. */

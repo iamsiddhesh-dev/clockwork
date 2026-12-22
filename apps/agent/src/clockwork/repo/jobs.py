@@ -278,6 +278,27 @@ def get(conn: Conn, job_id: str, *, user_id: str) -> dict | None:
     ).fetchone()
 
 
+def run_not_started(conn: Conn, *, user_id: str, kind: str, trigger_ref: str) -> bool:
+    """Whether such a run is queued and no attempt has begun, so it will see
+    whatever is saved now."""
+    return conn.execute(
+        """
+        select 1 from job j join agent_run r on r.job_id = j.id
+        where j.user_id = %s and j.status = 'queued' and j.attempts = 0 and j.kind = %s
+          and r.trigger_ref = %s
+        limit 1
+        """,
+        [user_id, kind, trigger_ref],
+    ).fetchone() is not None
+
+
+def promote_mail_checks(conn: Conn) -> int:
+    """Queue a check of each mailbox that is due one (db/023)."""
+    row = conn.execute("select promote_mail_checks() as n").fetchone()
+    assert row is not None
+    return row["n"]
+
+
 def run_in_progress(
     conn: Conn, *, user_id: str, kind: str, trigger_ref: str | None
 ) -> str | None:

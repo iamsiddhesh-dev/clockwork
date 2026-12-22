@@ -51,12 +51,14 @@ def run_context(*, user_id: str, run_id: str | None):
     # the run: a request, the scheduler, the public intake form.
     user_token = _user_id.set(user_id)
     run_token = _run_id.set(run_id)
+    email_token = _read_email.set(_read_email.get())
     try:
         with as_user(user_id):
             yield
     finally:
         _user_id.reset(user_token)
         _run_id.reset(run_token)
+        _read_email.reset(email_token)
 
 
 def current_user_id() -> str:
@@ -83,6 +85,22 @@ def job_context(job_id: str, attempt: int):
 def current_job() -> tuple[str, int] | None:
     """The job's id and the attempt number it was leased with."""
     return _job.get()
+
+
+#: Whether the work being done has read a client's email. From then on only
+#: models that do not train on what they are sent may be asked (llm/router.py):
+#: Google forbids Gmail data being used to train a general model.
+_read_email: ContextVar[bool] = ContextVar("clockwork_read_email", default=False)
+
+
+def note_email() -> None:
+    """A client's email is now among what this work knows. Lasts until the
+    enclosing `run_context` ends."""
+    _read_email.set(True)
+
+
+def read_email() -> bool:
+    return _read_email.get()
 
 
 #: Whose allowance the work being done may eat into (llm/capacity.py):

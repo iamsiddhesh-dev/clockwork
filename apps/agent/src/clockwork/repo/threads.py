@@ -1,5 +1,8 @@
 """Conversations and the messages in them."""
 
+from datetime import datetime
+
+from ..context import note_email
 from ..db import Conn
 from . import one, page
 
@@ -87,12 +90,79 @@ def get(conn: Conn, thread_id: str, *, user_id: str) -> dict | None:
     ).fetchone()
 
 
-def messages(conn: Conn, thread_id: str, *, user_id: str) -> list[dict]:
-    """Oldest first."""
+def add_received(
+    conn: Conn,
+    thread_id: str,
+    *,
+    user_id: str,
+    body: str,
+    gmail_message_id: str,
+    sender: str | None,
+    sent_at: datetime,
+) -> dict | None:
+    """A client's email, once: None if this Gmail message is already here."""
+    row = conn.execute(
+        """
+        insert into message (thread_id, user_id, direction, body, gmail_message_id, sender, sent_at)
+        select id, user_id, 'inbound', %(body)s::text, %(gmail)s::text, %(sender)s::text,
+               least(%(sent_at)s::timestamptz, now())
+        from thread where id = %(id)s and user_id = %(user_id)s
+        on conflict (user_id, gmail_message_id) where gmail_message_id is not null do nothing
+        returning *
+        """,
+        {
+            "id": thread_id, "user_id": user_id, "body": body, "gmail": gmail_message_id,
+            "sender": sender, "sent_at": sent_at,
+        },
+    ).fetchone()
+    if row:
+        conn.execute(
+            "update thread set last_message_at = greatest(last_message_at, %s) where id = %s and user_id = %s",
+            [row["sent_at"], thread_id, user_id],
+        )
+    return row
+
+
+def has_received(conn: Conn, gmail_message_id: str, *, user_id: str) -> bool:
     return conn.execute(
+        "select 1 from message where user_id = %s and gmail_message_id = %s",
+        [user_id, gmail_message_id],
+    ).fetchone() is not None
+
+
+def holds_email(conn: Conn, thread_id: str, *, user_id: str) -> bool:
+    """Whether anything on the conversation came from Gmail."""
+    return conn.execute(
+        """
+        select 1 from message
+        where thread_id = %s and user_id = %s and gmail_message_id is not null limit 1
+        """,
+        [thread_id, user_id],
+    ).fetchone() is not None
+
+
+def closed_deals_hold_email(conn: Conn, *, user_id: str) -> bool:
+    """Whether what is known about won and lost work was learnt from email."""
+    return conn.execute(
+        """
+        select 1 from deal d join message m on m.thread_id = d.thread_id and m.user_id = d.user_id
+        where d.user_id = %s and d.stage in ('won', 'lost') and m.gmail_message_id is not null
+        limit 1
+        """,
+        [user_id],
+    ).fetchone() is not None
+
+
+def messages(conn: Conn, thread_id: str, *, user_id: str) -> list[dict]:
+    """Oldest first. Reading a client's email this way is noted, which decides
+    which models may be asked from then on (context.note_email)."""
+    rows = conn.execute(
         "select * from message where thread_id = %s and user_id = %s order by sent_at, id",
         [thread_id, user_id],
     ).fetchall()
+    if any(row["gmail_message_id"] for row in rows):
+        note_email()
+    return rows
 
 
 def latest_first(conn: Conn, *, user_id: str, limit: int, offset: int) -> tuple[list[dict], int]:

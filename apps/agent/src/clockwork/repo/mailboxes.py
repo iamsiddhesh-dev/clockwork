@@ -7,7 +7,7 @@ carries it.
 
 from ..db import Conn
 
-SHOWN = "email, status, daily_cap, connected_at"
+SHOWN = "email, status, daily_cap, connected_at, checked_at"
 
 #: Letters that count towards a day: sent in the last 24 hours, or being sent.
 #: One that failed did not go out.
@@ -47,9 +47,44 @@ def save(conn: Conn, *, user_id: str, email: str, refresh_token: str) -> None:
         insert into mailbox (user_id, email, refresh_token) values (%s, %s, %s)
         on conflict (user_id) do update
         set email = excluded.email, refresh_token = excluded.refresh_token,
-            status = 'connected', connected_at = now()
+            status = 'connected', connected_at = now(), check_queued_at = null,
+            -- another account's cursor means nothing in this one
+            history_id = case when mailbox.email = excluded.email then mailbox.history_id end
         """,
         [user_id, email, refresh_token],
+    )
+
+
+def to_check(conn: Conn, *, user_id: str) -> dict | None:
+    return conn.execute("select * from mailbox where user_id = %s", [user_id]).fetchone()
+
+
+def checked(conn: Conn, *, user_id: str, refresh_token: str, history_id: str) -> None:
+    """How far the mailbox has been read. Not saved over a reconnect that
+    happened meanwhile."""
+    conn.execute(
+        """
+        update mailbox set history_id = %s, checked_at = now()
+        where user_id = %s and refresh_token = %s
+        """,
+        [history_id, user_id, refresh_token],
+    )
+
+
+def queue_check(conn: Conn, *, user_id: str, priority: int) -> None:
+    """A check now, unless one is already on its way. Hold `lock` first."""
+    conn.execute(
+        """
+        with wanted as (
+            update mailbox set check_queued_at = now()
+            where user_id = %(user_id)s and status = 'connected' and not exists (
+                select 1 from job where user_id = %(user_id)s and kind = 'check_mail'
+                  and status in ('queued', 'leased'))
+            returning user_id
+        )
+        insert into job (user_id, kind, priority) select user_id, 'check_mail', %(priority)s from wanted
+        """,
+        {"user_id": user_id, "priority": priority},
     )
 
 

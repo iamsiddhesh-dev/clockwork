@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { api, type MailboxState, type Suppression } from "@/lib/api";
 import { accessToken } from "@/lib/account";
 import { Card, SectionHead } from "@/components/ui";
+import { LocalTime } from "@/components/local-time";
 
 const text = { margin: "8px 0 0", fontSize: 13.5, lineHeight: 1.6, color: "var(--dim)", maxWidth: "62ch" };
 
@@ -19,7 +20,29 @@ const OUTCOMES: Record<string, { tone: string; text: string }> = {
   failed: { tone: "var(--bad)", text: "Gmail wasn’t connected. Try again." },
 };
 
-/** The Gmail account approved messages go out from. */
+/** What happens to mail, said where the connection is made (Google asks for
+ *  this, the last sentence word for word). */
+function WhatIsRead() {
+  return (
+    <p style={{ ...text, fontSize: 12.5, color: "var(--quiet)" }}>
+      Clockwork reads the answers to messages it sent from this account, puts each on its
+      conversation and drafts your reply. To tell them apart it looks at the sender and headers of
+      new mail; it doesn&rsquo;t open or keep anything else. A client&rsquo;s email is only given to
+      models on Groq or OpenRouter that don&rsquo;t train on it. Replies it has saved stay on their
+      conversations after you disconnect. Use of information received from Google APIs adheres to
+      the{" "}
+      <a
+        href="https://developers.google.com/terms/api-services-user-data-policy"
+        style={{ textDecoration: "underline" }}
+      >
+        Google API Services User Data Policy
+      </a>
+      , including the Limited Use requirements.
+    </p>
+  );
+}
+
+/** The Gmail account approved messages go out from, and replies are read in. */
 export function GmailCard({
   state,
   demo,
@@ -33,6 +56,7 @@ export function GmailCard({
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [asked, setAsked] = useState(false);
   const mailbox = state?.mailbox ?? null;
   const notice = outcome ? OUTCOMES[outcome] : undefined;
 
@@ -44,6 +68,20 @@ export function GmailCard({
       window.location.assign(url); // stays busy: the page is leaving
     } catch (err) {
       setError((err as Error).message);
+      setBusy(false);
+    }
+  }
+
+  async function check() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.checkMailbox(await accessToken());
+      setAsked(true);
+      router.refresh();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
       setBusy(false);
     }
   }
@@ -81,22 +119,37 @@ export function GmailCard({
           </p>
           {mailbox.status === "lapsed" ? (
             <p role="alert" style={{ ...text, color: "var(--bad)" }}>
-              Google no longer accepts this connection. Nothing is sent until you reconnect.
+              Google no longer accepts this connection. Nothing is sent or read until you reconnect.
             </p>
           ) : (
             <p className="cw-mono" style={{ margin: "10px 0 0", fontSize: 12, color: "var(--quiet)" }}>
               {mailbox.sent_today} of {mailbox.daily_cap} sent in the last 24 hours
+              {mailbox.checked_at && (
+                <>
+                  {" "}
+                  · replies last checked <LocalTime iso={mailbox.checked_at} />
+                </>
+              )}
             </p>
           )}
+          {asked && (
+            <p role="status" style={text}>
+              Checking. A new reply appears on its conversation, with a draft in Approvals.
+            </p>
+          )}
+          <WhatIsRead />
         </>
       ) : demo ? (
         <p style={text}>The demo can&rsquo;t send email. Approving a message only records it.</p>
       ) : state.available ? (
-        <p style={text}>
-          Connect Gmail and the messages you approve go out from your own address. Until then,
-          approving records a message and you send it yourself. Only Google accounts this
-          deployment is set up for can connect.
-        </p>
+        <>
+          <p style={text}>
+            Connect Gmail and the messages you approve go out from your own address. Until then,
+            approving records a message and you send it yourself. Only Google accounts this
+            deployment is set up for can connect.
+          </p>
+          <WhatIsRead />
+        </>
       ) : (
         <p style={text}>
           Gmail isn&rsquo;t set up on this deployment. Approving records a message and you send it
@@ -108,6 +161,11 @@ export function GmailCard({
         {state?.available && !demo && mailbox?.status !== "connected" && (
           <button className="cw-btn cw-btn-primary" disabled={busy} onClick={connect}>
             {mailbox ? "Reconnect Gmail" : "Connect Gmail"}
+          </button>
+        )}
+        {mailbox?.status === "connected" && (
+          <button className="cw-btn" disabled={busy} onClick={check}>
+            Check for replies
           </button>
         )}
         {mailbox && (

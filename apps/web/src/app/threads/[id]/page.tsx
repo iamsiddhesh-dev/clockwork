@@ -106,7 +106,10 @@ export default async function ThreadDetailPage(props: PageProps<"/threads/[id]">
                 className="cw-mono"
                 style={{ margin: "12px 0 0", fontSize: 11, color: "var(--quiet)" }}
               >
-                {inbound ? "Client" : "You"} · <LocalTime iso={message.sent_at} />
+                {inbound ? "Client" : "You"}
+                {message.gmail_message_id &&
+                  ` · by email${message.sender ? ` from ${message.sender}` : ""}`}{" "}
+                · <LocalTime iso={message.sent_at} />
               </p>
             </li>
           );

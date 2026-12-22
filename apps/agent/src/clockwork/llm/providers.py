@@ -11,6 +11,13 @@ BASE_URLS = {
 }
 
 
+#: Providers whose terms for the free tier say what is sent is not used to
+#: train models, so they may be sent a client's email. Gemini's unpaid tier
+#: says the opposite. A provider added here has had its terms read.
+#: openrouter is asked for hosts that keep no data (models.py).
+MAY_READ_EMAIL = frozenset({"groq", "openrouter"})
+
+
 @dataclass(frozen=True)
 class Budget:
     """One allowance. Models that share an allowance share a budget."""

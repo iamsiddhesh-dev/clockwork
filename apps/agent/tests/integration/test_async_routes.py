@@ -354,7 +354,11 @@ class MessageRunTest(AsyncTest):
         )
 
     def say(self) -> str:
-        return self.queue(f"/threads/{self.thread}/messages", {"body": "Can you start?"})
+        """Every tool allowed: the script logs a message, which a real client
+        message's run cannot (test_inbox.py)."""
+        run = self.queue(f"/threads/{self.thread}/messages", {"body": "Can you start?"})
+        self.db.execute("update agent_run set limited_to_thread = null where id = %s", [run])
+        return run
 
     def cards(self) -> list[dict]:
         return self.rows("approval", user_id=self.me, action_type="send_email")

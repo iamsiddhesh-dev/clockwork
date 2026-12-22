@@ -19,6 +19,7 @@ makes the daily cap, the degrade path and the cost ledger possible at all.
 from enum import Enum
 
 from .config import settings
+from .context import read_email
 from .llm.providers import Budget, Candidate, api_key
 from .llm.router import Router
 
@@ -83,6 +84,16 @@ CHAINS: dict[Role, tuple[Candidate, ...]] = {
     Role.READER: (GROQ_120B, GEMINI_LITE, GEMINI_LITE_OLDER, OPENROUTER_GLM),
 }
 
+# Once a client's email has been read (llm/providers.MAY_READ_EMAIL). Without
+# Gemini, each role also falls back to the other Groq model, whose day's
+# allowance is its own.
+EMAIL_CHAINS: dict[Role, tuple[Candidate, ...]] = {
+    Role.ORCHESTRATOR: (GROQ_120B, GROQ_20B, OPENROUTER_GLM),
+    Role.WRITER: (GROQ_20B, GROQ_120B, OPENROUTER_GLM),
+    Role.EXTRACTOR: (GROQ_20B, GROQ_120B, OPENROUTER_GLM),
+    Role.READER: (GROQ_120B, GROQ_20B, OPENROUTER_GLM),
+}
+
 # How much hidden reasoning gpt-oss spends before answering. Groq counts
 # those tokens against the same per-minute budget as the answer. Measured on
 # a fit score: ~1,100 output tokens at the default against ~250 at "low",
@@ -104,9 +115,14 @@ EXPECTED_OUTPUT = {
 }
 
 
+def _keyed(chain: tuple[Candidate, ...]) -> list[Candidate]:
+    return [c for c in chain if api_key(c.provider)]
+
+
 def available(role: Role) -> list[Candidate]:
-    """The role's chain, without providers that have no key."""
-    return [c for c in CHAINS[role] if api_key(c.provider)]
+    """Who would be asked now: the role's chain, without providers that have
+    no key."""
+    return _keyed((EMAIL_CHAINS if read_email() else CHAINS)[role])
 
 
 def _params(role: Role, candidate: Candidate, temperature: float) -> dict:
@@ -115,6 +131,9 @@ def _params(role: Role, candidate: Candidate, temperature: float) -> dict:
     params: dict = {}
     if candidate.provider != "gemini":
         params["temperature"] = temperature
+    if candidate.provider == "openrouter":
+        # Only hosts that do not keep or train on what they are sent.
+        params["provider"] = {"data_collection": "deny"}
     if candidate.provider == "groq" and role in REASONING_EFFORT:
         params["reasoning_effort"] = REASONING_EFFORT[role]
     return params
@@ -124,7 +143,7 @@ def get_model(role: Role, *, temperature: float = 0.3) -> Router:
     """The models for the given role, as one. Callers should prefer going
     through `ledger.invoke_model` rather than using this directly, so the
     daily spend cap and the degrade path are always honoured."""
-    candidates = available(role)
+    candidates = _keyed(CHAINS[role])
     if not candidates:
         raise RuntimeError(
             "no model provider key is set: add GROQ_API_KEY, GEMINI_API_KEY "
@@ -132,6 +151,7 @@ def get_model(role: Role, *, temperature: float = 0.3) -> Router:
         )
     return Router(
         candidates,
+        email_candidates=_keyed(EMAIL_CHAINS[role]),
         expected_output=EXPECTED_OUTPUT[role],
         params=lambda candidate: _params(role, candidate, temperature),
         forced_429=frozenset(p.strip() for p in settings.llm_force_429.split(",") if p.strip()),

@@ -38,7 +38,11 @@ class LoopTest(AsyncTest):
         self.thread, self.deal = self.conversation(self.me)
 
     def say(self) -> str:
-        return self.queue(f"/threads/{self.thread}/messages", {"body": "Can you start?"})
+        """A run with every tool, so each can be driven through the loop. A
+        real client message gets a few of them (test_inbox.py)."""
+        run = self.queue(f"/threads/{self.thread}/messages", {"body": "Can you start?"})
+        self.db.execute("update agent_run set limited_to_thread = null where id = %s", [run])
+        return run
 
     def transcript(self, run: str) -> list[dict]:
         return [r["message"] for r in self.db.execute(

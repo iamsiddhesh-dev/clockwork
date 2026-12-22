@@ -61,7 +61,7 @@ from typing import Callable, Iterator
 
 import psycopg
 
-from . import delivery, requested
+from . import delivery, inbox, requested
 from .config import settings
 from .context import event_sequence, job_context, next_event_seq, run_context, spending
 from .db import Conn, as_service, as_user, close_pool, connection, listen, transaction
@@ -148,6 +148,8 @@ KINDS: dict[str, Kind] = {
     "deliver_letter": Kind(
         delivery.deliver, expect_seconds=10, timeout_seconds=120, gave_up=delivery.gave_up
     ),
+    # Reads a mailbox for answers, under gmail.SESSION_SECONDS too.
+    "check_mail": Kind(inbox.check, expect_seconds=10, timeout_seconds=120),
 }
 
 
@@ -351,6 +353,7 @@ def _upkeep() -> tuple[int, int, dict[str, float]]:
         reaped = _reap(conn)
     with as_service(), connection() as conn:
         promoted = jobs.promote_due_tasks(conn)
+        jobs.promote_mail_checks(conn)
         jobs.forget_finished(conn, days=KEEP_SUCCEEDED_DAYS)
         idempotency.forget_expired(conn)
         llm_cache.forget_expired(conn, days=CACHE_DAYS)

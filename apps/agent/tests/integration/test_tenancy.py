@@ -84,6 +84,7 @@ OWN_WRITES = {
     ("POST", "/mailbox/connect"),
     ("POST", "/mailbox/callback"),
     ("DELETE", "/mailbox"),
+    ("POST", "/mailbox/check"),
     ("POST", "/suppressions"),
 }
 

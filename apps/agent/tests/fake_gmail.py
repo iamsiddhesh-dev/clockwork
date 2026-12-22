@@ -1,15 +1,17 @@
 """A Gmail that lives in this process, for tests and measurements.
 
-It keeps drafts, sent messages and threads the way Gmail documents them:
+It keeps drafts, messages, threads and history the way Gmail documents them:
 sending a draft removes it and makes a message with an id of its own. Calls
 can be made to fail, or to kill the caller before or after they took effect.
 """
 
 import base64
 import json
+import time
 from contextlib import contextmanager
 from email import message_from_bytes
-from email.policy import default
+from email.message import EmailMessage
+from email.policy import SMTP, default
 from unittest.mock import patch
 from urllib.parse import parse_qs
 
@@ -47,6 +49,11 @@ class FakeGmail:
         #: ("before" | "after", what to raise around it). Used up once.
         self.next: dict[str, object] = {}
         self._made = 0
+        #: History older than this is gone, as Gmail drops it after a while.
+        self.history_kept_from = 0
+        self._history = 0
+        #: Messages whose body was asked for.
+        self.read_in_full: list[str] = []
 
     # ── what a test looks at ────────────────────────────────────────────
 
@@ -58,18 +65,43 @@ class FakeGmail:
     def count(self, call: str) -> int:
         return self.calls.count(call)
 
-    def receive(self, thread_id: str, message_id: str) -> None:
-        """The client answers on a thread."""
-        self.messages.append({
-            "id": self._id("m"), "threadId": thread_id, "sent": False,
-            "mime": f"Message-ID: {message_id}\r\n\r\nYes".encode(),
-        })
+    def receive(
+        self, thread_id: str | None, message_id: str = "<x@client.example>", body: str = "Yes",
+        *, sender: str = "Dana <dana@client.example>", html: str | None = None,
+        labels: tuple[str, ...] = ("INBOX",), headers: dict[str, str] | None = None,
+        attach: bool = False,
+    ) -> str:
+        """A message arrives. No `thread_id`: it starts a thread of its own."""
+        email = EmailMessage(policy=SMTP)
+        email["Message-ID"] = message_id
+        email["From"] = sender
+        for name, value in (headers or {}).items():
+            email[name] = value
+        if html is None:
+            email.set_content(body)
+        else:
+            email.set_content(html, subtype="html")
+        if attach:
+            email.add_attachment(b"%PDF", maintype="application", subtype="pdf", filename="brief.pdf")
+        return self._store(thread_id or self._id("t"), email.as_bytes(), list(labels))["id"]
 
     # ── the server ──────────────────────────────────────────────────────
 
     def _id(self, prefix: str) -> str:
         self._made += 1
         return f"{prefix}{self._made}"
+
+    def _store(self, thread_id: str, mime: bytes, labels: list[str], id: str | None = None) -> dict:
+        self._history += 1
+        message = {
+            "id": id or self._id("m"), "threadId": thread_id, "labels": labels,
+            "sent": "SENT" in labels, "mime": mime, "history": self._history,
+        }
+        self.messages.append(message)
+        return message
+
+    def _ref(self, message: dict) -> dict:
+        return {"id": message["id"], "threadId": message["threadId"], "labelIds": message["labels"]}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/gmail/v1/users/me")
@@ -102,7 +134,20 @@ class FakeGmail:
         if request.headers.get("authorization") != "Bearer access":
             return refusal(401, "authError", "Invalid Credentials")
         if call == "GET /profile":
-            return httpx.Response(200, json={"emailAddress": self.address})
+            return httpx.Response(
+                200, json={"emailAddress": self.address, "historyId": str(self._history)}
+            )
+        if call == "GET /history":
+            since = int(request.url.params["startHistoryId"])
+            if since < self.history_kept_from:
+                return refusal(404, "notFound", "Requested entity was not found.")
+            return httpx.Response(200, json={
+                "historyId": str(self._history),
+                "history": [
+                    {"id": str(m["history"]), "messagesAdded": [{"message": self._ref(m)}]}
+                    for m in self.messages if m["history"] > since
+                ],
+            })
         if call == "POST /drafts":
             message = json.loads(request.content)["message"]
             draft = {
@@ -115,9 +160,9 @@ class FakeGmail:
             draft = self.drafts.pop(json.loads(request.content)["id"], None)
             if draft is None:
                 return refusal(404, "notFound", "Requested entity was not found.")
-            sent = {"id": self._id("m"), "threadId": draft["threadId"], "sent": True}
-            sent["mime"] = f"Message-ID: <{sent['id']}@mail.example>\r\n".encode() + draft["mime"]
-            self.messages.append(sent)
+            made = self._id("m")
+            mime = f"Message-ID: <{made}@mail.example>\r\n".encode() + draft["mime"]
+            sent = self._store(draft["threadId"], mime, ["SENT"], id=made)
             return httpx.Response(200, json={"id": sent["id"], "threadId": sent["threadId"]})
         if call in ("GET /drafts/{id}", "DELETE /drafts/{id}"):
             if last not in self.drafts:
@@ -126,13 +171,27 @@ class FakeGmail:
                 del self.drafts[last]
                 return httpx.Response(204)
             return httpx.Response(200, json={"id": last})
+        if call == "GET /messages" and "q" in request.url.params:
+            wanted_id = request.url.params["q"].removeprefix("rfc822msgid:")
+            return httpx.Response(200, json={"messages": [
+                self._ref(m) for m in self.messages
+                if str(message_from_bytes(m["mime"], policy=default)["Message-ID"]) == wanted_id
+            ]})
         if call == "GET /messages":
             newest = [m for m in reversed(self.messages) if m["sent"]]
             limit = int(request.url.params["maxResults"])
             return httpx.Response(200, json={"messages": [{"id": m["id"]} for m in newest[:limit]]})
-        wanted = request.url.params.get("metadataHeaders", "")
+        wanted = request.url.params.get_list("metadataHeaders")
         if call == "GET /messages/{id}":
-            [found] = [m for m in self.messages if m["id"] == last]
+            found = next((m for m in self.messages if m["id"] == last), None)
+            if found is None:
+                return refusal(404, "notFound", "Requested entity was not found.")
+            if request.url.params.get("format") == "full":
+                self.read_in_full.append(last)
+                parsed = message_from_bytes(found["mime"], policy=default)
+                return httpx.Response(200, json=self._ref(found) | {
+                    "internalDate": str(int(time.time() * 1000)), "payload": self._part(parsed),
+                })
             return httpx.Response(200, json=self._metadata(found, wanted))
         if call == "GET /threads/{id}":
             on = [self._metadata(m, wanted) for m in self.messages if m["threadId"] == last]
@@ -141,13 +200,23 @@ class FakeGmail:
             return httpx.Response(200, json={"id": last, "messages": on})
         raise AssertionError(f"unexpected call to Google: {call}")
 
-    def _metadata(self, message: dict, header: str) -> dict:
-        value = message_from_bytes(message["mime"], policy=default)[header]
-        return {
-            "id": message["id"], "threadId": message["threadId"],
-            "labelIds": ["SENT" if message["sent"] else "INBOX"],
-            "payload": {"headers": [{"name": header, "value": str(value)}] if value else []},
+    def _metadata(self, message: dict, names: list[str]) -> dict:
+        parsed = message_from_bytes(message["mime"], policy=default)
+        return self._ref(message) | {"payload": {"headers": [
+            {"name": name, "value": str(parsed[name])} for name in names if parsed[name] is not None
+        ]}}
+
+    def _part(self, part) -> dict:
+        shaped = {
+            "mimeType": part.get_content_type(), "filename": part.get_filename() or "",
+            "headers": [{"name": k, "value": str(v)} for k, v in part.items()], "body": {},
         }
+        if part.is_multipart():
+            shaped["parts"] = [self._part(inner) for inner in part.iter_parts()]
+        elif not shaped["filename"]:
+            data = base64.urlsafe_b64encode(part.get_payload(decode=True)).decode()
+            shaped["body"] = {"data": data.rstrip("=")}
+        return shaped
 
 
 @contextmanager

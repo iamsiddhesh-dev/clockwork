@@ -163,6 +163,18 @@ def queue_run(
     )
 
 
+def queue_conversation_run(conn: Conn, *, user_id: str, thread_id: str, prompt: str) -> str:
+    """Queue the agent to answer a client's message. The run is limited to
+    that conversation (tools/conversation.py): the client wrote what it reads."""
+    run_id = queue_run(
+        conn, user_id=user_id, kind="run_agent", label="Reading a message",
+        trigger_type="message", trigger_ref=thread_id,
+        payload={"trigger_type": "message", "trigger_ref": thread_id, "prompt": prompt},
+    )
+    runs.limit_to_thread(conn, run_id, thread_id, user_id=user_id)
+    return run_id
+
+
 def record_failure(user_id: str, *, label: str, trigger_ref: str, error: BaseException) -> None:
     """A run for work whose transaction was rolled back, taking its own run
     with it: the attempt still belongs in the trace."""
