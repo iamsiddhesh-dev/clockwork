@@ -31,7 +31,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Iterator
 
-from .context import current_job, next_event_seq
+from .context import current_job, next_event_seq, read_email
 from .db import Conn, connection
 from .repo import jobs, runs
 from .repo import steps as step_repo
@@ -74,6 +74,9 @@ class Steps:
             job_id=job[0] if job else None, message=message, tokens=tokens,
         ):
             raise LostRun(f"step {len(self.messages)} of this run was taken by another worker")
+        if read_email():
+            # With the step that holds it, so whoever carries the run on knows.
+            runs.mark_read_email(conn, self.run_id, user_id=self.user_id)
 
     def saved(self, message: dict, *, tokens: int = 0) -> None:
         self.messages.append(message)

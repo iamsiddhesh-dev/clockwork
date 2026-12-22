@@ -11,11 +11,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any
 
+from ..context import read_email
 from . import capacity as shared_capacity
 from . import client
 from .client import DEFAULT_WAIT_SECONDS, Reply
 from .errors import ProviderError, ProvidersUnavailable, RequestTooLarge
-from .providers import Candidate
+from .providers import MAY_READ_EMAIL, Candidate
 
 logger = logging.getLogger("clockwork.llm")
 
@@ -52,16 +53,32 @@ class Router:
         forced_429: frozenset[str] = frozenset(),
         send: Callable[..., Reply] = client.send,
         capacity: Any = shared_capacity,
+        email_candidates: Sequence[Candidate] | None = None,
     ):
-        """`expected_output`: tokens to set aside for the reply."""
+        """`expected_output`: tokens to set aside for the reply.
+        `email_candidates`: who is asked instead once a client's email has
+        been read. Whatever it says, only `MAY_READ_EMAIL` providers are."""
         if not candidates:
             raise RuntimeError("no model provider is configured for this role")
         self.candidates = list(candidates)
+        self._email_candidates = list(candidates if email_candidates is None else email_candidates)
         self._expected_output = expected_output
         self._params = params
         self._forced_429 = forced_429
         self._send = send
         self._capacity = capacity
+
+    def _allowed(self) -> list[Candidate]:
+        """Asked at each call: a run may read an email half way through."""
+        if not read_email():
+            return self.candidates
+        allowed = [c for c in self._email_candidates if c.provider in MAY_READ_EMAIL]
+        if not allowed:
+            raise RuntimeError(
+                "a client's email may only go to Groq or OpenRouter: add GROQ_API_KEY "
+                "or OPENROUTER_API_KEY to .env"
+            )
+        return allowed
 
     def complete(
         self, messages: list[dict], *, tools: list[dict] | None = None, tool_choice: Any = None
@@ -70,7 +87,7 @@ class Router:
         waits: list[float] = []
         last_error: ProviderError | None = None
         passed_over: list[str] = []
-        for candidate in self.candidates:
+        for candidate in self._allowed():
             if candidate.provider in self._forced_429:
                 waits.append(DEFAULT_WAIT_SECONDS)
                 passed_over.append(f"{candidate.model_id} (turned off)")

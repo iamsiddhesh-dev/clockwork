@@ -32,7 +32,7 @@ from datetime import datetime, timedelta
 from psycopg.errors import UniqueViolation
 
 from ..clock import now as clock_now
-from ..context import current_user_id
+from ..context import current_user_id, note_email
 from ..db import Conn, connection, transaction
 from ..greeting import (
     apply_greeting,
@@ -223,6 +223,10 @@ def _load_deal(conn: Conn, deal_id: str, user_id: str) -> dict:
     deal = deals.get(conn, deal_id, user_id=user_id)
     if not deal:
         raise NotFound("deal", deal_id)
+    # What a deal says of the work may have been learnt from a client's email,
+    # and a reminder is written from it without reading the conversation.
+    if threads.holds_email(conn, deal["thread_id"], user_id=user_id):
+        note_email()
     return deal
 
 

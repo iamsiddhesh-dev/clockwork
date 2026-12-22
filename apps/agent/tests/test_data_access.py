@@ -24,6 +24,7 @@ WITHOUT_USER_ID = {
     # level security still limits each of these to its own rows.
     "jobs.lease",  # takes the next job of any workspace; one with user_id
     "jobs.promote_due_tasks",  # likewise
+    "jobs.promote_mail_checks",  # every mailbox due one; only upkeep calls it
     "jobs.reap",
     "jobs.durations",
     "jobs.forget_finished",

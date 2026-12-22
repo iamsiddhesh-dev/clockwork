@@ -1,7 +1,7 @@
 """Google's side: the sign-in that grants a mailbox, and the Gmail calls.
 
 Only this module talks to Google. It knows nothing of letters or workspaces;
-delivery.py decides what to do with what it answers. Failures come out as one
+delivery.py and inbox.py decide what to do with what it answers. Failures come out as one
 of four things, by what to do about them:
 
 - `TryLater` (retry.py): it will pass. A limit that says "slow down" costs
@@ -249,6 +249,65 @@ class Gmail:
             if "DRAFT" not in m.get("labelIds", [])
         ]
         return next((i for i in reversed(ids) if i), None)
+
+
+    # ── reading ─────────────────────────────────────────────────────────
+
+    def history_id(self) -> str:
+        """Where the mailbox is now, to read on from."""
+        return str(self._call("GET", "/profile", "reading the mailbox")["historyId"])
+
+    def added_since(self, history_id: str) -> tuple[list[tuple[str, list[dict]]], str]:
+        """Messages that arrived after `history_id`, oldest first, grouped by
+        the history record that names them, and where the mailbox is now.
+        Each message is `id`, `threadId` and `labelIds`, nothing of what it
+        says. `Missing` if Gmail no longer keeps history from that far back.
+        """
+        records: list[tuple[str, list[dict]]] = []
+        page: dict = {}
+        while True:
+            listed = self._call(
+                "GET", "/history", "looking for replies",
+                params={"startHistoryId": history_id, "historyTypes": "messageAdded", **page},
+            )
+            records += [
+                (str(r["id"]), [added["message"] for added in r.get("messagesAdded", [])])
+                for r in listed.get("history", [])
+            ]
+            if not listed.get("nextPageToken"):
+                return records, str(listed["historyId"])
+            page = {"pageToken": listed["nextPageToken"]}
+
+    def headers(self, message_id: str, names: tuple[str, ...]) -> dict:
+        """A message without its body: ids, labels, date and these headers."""
+        return self._call(
+            "GET", f"/messages/{message_id}", "reading a message",
+            params={"format": "metadata", "metadataHeaders": list(names)},
+        )
+
+    def message(self, message_id: str) -> dict:
+        """A whole message, attachments named but not downloaded."""
+        return self._call(
+            "GET", f"/messages/{message_id}", "reading a message", params={"format": "full"}
+        )
+
+    def thread_messages(self, thread_id: str) -> list[dict]:
+        """`id`, `threadId` and `labelIds` of each. None if the thread is gone."""
+        try:
+            thread = self._call(
+                "GET", f"/threads/{thread_id}", "reading a thread", params={"format": "minimal"}
+            )
+        except Missing:
+            return []
+        return thread.get("messages", [])
+
+    def thread_of(self, rfc_message_id: str) -> str | None:
+        """The Gmail thread of the message with this Message-ID header."""
+        listed = self._call(
+            "GET", "/messages", "looking up a message",
+            params={"q": f"rfc822msgid:{rfc_message_id}", "maxResults": 1},
+        )
+        return next((m["threadId"] for m in listed.get("messages", [])), None)
 
 
 def headers_of(message: dict) -> dict[str, str]:

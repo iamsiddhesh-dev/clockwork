@@ -11,10 +11,11 @@ import { outcomeOf, useWork } from "@/lib/use-work";
 /**
  * Where a client's answer comes back in.
  *
- * Clockwork doesn't read an inbox: replies reach the freelancer wherever
- * they applied from. Pasting one here saves it to the conversation and
- * wakes the agent to qualify the lead and draft the next reply. The message
- * is saved at once; the agent's run is followed from here.
+ * Answers to mail sent from a connected Gmail arrive by themselves. Anything
+ * else reaches the freelancer wherever they applied from, and pasting it here
+ * saves it to the conversation and wakes the agent to qualify the lead and
+ * draft the next reply. The message is saved at once; the agent's run is
+ * followed from here.
  */
 export function ReplyBox({ threadId }: { threadId: string }) {
   const router = useRouter();
@@ -53,7 +54,8 @@ export function ReplyBox({ threadId }: { threadId: string }) {
     <form onSubmit={submit} className="cw-card" style={{ padding: 22 }}>
       <div className="cw-label">Client replied?</div>
       <p style={{ margin: "8px 0 0", fontSize: 13.5, color: "var(--dim)" }}>
-        Paste their message. The agent reads it and drafts your answer for approval.
+        Answers to email sent from your Gmail arrive by themselves. Paste one that reached you
+        another way, and the agent drafts your answer for approval.
       </p>
       <textarea
         className="cw-input"

@@ -35,6 +35,26 @@ def start(
     return row["id"]
 
 
+def limit_to_thread(conn: Conn, run_id: str, thread_id: str, *, user_id: str) -> None:
+    """The run may act on this conversation and no other (tools/conversation.py)."""
+    one(
+        conn,
+        """
+        update agent_run set limited_to_thread = %(thread)s
+        where id = %(id)s and user_id = %(user_id)s returning id
+        """,
+        {"id": run_id, "user_id": user_id, "thread": thread_id},
+        what="run", row_id=run_id,
+    )
+
+
+def mark_read_email(conn: Conn, run_id: str, *, user_id: str) -> None:
+    conn.execute(
+        "update agent_run set read_email = true where id = %s and user_id = %s and not read_email",
+        [run_id, user_id],
+    )
+
+
 def reopen(conn: Conn, run_id: str, *, user_id: str) -> None:
     """A failed run whose job is being tried again."""
     conn.execute(

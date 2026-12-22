@@ -68,7 +68,7 @@ Open `http://localhost:3000` and sign in. A new sign-in goes to onboarding. Loca
 
 ### Sending from Gmail (optional)
 
-Without this, approving a message only records it.
+Without this, approving a message only records it, and no replies are read.
 
 1. In the [Google Cloud console](https://console.cloud.google.com/), make a project and enable the **Gmail API**. No billing account is needed.
 2. Choose who can connect. **Personal**, for only the account you are signed in with, is set up on [its own page](https://console.cloud.google.com/auth/overview/personal), which makes the project and the client of step 4 together; it cannot be changed later. **External** in testing (**Google Auth Platform → Audience**) takes up to 100 listed accounts, which reconnect every 7 days.
@@ -113,6 +113,7 @@ CI runs both, plus `ruff`, `mypy` (reported, not yet enforced) and the web typec
 - greetings
 - rate-limit and transient-error retry detection
 - sending from Gmail: one email however the worker dies, the daily cap, opting out, connecting and disconnecting
+- reading replies: each stored once, other mail left unopened, and emails that give the agent orders getting nothing done
 - the model gateway: what each provider's refusal means, which one is asked next, and the pre-filter before scoring
 - cleaning ids the model copies back with look-alike dashes
 - workflow counts and page-window arithmetic
@@ -143,6 +144,12 @@ The API's database blocks run as the `clockwork_user` role that `015_row_level_s
 **Approving.** Everything an approval changes is one transaction, including a letter in the `outbox` and the job that delivers it. If it fails, nothing was written, the approval is still pending, and the failed attempt shows in Runs. The approval is `approved` until the letter is delivered, then `executed`, or `failed` if delivery gives up; its job can then be retried from Runs. Only `executor.py` adds letters.
 
 **Sending.** `letters.route` decides how a message goes, for the card and for the approval alike, and the approval fixes it on the letter: `gmail`, or `stub`, which only records it. `delivery.py` saves a Gmail draft, records its id and sends that draft, so an attempt after a crash can tell whether it went (`docs/adr/0014-gmail-send.md`). Only `gmail.py` talks to Google. Raise `retry.TryLater` for trouble that passes; with `free=True` the wait costs the job no attempt. In tests, `tests/fake_gmail.py` stands in for Google and can end the worker before or after any call.
+
+**Receiving.** `inbox.py` is the `check_mail` job: every 5 minutes for each connected mailbox (`mail_check_due` in `db/023`), it reads Gmail's history from a stored cursor, keeps the answers to letters sent from that account, and queues the agent. The hosted cron needs no change, since `job_work_waiting` counts a due mailbox. To try the runs against injected instructions: `python scripts/measure_inbox.py`, with `--real` for the free models (`docs/adr/0015-gmail-receive.md`).
+
+**Client email.** Whatever reads a client's email calls `context.note_email()`, as `threads.messages` does; from then on the router only asks providers in `MAY_READ_EMAIL`. A new way to read a received message, or anything written from one, has to note it too.
+
+**Runs a client set off.** Queue them with `runs.queue_conversation_run`, which limits the run to that thread and the tools in `tools/conversation.py`. A new tool is not given to them unless it is added there; before adding one, ask what an email could make it do, and add a case to `tests/injection_cases.py`.
 
 **Repeating a write.** Routes that take `once` are one transaction and accept an `Idempotency-Key` header: the same request with the same key gets the first answer again. The web client sends a key with those and retries them. A route that calls a model or the network must not take one until it queues a job instead (`docs/adr/0009-idempotent-writes.md`).
 
@@ -189,11 +196,13 @@ apps/agent/                FastAPI + the agent
     greeting.py            who a message greets, decided in code
     idempotency.py         Idempotency-Key: one answer per key
     ids.py                 cleans ids the model copies back with look-alike dashes
+    inbox.py               reads answers from a connected gmail
     importer.py            reads GitHub and a portfolio site into the profile
     ledger.py              model calls, token costs, daily spend cap
     letters.py             how an approved message goes out, and the email itself
     llm/                   the model gateway: capacity, http client, router
     loop.py                the agent loop: ask the model, run its tools, until it answers
+    mail_text.py           what a received email says, without the quoted letter
     mailbox.py             connects a gmail account and keeps its token encrypted
     models.py              model per role, and pricing
     repo/                  all the SQL; user_id required

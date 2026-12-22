@@ -20,7 +20,7 @@ from datetime import timedelta
 from .agent import AgentRun, Trigger, resume_run, run_agent
 from .clock import now as clock_now
 from .db import connection
-from .repo import approvals, opportunities, quotes, steps, tasks
+from .repo import approvals, deals, opportunities, quotes, steps, tasks
 from .runs import manual_run
 from .tools.money import chase_payment_for
 
@@ -43,6 +43,20 @@ def _thread_for_opportunity(opportunity_id: str, user_id: str) -> str | None:
     never approved has neither, because nothing went out."""
     with connection() as conn:
         return opportunities.thread_of(conn, opportunity_id, user_id=user_id)
+
+
+def _conversation_of(task: dict) -> str | None:
+    """The thread a check-in is about, if it is about one."""
+    subject, user_id = task["subject_id"], task["user_id"]
+    if task["subject_type"] == "thread":
+        return subject
+    if task["subject_type"] == "quote":
+        return _thread_for_quote(subject, user_id)
+    if task["subject_type"] == "deal":
+        with connection() as conn:
+            deal = deals.get(conn, subject, user_id=user_id)
+        return str(deal["thread_id"]) if deal else None
+    return None
 
 
 def _has_pending_reply(thread_id: str, user_id: str) -> bool:
@@ -217,6 +231,7 @@ def _run_task(task: dict) -> dict:
             trigger_type="schedule",
             trigger_ref=task_id,
             prompt=prompt,
+            thread_id=_conversation_of(task),
         )
     )
     return _finish_run(task, run)

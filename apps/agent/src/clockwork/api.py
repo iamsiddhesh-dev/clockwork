@@ -36,6 +36,7 @@ Routes:
   POST  /mailbox/connect           -> Google's consent page to send the
                                        browser to
   POST  /mailbox/callback          -> finish: the code Google sent back
+  POST  /mailbox/check             -> look for replies now
   DELETE /mailbox                  -> disconnect it
   GET   /suppressions              -> who is not to get email
   POST  /suppressions              -> add an address
@@ -141,7 +142,7 @@ from .repo import (
     threads,
 )
 from .repo import runs as run_repo
-from .runs import queue_run, record_failure, record_step
+from .runs import queue_conversation_run, queue_run, record_failure, record_step
 from .search import search as run_search
 from .sources import ensure_sources
 from .tools.approvals import Refused
@@ -239,18 +240,6 @@ def _queued(
     return {"run_id": run_id}
 
 
-def _agent_job(
-    conn: Conn, *, user_id: str, trigger_type: str, trigger_ref: str | None, prompt: str
-) -> str:
-    """Queue the orchestrator. One job each time: every message is its own."""
-    return queue_run(
-        conn, user_id=user_id, kind="run_agent",
-        label="Reading a message" if trigger_type == "message" else "Working on it",
-        trigger_type=trigger_type, trigger_ref=trigger_ref,
-        payload={"trigger_type": trigger_type, "trigger_ref": trigger_ref, "prompt": prompt},
-    )
-
-
 # ── workspace ───────────────────────────────────────────────────────────
 
 
@@ -314,12 +303,15 @@ def create_run(
     req: RunRequest, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
 ) -> Response:
     def act(conn: Conn) -> dict:
-        return {
-            "run_id": _agent_job(
-                conn, user_id=user_id, trigger_type=req.trigger_type,
-                trigger_ref=req.trigger_ref, prompt=req.prompt,
-            )
-        }
+        run_id = queue_run(
+            conn, user_id=user_id, kind="run_agent", label="Working on it",
+            trigger_type=req.trigger_type, trigger_ref=req.trigger_ref,
+            payload={
+                "trigger_type": req.trigger_type, "trigger_ref": req.trigger_ref,
+                "prompt": req.prompt,
+            },
+        )
+        return {"run_id": run_id}
 
     return once.do(act, status_code=202)
 
@@ -486,6 +478,15 @@ def finish_mailbox(req: GoogleCallback, user_id: str = Depends(get_current_user_
     except mailbox.CannotConnect as exc:
         status = 403 if isinstance(exc, mailbox.PermissionMissing) else 400
         raise HTTPException(status, str(exc)) from exc
+    return get_mailbox(user_id)
+
+
+@app.post("/mailbox/check", dependencies=[Depends(_can_connect)])
+def check_mailbox(user_id: str = Depends(get_current_user_id)) -> dict:
+    """Look for replies now, not at the next few minutes' check (inbox.py)."""
+    with transaction() as conn:
+        mailboxes.lock(conn, user_id=user_id)
+        mailboxes.queue_check(conn, user_id=user_id, priority=jobs.SOMEONE_IS_WAITING)
     return get_mailbox(user_id)
 
 
@@ -1186,8 +1187,8 @@ def intake(req: IntakeRequest, user_id: str = Depends(intake_workspace)) -> dict
             conn, thread_id, user_id=user_id, direction="inbound", body=req.message
         )
         deal_id = deals.create(conn, user_id=user_id, thread_id=thread_id, source="intake_form")
-        run_id = _agent_job(
-            conn, user_id=user_id, trigger_type="message", trigger_ref=thread_id,
+        run_id = queue_conversation_run(
+            conn, user_id=user_id, thread_id=thread_id,
             prompt=(
                 f"A new inbound message just arrived on thread {thread_id} "
                 f"(deal {deal_id}). Qualify the lead and draft a reply."
@@ -1210,9 +1211,10 @@ def log_inbound(
 ) -> Response:
     """Record a client's answer on an existing conversation.
 
-    Clockwork doesn't read anyone's inbox: a pitch goes out through the
-    board or the address the freelancer applied with, so the answer lands
-    there too. This is how it comes back in -- paste it, and the agent
+    Clockwork only reads answers to letters it sent from a connected Gmail
+    (inbox.py). A pitch goes out through the board or the address the
+    freelancer applied with, so its answer lands there, and this is how it
+    comes back in -- paste it, and the agent
     wakes on it exactly as it does for an intake message: qualify the
     lead, then draft the next reply for approval. Saved with the job that
     reads it, so a failed run never loses what the client wrote.
@@ -1228,8 +1230,8 @@ def log_inbound(
             raise HTTPException(404, "thread not found") from exc
         deal_id = deals.for_thread(conn, thread_id, user_id=user_id)
         deal_note = f" (deal {deal_id})" if deal_id else ""
-        run_id = _agent_job(
-            conn, user_id=user_id, trigger_type="message", trigger_ref=thread_id,
+        run_id = queue_conversation_run(
+            conn, user_id=user_id, thread_id=thread_id,
             prompt=(
                 f"The client just replied on thread {thread_id}{deal_note}. "
                 "Read the whole conversation, qualify the lead, and draft a reply."

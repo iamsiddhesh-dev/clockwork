@@ -94,6 +94,25 @@ def gmail_thread(
     return row["gmail_thread_id"] if row else None
 
 
+def gmail_threads(conn: Conn, *, user_id: str, sent_from: str) -> dict[str, str]:
+    """Which conversation each Gmail thread a letter went out on belongs to,
+    in this mailbox. Another mailbox has other ids. Latest letter first."""
+    rows = conn.execute(
+        """
+        select o.gmail_thread_id, m.thread_id from outbox o
+        join message m on m.id = o.message_id and m.user_id = o.user_id
+        where o.user_id = %s and o.sent_from = %s and o.status = 'sent'
+          and o.gmail_thread_id is not null
+        order by o.sent_at desc
+        """,
+        [user_id, sent_from],
+    ).fetchall()
+    found: dict[str, str] = {}
+    for row in rows:
+        found.setdefault(row["gmail_thread_id"], str(row["thread_id"]))
+    return found
+
+
 def mark_sent(
     conn: Conn,
     letter_id: str,
