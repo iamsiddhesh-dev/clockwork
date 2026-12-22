@@ -13,12 +13,9 @@ type Stage = "form" | "sending" | "sent" | "error";
  * the one page a stranger sees, so it carries none of the app chrome and
  * says nothing about the pipeline behind it.
  *
- * The submit is deliberately synchronous: posting here wakes the agent,
- * which qualifies the lead and drafts a reply before responding. That
- * takes the better part of a minute, and rather than hide it behind a
- * spinner that implies "saving", the wait is named for what it is. A
- * client who sees "reading your message now" understands the pause;
- * one who sees a spinner assumes the form is broken.
+ * Sending saves the message and answers at once; the agent reads it
+ * afterwards, on the freelancer's side. How that goes is theirs to see, not
+ * the sender's.
  */
 export function IntakeForm({
   account,
@@ -63,9 +60,8 @@ export function IntakeForm({
           That&rsquo;s with {freelancer?.name?.split(" ")[0] ?? "them"} now.
         </h1>
         <p style={{ margin: "14px 0 0", fontSize: 14.5, lineHeight: 1.6, color: "var(--dim)", maxWidth: "50ch" }}>
-          Your message has been read and a reply is already drafted &mdash; but nothing is sent
-          automatically. {freelancer?.name?.split(" ")[0] ?? "They"} will look at it and get back to
-          you.
+          Your message is saved. Nothing is answered automatically:{" "}
+          {freelancer?.name?.split(" ")[0] ?? "they"} will read it and get back to you.
         </p>
       </Frame>
     );
@@ -129,13 +125,8 @@ export function IntakeForm({
 
         <div className="cw-row">
           <button className="cw-btn cw-btn-primary" disabled={invalid || stage === "sending"}>
-            {stage === "sending" ? "Reading your message…" : "Send"}
+            {stage === "sending" ? "Sending…" : "Send"}
           </button>
-          {stage === "sending" && (
-            <span style={{ fontSize: 12.5, color: "var(--quiet)" }}>
-              This takes about a minute — it is being read properly, not queued.
-            </span>
-          )}
           {error && (
             <span style={{ fontSize: 13, color: "var(--bad)", flex: "1 1 100%" }}>
               That didn&rsquo;t go through: {error}

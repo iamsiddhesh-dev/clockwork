@@ -118,7 +118,7 @@ def _workflow_lanes(figures: dict, usage: list[dict]) -> list[dict]:
     """Turn the pipeline's totals into the four lanes the UI shows.
 
     Counting only `agent_event.tool_name` was the obvious implementation
-    and it was wrong: work started from a screen (onboarding's kickoff,
+    and it was wrong: work started from a screen (onboarding,
     the Opportunities buttons) calls the tool functions directly rather
     than through the orchestrator, so it writes no tool_call event. The
     dashboard cheerfully reported "0 of 4 workflows have run" seconds

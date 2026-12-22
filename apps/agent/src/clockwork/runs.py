@@ -2,9 +2,8 @@
 
 `run_agent()` records a run whenever the orchestrator decides what to do --
 a client message arrives, or a scheduled check-in fires. But most of what
-someone actually does in the product is direct: onboarding's first sweep,
-Score fit, Draft a pitch, Draft quote, Raise invoice, Chase now, and every
-approval. Those call the same tools and the same models, and used to open
+someone actually does in the product is direct: fetching leads, Score fit,
+Draft a pitch, Draft quote, Raise invoice, Chase now, and every approval. Those call the same tools and the same models, and used to open
 no run at all -- so a whole onboarding made twenty-odd model calls and left
 Runs, the Run Trace and the Overview activity feed completely empty. From
 the outside, the agent looked like it had done nothing.
@@ -121,8 +120,9 @@ def queue_run(
     user_id: str,
     kind: str,
     label: str,
-    trigger_ref: str,
+    trigger_ref: str | None,
     payload: dict[str, Any],
+    trigger_type: str = "manual",
     idempotency_key: str | None = None,
 ) -> str:
     """Open a run and queue the job that will carry it on, in the caller's
@@ -139,7 +139,7 @@ def queue_run(
     if job_id is None:
         raise RuntimeError(f"job {idempotency_key} was already queued")
     return runs.start(
-        conn, user_id=user_id, trigger_type="manual", trigger_ref=trigger_ref,
+        conn, user_id=user_id, trigger_type=trigger_type, trigger_ref=trigger_ref,
         run_id=run_id, job_id=job_id, outcome=label,
     )
 

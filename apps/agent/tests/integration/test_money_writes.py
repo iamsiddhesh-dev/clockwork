@@ -115,23 +115,34 @@ class DraftTest(DatabaseTest):
         self.insert("profile", user_id=self.me, name="Sam", payment_terms="net 14")
         self.thread, self.deal = self.conversation(self.me)
 
+    def quoted(self) -> dict:
+        res = self.post(f"/deals/{self.deal}/quote")
+        self.assertEqual(res.status_code, 202, res.text)
+        self.drain()
+        return self.row("agent_run", id=res.json()["run_id"])
+
     def test_a_quote_is_not_left_behind_without_its_card(self):
         with patch("clockwork.tools.money.invoke_model", quote_draft):
             with patch("clockwork.tools.money.create_approval", side_effect=BROKEN):
-                self.assertEqual(self.post(f"/deals/{self.deal}/quote").status_code, 500)
+                self.assertEqual(self.quoted()["status"], "failed")
             self.assertEqual(self.rows("quote", user_id=self.me), [])
 
-            res = self.post(f"/deals/{self.deal}/quote")
+            run = self.quoted()
 
-        self.assertEqual((res.status_code, res.json().get("total")), (200, 600.0), res.text)
+        self.assertEqual(run["status"], "completed")
+        self.assertIn("600.0", run["outcome"])
         self.assertEqual(self.row("approval", user_id=self.me)["action_type"], "send_quote")
 
     def test_quoting_a_deal_twice_at_once_writes_one_quote(self):
+        path = f"/deals/{self.deal}/quote"
+        answers = self.at_once(*[lambda: self.post(path)] * 4)
+        self.assertEqual([a.status_code for a in answers], [202] * 4)
+        self.assertEqual(len({a.json()["run_id"] for a in answers}), 1)
         with patch("clockwork.tools.money.invoke_model", quote_draft):
-            path = f"/deals/{self.deal}/quote"
-            codes = self.at_once(*[lambda: self.post(path).status_code] * 4)
+            self.drain()
         self.assertEqual(len(self.rows("quote", user_id=self.me)), 1)
-        self.assertEqual(sorted(codes), [200, 400, 400, 400])
+        # and once it is written, asking again is refused at once
+        self.assertEqual(self.post(path).status_code, 400)
 
     def test_an_invoice_is_not_left_behind_without_its_card(self):
         quote = self.quote(self.me, self.deal, status="accepted", line_items=LINES)
@@ -161,13 +172,16 @@ class RejectedDraftTest(DatabaseTest):
         _, self.deal = self.conversation(self.me)
 
     def test_a_deal_can_be_quoted_again_after_its_quote_is_rejected(self):
+        path = f"/deals/{self.deal}/quote"
         with patch("clockwork.tools.money.invoke_model", quote_draft):
-            first = self.post(f"/deals/{self.deal}/quote").json()
-            self.assertEqual(self.post(f"/approvals/{first['approval_id']}/reject").status_code, 200)
-            again = self.post(f"/deals/{self.deal}/quote")
-        self.assertEqual(again.status_code, 200, again.text)
-        self.assertEqual(self.row("quote", id=first["quote_id"])["status"], "void")
-        self.assertEqual(self.row("quote", id=again.json()["quote_id"])["status"], "draft")
+            self.assertEqual(self.post(path).status_code, 202)
+            self.drain()
+            card = self.row("approval", user_id=self.me)
+            self.assertEqual(self.post(f"/approvals/{card['id']}/reject").status_code, 200)
+            self.assertEqual(self.post(path).status_code, 202)
+            self.drain()
+        statuses = sorted(q["status"] for q in self.rows("quote", user_id=self.me))
+        self.assertEqual(statuses, ["draft", "void"])
 
     def test_the_trace_records_a_rejection_as_one(self):
         card = self.approval(self.me, "send_quote")

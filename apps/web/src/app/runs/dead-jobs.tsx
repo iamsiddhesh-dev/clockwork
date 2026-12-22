@@ -12,6 +12,13 @@ const KIND_LABEL: Record<string, string> = {
   payment_check: "Payment check",
   chase_invoice: "Payment reminder",
   deliver_letter: "Sending an approved message",
+  sync_sources: "Fetching leads",
+  verify_links: "Checking links",
+  score_opportunities: "Scoring leads",
+  import_profile: "Reading your GitHub and portfolio",
+  draft_pitch: "Drafting a pitch",
+  draft_quote: "Drafting a quote",
+  run_agent: "Reading a message",
 };
 
 /**

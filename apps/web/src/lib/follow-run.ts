@@ -9,6 +9,10 @@
  *
  * The stream is read with fetch, not EventSource, so the token goes in a
  * header rather than the url.
+ *
+ * A run's outcome is one line. What a screen needs beyond it (what each job
+ * board returned, a suggested profile) is on the run's last step, and
+ * `followResult` picks it off the same stream.
  */
 
 import { accessToken } from "./account";
@@ -55,6 +59,30 @@ export async function followRun(runId: string, options: Options = {}): Promise<A
     if (Date.now() >= deadline) return api.getRun(await accessToken(), runId);
     await new Promise((resolve) => setTimeout(resolve, REOPEN_MS));
   }
+}
+
+/** `followRun`, keeping what the job reported for the screen: the result on
+ *  its latest step that has one. Null if the run gave none, because it failed,
+ *  turned the request down, or is still going. */
+export async function followResult<T>(
+  runId: string,
+  options: Options = {},
+): Promise<{ run: AgentRun; result: T | null }> {
+  let result: T | null = null;
+  let seq = -Infinity;
+  const run = await followRun(runId, {
+    ...options,
+    onEvent: (event) => {
+      // Steps only: the agent's own tool results also carry a `result`.
+      const found = event.kind === "decision" ? event.payload?.result : undefined;
+      if (found !== undefined && event.seq > seq) {
+        result = found as T;
+        seq = event.seq;
+      }
+      options.onEvent?.(event);
+    },
+  });
+  return { run, result };
 }
 
 /** One stream, until it closes. Returns the run if it finished. */

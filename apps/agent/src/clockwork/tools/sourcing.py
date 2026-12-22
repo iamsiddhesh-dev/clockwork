@@ -1,7 +1,8 @@
 """Fit scoring for sourced opportunities.
 
-`score_unscored` is what the API runs: a pre-filter picks the postings
-and they are scored a few to a call. `score_fit` is the `@tool` wrapper so
+The scoring job (requested.py) uses `choose_unscored` and
+`score_in_batches`: a pre-filter picks the postings and they are scored a
+few to a call. `score_fit` is the `@tool` wrapper so
 the orchestrator can also score one on its own initiative. Both go through
 `score_batch` -- the approval gate / audit trail story doesn't change based
 on who called it.
@@ -12,12 +13,14 @@ portfolio there is nothing to measure a posting against, and this
 returns a hard failure rather than inventing a plausible number.
 """
 
+import logging
 import time
+from typing import Callable
 
 from strands import tool
 
 from ..context import current_user_id
-from ..db import connection
+from ..db import Conn, connection
 from ..evidence import capped_score, evidence_index, render_index, strip_refs, verify_evidence
 from ..ids import clean_id
 from ..ledger import invoke_model
@@ -25,6 +28,8 @@ from ..models import Role
 from ..prefilter import select
 from ..repo import NotFound, opportunities, profiles
 from ..schemas import BatchFitScores, PostingScore
+
+logger = logging.getLogger("clockwork.scoring")
 
 # Postings run long (a full job description). The signal for "does this
 # suit me" -- role, stack, contract-vs-salaried -- is near the top, and
@@ -50,15 +55,19 @@ class ProfileMissingError(RuntimeError):
     pass
 
 
-def _load_profile(user_id: str) -> dict:
-    with connection() as conn:
-        profile = profiles.get(conn, user_id=user_id)
+def require_profile(conn: Conn, user_id: str) -> dict:
+    profile = profiles.get(conn, user_id=user_id)
     if not profile:
         raise ProfileMissingError(
             "No profile yet. Fit scoring compares a posting against your skills, "
             "positioning and portfolio -- fill in your profile first."
         )
     return profile
+
+
+def _load_profile(user_id: str) -> dict:
+    with connection() as conn:
+        return require_profile(conn, user_id)
 
 
 def _experience_line(profile: dict) -> str:
@@ -207,45 +216,55 @@ def score_opportunity(opportunity_id: str) -> dict:
     return scored[0]
 
 
-def score_unscored(limit: int = 10) -> dict:
-    """Score up to `limit` not-yet-scored opportunities.
-
-    The pre-filter chooses which (see prefilter.py), then they are scored a
-    few to a call. A full sync yields far more candidates than the free
-    tiers' daily requests would cover, and this is resumable -- press the
-    button again for the next lot.
-    """
+def choose_unscored(limit: int) -> tuple[list[dict], dict[str, int]]:
+    """Up to `limit` not-yet-scored opportunities worth a model call, chosen by
+    the pre-filter (see prefilter.py), and how many it ruled out. A full sync
+    yields far more candidates than the free tiers' daily requests would
+    cover: ask again for the next lot."""
     user_id = current_user_id()
     profile = _load_profile(user_id)
-
     with connection() as conn:
         pending = opportunities.unscored(conn, user_id=user_id, limit=POOL_SIZE)
+    return select(pending, profile, limit)
 
-    rows, skipped = select(pending, profile, limit)
-    scored, failed = [], []
+
+def left_to_score(conn: Conn, user_id: str) -> int:
+    """How many postings asking to score would still send to the model: the
+    unscored ones the pre-filter lets through (`choose_unscored`, with no
+    limit on the batch). Counting every unscored row would include postings
+    that are never sent, so the number would never reach nothing."""
+    profile = profiles.get(conn, user_id=user_id)
+    if not profile:
+        return 0
+    pending = opportunities.unscored(conn, user_id=user_id, limit=POOL_SIZE)
+    chosen, _ = select(pending, profile, POOL_SIZE)
+    return len(chosen)
+
+
+def score_in_batches(
+    rows: list[dict],
+    *,
+    retry: Callable[[Exception], bool] = lambda exc: False,
+    after_batch: Callable[[], None] = lambda: None,
+) -> None:
+    """Score these rows a few to a call, saving each batch as it comes back.
+
+    A batch that fails leaves its rows unscored and the rest carry on, so a
+    partial run still lands. Unless `retry` says the failure is one to give up
+    the whole attempt on, to be taken again from what is still unscored.
+    """
+    profile = _load_profile(current_user_id())
     for start in range(0, len(rows), BATCH_SIZE):
         if start:
             time.sleep(SECONDS_BETWEEN_BATCHES)
         batch = rows[start : start + BATCH_SIZE]
         try:
-            done, missed = score_batch(batch, profile)
-            scored.extend(done)
-            failed.extend(missed)
+            score_batch(batch, profile)
         except Exception as exc:
-            # Usually a rate limit or a transient malformed tool call --
-            # record and keep going so a partial run still lands rather
-            # than losing the whole of it.
-            failed.extend(
-                {"opportunity_id": row["id"], "error": str(exc)[:200]} for row in batch
-            )
-
-    return {
-        "scored": len(scored),
-        "failed": len(failed),
-        "skipped": skipped,
-        "results": scored,
-        "errors": failed,
-    }
+            if retry(exc):
+                raise
+            logger.warning("could not score a batch of %d: %s", len(batch), str(exc)[:300])
+        after_batch()
 
 
 @tool

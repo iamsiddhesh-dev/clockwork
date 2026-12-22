@@ -7,7 +7,8 @@ Opens an `agent_run` row, builds the orchestrator with the audit hook
 attached, runs it, closes the row with an outcome + total cost. Any
 exception is caught, the run is marked failed with the error recorded,
 then re-raised -- so the audit trail always has a terminal status, but
-callers still see the failure.
+callers still see the failure. A run a route already queued is carried on
+instead, and left for the worker to close along with its job.
 """
 
 from dataclasses import dataclass
@@ -71,15 +72,19 @@ class AgentRun:
     error: str | None = None
 
 
-def run_agent(trigger: Trigger) -> AgentRun:
-    with connection() as conn:
-        run_id = runs.start(
-            conn,
-            user_id=trigger.user_id,
-            trigger_type=trigger.trigger_type,
-            trigger_ref=trigger.trigger_ref,
-            job_id=current_job_id(),
-        )
+def run_agent(trigger: Trigger, *, run_id: str | None = None) -> AgentRun:
+    """With `run_id`, carry on the run a job was queued for: the worker closes
+    it, so neither success nor failure is recorded here."""
+    queued = run_id is not None
+    if run_id is None:
+        with connection() as conn:
+            run_id = runs.start(
+                conn,
+                user_id=trigger.user_id,
+                trigger_type=trigger.trigger_type,
+                trigger_ref=trigger.trigger_ref,
+                job_id=current_job_id(),
+            )
 
     try:
         with run_context(user_id=trigger.user_id, run_id=run_id):
@@ -115,6 +120,8 @@ def run_agent(trigger: Trigger) -> AgentRun:
                 record_usage(user_id=trigger.user_id, run_id=run_id, role=role, model=model)
 
         outcome = str(result)
+        if queued:
+            return AgentRun(id=run_id, status="completed", outcome=outcome, total_cost_usd=0.0)
         with connection() as conn:
             # The total is summed from the ledger, so it includes every tool's
             # own model call and not just the orchestrator's.
@@ -123,6 +130,7 @@ def run_agent(trigger: Trigger) -> AgentRun:
         return AgentRun(id=run_id, status="completed", outcome=outcome, total_cost_usd=cost)
 
     except Exception as exc:
-        with connection() as conn:
-            runs.fail(conn, run_id, user_id=trigger.user_id, error=str(exc))
+        if not queued:
+            with connection() as conn:
+                runs.fail(conn, run_id, user_id=trigger.user_id, error=str(exc))
         raise

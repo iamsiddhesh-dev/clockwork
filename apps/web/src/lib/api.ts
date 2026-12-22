@@ -190,6 +190,8 @@ export type LinkCheckReport = {
 export type OpportunityStats = {
   total: number;
   scored: number;
+  /** Unscored postings that scoring would send to the model. */
+  to_score: number;
   by_source: Record<string, number>;
 };
 
@@ -207,17 +209,19 @@ export type SyncReport = {
   sources: { kind: string; ok: boolean; fetched?: number; error?: string }[];
 };
 
-export type KickoffResult = {
-  /** The run that recorded all of it, for "See every step". */
-  run_id?: string;
-  sourced: SyncReport;
-  links: LinkCheckReport;
-  scored: { scored: number; failed: number };
-  pitched: { opportunity_id: string; approval_id: string }[];
-  pitch_errors: { opportunity_id: string; error: string }[];
-  /** A stage that didn't finish, by name ("links", "scoring",
-   *  "pitching"). The rest of the response is still real. */
-  errors?: Partial<Record<"links" | "scoring" | "pitching", string>>;
+export type ScoreReport = {
+  scored: number;
+  failed: number;
+  /** Postings ruled out without a model call, by reason. */
+  skipped: Record<string, number>;
+  fit_scores: number[];
+};
+
+export type QuoteReport = {
+  approval_id: string;
+  quote_id: string;
+  total: number;
+  currency: string;
 };
 
 export type QuoteLineItem = {
@@ -270,7 +274,7 @@ export type Invoice = {
 
 /** What a `202` answers: the work goes on in the background as this run.
  *  Follow it with followRun (lib/follow-run.ts); its `outcome` says what
- *  came of it. */
+ *  came of it, and followResult gets what a screen shows beyond that. */
 export type Accepted = { run_id: string };
 
 export type SearchHit = {
@@ -564,11 +568,7 @@ export const api = {
     }),
   /** Paste in what a client wrote back; the agent qualifies it and drafts a reply. */
   logReply: (token: string, threadId: string, body: string) =>
-    apiFetch<{ thread_id: string; run_id: string | null; run_status: string }>(
-      `/threads/${threadId}/messages`,
-      token,
-      { method: "POST", body: JSON.stringify({ body }) },
-    ),
+    write<Accepted>(`/threads/${threadId}/messages`, token, "POST", { body }),
 
   search: (token: string, q: string) =>
     apiFetch<SearchResult>(`/search?q=${encodeURIComponent(q)}`, token, { cache: "no-store" }),
@@ -580,12 +580,9 @@ export const api = {
 
   listDeals: (token: string, page?: PageQuery) =>
     apiPage<Deal>(`/deals${pageQuery(page)}`, token, { cache: "no-store" }),
+  /** Prices the deal in the background; the run's result is a QuoteReport. */
   quoteDeal: (token: string, dealId: string) =>
-    apiFetch<{ approval_id: string; quote_id: string; total: number; currency: string; body: string }>(
-      `/deals/${dealId}/quote`,
-      token,
-      { method: "POST" },
-    ),
+    write<Accepted>(`/deals/${dealId}/quote`, token),
 
   listQuotes: (token: string) =>
     apiFetch<Quote[]>(`/quotes`, token, { cache: "no-store" }),
@@ -616,49 +613,25 @@ export const api = {
     apiFetch<OpportunityStats>(`/opportunities/stats`, token, { cache: "no-store" }),
   listSources: (token: string) =>
     apiFetch<Source[]>(`/sources`, token, { cache: "no-store" }),
-  syncOpportunities: (token: string) =>
-    apiFetch<SyncReport>(`/opportunities/sync`, token, { method: "POST" }),
+  /** These four go on in the background. The result of each is a SyncReport,
+   *  a LinkCheckReport, a ScoreReport and the pitch's approval id. */
+  syncOpportunities: (token: string) => write<Accepted>(`/opportunities/sync`, token),
   verifyLinks: (token: string, limit = 40, force = false) =>
-    apiFetch<LinkCheckReport>(`/opportunities/verify`, token, {
-      method: "POST",
-      body: JSON.stringify({ limit, force }),
-    }),
+    write<Accepted>(`/opportunities/verify`, token, "POST", { limit, force }),
   scoreOpportunities: (token: string, limit = 10) =>
-    apiFetch<{
-      scored: number;
-      failed: number;
-      /** Postings ruled out without a model call, by reason. */
-      skipped?: Record<string, number>;
-      results?: { fit_score: number }[];
-    }>(`/opportunities/score`, token, {
-      method: "POST",
-      body: JSON.stringify({ limit }),
-    }),
+    write<Accepted>(`/opportunities/score`, token, "POST", { limit }),
   pitchOpportunity: (token: string, id: string) =>
-    apiFetch<{ approval_id: string; opportunity_id: string; body: string }>(
-      `/opportunities/${id}/pitch`,
-      token,
-      { method: "POST" },
-    ),
-  /** Onboarding's one call: source, score, and pitch the best match. */
-  kickoff: (token: string, scoreLimit = 10, pitchTop = 1) =>
-    apiFetch<KickoffResult>(`/kickoff`, token, {
-      method: "POST",
-      body: JSON.stringify({ score_limit: scoreLimit, pitch_top: pitchTop }),
-    }),
+    write<Accepted>(`/opportunities/${id}/pitch`, token),
   dismissOpportunity: (token: string, id: string) =>
     write<Opportunity>(`/opportunities/${id}/dismiss`, token),
 
-  /** Reads a GitHub token, a site and a pasted CV into a suggestion.
-   *  Saves nothing -- the caller shows it back for confirmation. */
+  /** Reads a GitHub account and a site into a suggestion, in the background;
+   *  the run's result is an ImportedProfileResult. Saves nothing -- the
+   *  caller shows it back for confirmation. */
   importProfile: (
     token: string,
     body: { github?: string | null; website?: string | null },
-  ) =>
-    apiFetch<ImportedProfileResult>(`/profile/import`, token, {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
+  ) => write<Accepted>(`/profile/import`, token, "POST", body),
 
   getProfile: (token: string) =>
     apiFetch<Profile | null>(`/profile`, token, { cache: "no-store" }),

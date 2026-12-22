@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from clockwork import worker
 from clockwork.api import app
 from tests import DB_TESTS, LOCAL_DATABASE_URL, tokens
 
@@ -119,6 +120,10 @@ class DatabaseTest(unittest.TestCase):
         return self.insert(
             "approval", user_id=user, action_type=action_type, risk="high", payload=payload
         )
+
+    def drain(self) -> list[dict]:
+        """Run this workspace's queued jobs, as the worker would."""
+        return worker.drain(600, user_id=self.me).ran
 
     # ── requests ────────────────────────────────────────────────────────
 

@@ -2,8 +2,10 @@
 
     python scripts/demo_flow.py [--api http://localhost:8000]
 
-Signs in anonymously (see session.py), runs onboarding (kickoff), then lists
-what the agent produced. Prints one line per step: status, seconds, short detail.
+Signs in anonymously (see session.py), does what onboarding does (save the
+profile, fetch leads, check links, score), then lists what the agent produced.
+Prints one line per step: status, seconds, short detail. The background steps
+need a worker running (compose's `worker`).
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ import time
 import uuid
 
 import httpx
-from session import anonymous_sign_in
+from session import anonymous_sign_in, wait_for_run
 
 PROFILE = {
     "name": "Demo Freelancer",
@@ -62,7 +64,19 @@ def main() -> int:
         if not r or r.status_code != 200:
             return 1
         step("save profile", "PUT", "/profile", json={**PROFILE, "email": f"demo-{uuid.uuid4().hex[:8]}@example.com"})
-        step("kickoff", "POST", "/kickoff", json={})
+        for name, path, body in [
+            ("fetch leads", "/opportunities/sync", None),
+            ("check links", "/opportunities/verify", {"limit": 30}),
+            ("score", "/opportunities/score", {"limit": 10}),
+        ]:
+            t = time.perf_counter()
+            queued = step(name, "POST", path, json=body)
+            if queued is None or queued.status_code != 202:
+                return 1
+            run = wait_for_run(c, queued)
+            dt = time.perf_counter() - t
+            print(f"    {dt:6.2f}s {run['status']}: {run['outcome']}")
+            results.append({"step": f"{name}, done", "status": run["status"], "seconds": round(dt, 3)})
         for name, path in [
             ("opportunities", "/opportunities"),
             ("approvals", "/approvals"),

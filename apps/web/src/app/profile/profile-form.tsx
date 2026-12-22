@@ -3,6 +3,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, type ImportedProfileResult, type PortfolioItem, type Profile } from "@/lib/api";
 import { accessToken } from "@/lib/account";
+import { followResult } from "@/lib/follow-run";
+import { runErrorText } from "@/lib/humanize";
+import { useWork } from "@/lib/use-work";
 import { Combobox, Field, NumberField, TagInput, useFieldId } from "@/components/fields";
 import {
   SKILL_SUGGESTIONS,
@@ -125,19 +128,32 @@ export function mergeImported(
   };
 }
 
+/** How long to wait for the links to be read before moving on. */
+const READ_WAIT_MS = 120_000;
+
 /** Read the person's GitHub and portfolio. Never throws: a board that
  *  can't be read or a model that's rate-limited should not stop anyone
  *  finishing their profile, so a failure comes back as a note instead. */
 export async function readLinks(
   account: string,
   form: ProfileDraft,
+  signal?: AbortSignal,
 ): Promise<{ form: ProfileDraft; note: string | null }> {
   const github = form.links?.github?.trim() || null;
   const website = form.links?.website?.trim() || null;
   if (!github && !website) return { form, note: null };
 
   try {
-    const result = await api.importProfile(account, { github, website });
+    const { run_id } = await api.importProfile(account, { github, website });
+    const { run, result } = await followResult<ImportedProfileResult>(run_id, {
+      signal,
+      giveUpAfterMs: READ_WAIT_MS,
+    });
+    if (run.status === "failed") {
+      return { form, note: `Couldn't read your links. ${runErrorText(run.error)}` };
+    }
+    // Asking again while it runs follows the same read.
+    if (!result) return { form, note: "Still reading your links. Try again in a moment." };
     const merged = mergeImported(form, result.profile);
     const found = merged.portfolio.length;
     const note = result.read.length
@@ -364,8 +380,9 @@ function ProofFields({
    *  it reads the links itself when the person presses Find me work. */
   canRead: boolean;
 }) {
-  const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const { working, track } = useWork(setNote);
+  const busy = working.read !== undefined;
 
   const links = form.links ?? {};
   const setLink = (key: "github" | "website", value: string) =>
@@ -374,14 +391,14 @@ function ProofFields({
   const githubId = useFieldId("github");
   const websiteId = useFieldId("website");
 
-  async function readAgain() {
-    setBusy(true);
+  function readAgain() {
     setNote(null);
-    const account = await accessToken();
-    const { form: next, note: message } = await readLinks(account, form);
-    setForm(next);
-    setNote(message);
-    setBusy(false);
+    return track("read", "Reading…", async ({ signal }) => {
+      const { form: next, note: message } = await readLinks(await accessToken(), form, signal);
+      if (signal?.aborted) return;
+      setForm(next);
+      setNote(message);
+    });
   }
 
   return (

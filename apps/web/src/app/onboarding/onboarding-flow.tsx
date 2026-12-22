@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { api, type Profile } from "@/lib/api";
+import { api, type Profile, type Accepted, type LinkCheckReport, type ScoreReport, type SyncReport } from "@/lib/api";
+import { followResult } from "@/lib/follow-run";
 import { accessToken } from "@/lib/account";
 import { Logo } from "@/components/shell/icons";
 import { Preloader } from "@/components/shell/preloader";
@@ -63,6 +64,8 @@ const PHASES = [
  *  fit button does the rest -- ten here meant a minute of waiting at the
  *  end and, before the budget fix, most of them failing. */
 const SETUP_SCORE_BATCH = 6;
+/** The longest one stage of setup is waited for before moving on. */
+const SETUP_WAIT_MS = 180_000;
 
 type PhaseKey = (typeof PHASES)[number]["key"];
 
@@ -126,6 +129,14 @@ export function OnboardingFlow({ initial }: { initial: Profile | null }) {
     return () => window.clearInterval(id);
   }, [stage]);
 
+  // Stops following if the page is left. The work goes on without it.
+  const leaving = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    leaving.current = controller;
+    return () => controller.abort();
+  }, []);
+
   const begin = (key: PhaseKey) => {
     setPhase(key);
     const next = PHASES.find((p) => p.key === key)!;
@@ -150,6 +161,7 @@ export function OnboardingFlow({ initial }: { initial: Profile | null }) {
     setStage("working");
     setError(null);
     setProgress(0);
+    const signal = leaving.current?.signal;
 
     const problems: string[] = [];
     const summary: WelcomeSummary = {
@@ -179,7 +191,8 @@ export function OnboardingFlow({ initial }: { initial: Profile | null }) {
     // 2. Their work. readLinks never throws -- an unreadable link must not
     //    stop anyone finishing -- so a failure here only means less to score with.
     begin("read");
-    const { form: enriched } = await readLinks(account, form);
+    const { form: enriched } = await readLinks(account, form, signal);
+    if (signal?.aborted) return;
     setForm(enriched);
     try {
       await api.saveProfile(account, { ...enriched, portfolio: usablePortfolio(enriched) });
@@ -191,42 +204,71 @@ export function OnboardingFlow({ initial }: { initial: Profile | null }) {
     // 3–5. Leads. Each stage is best-effort: a board that's down or a
     //      rate-limited scorer leaves the rest of the setup intact, and
     //      the summary says which part didn't finish.
-    try {
-      begin("find");
-      const sync = await api.syncOpportunities(account);
+    /** Follow one stage's run. What it reported, or null with a line in
+     *  `problems` saying which part didn't finish. */
+    const follow = async <T,>(
+      queue: () => Promise<Accepted>,
+      failed: string,
+      waiting: string,
+    ): Promise<T | null> => {
+      try {
+        const { run_id } = await queue();
+        const { run, result } = await followResult<T>(run_id, {
+          signal,
+          giveUpAfterMs: SETUP_WAIT_MS,
+        });
+        if (run.status === "running") problems.push(waiting);
+        else if (!result) problems.push(failed);
+        return result;
+      } catch {
+        problems.push(failed);
+        return null;
+      }
+    };
+
+    begin("find");
+    const sync = await follow<SyncReport>(
+      () => api.syncOpportunities(account),
+      "The job boards didn't answer. Try Fetch leads on Opportunities.",
+      "Leads are still coming in. They'll show up on Opportunities.",
+    );
+    if (sync) {
       summary.found = sync.total;
       summary.sources = sync.sources.map((s) => ({
         label: SOURCE_LABEL[s.kind] ?? s.kind,
         fetched: s.fetched ?? 0,
         ok: s.ok,
       }));
-    } catch {
-      problems.push("The job boards didn't answer. Try Fetch leads on Opportunities.");
     }
     finish("find");
 
-    try {
-      begin("check");
-      const links = await api.verifyLinks(account, 30);
+    begin("check");
+    const links = await follow<LinkCheckReport>(
+      () => api.verifyLinks(account, 30),
+      "Link checking didn't finish.",
+      "Links are still being checked.",
+    );
+    if (links) {
       summary.checked = links.checked;
       summary.closed = links.gone + links.closed;
-    } catch {
-      problems.push("Link checking didn't finish.");
     }
     finish("check");
 
-    try {
-      begin("score");
-      const scoring = await api.scoreOpportunities(account, SETUP_SCORE_BATCH);
+    begin("score");
+    const scoring = await follow<ScoreReport>(
+      () => api.scoreOpportunities(account, SETUP_SCORE_BATCH),
+      "Scoring didn't finish. Try Score fit on Opportunities.",
+      "Leads are still being scored. Scores will show up on Opportunities.",
+    );
+    if (scoring) {
       summary.scored = scoring.scored;
-      summary.strong = (scoring.results ?? []).filter((r) => r.fit_score >= STRONG_FIT).length;
+      summary.strong = scoring.fit_scores.filter((score) => score >= STRONG_FIT).length;
       if (scoring.failed > 0) {
         problems.push(`${scoring.failed} lead${scoring.failed === 1 ? "" : "s"} couldn't be scored yet — try Score fit on Opportunities.`);
       }
-    } catch {
-      problems.push("Scoring didn't finish. Try Score fit on Opportunities.");
     }
     finish("score");
+    if (signal?.aborted) return;
 
     // Let 100% actually be seen before moving on.
     await new Promise((resolve) => setTimeout(resolve, 450));

@@ -59,5 +59,6 @@ def delete(conn: Conn, *, user_id: str) -> None:
 
 def lock(conn: Conn, *, user_id: str) -> None:
     """Hold the workspace row until the transaction ends, so a second caller
-    doing the same one-time setup waits and then sees it done."""
-    conn.execute("select 1 from account where id = %s for update", [user_id])
+    doing the same thing waits and then sees it done. `no key` so that rows
+    can still be written that point at the workspace."""
+    conn.execute("select 1 from account where id = %s for no key update", [user_id])

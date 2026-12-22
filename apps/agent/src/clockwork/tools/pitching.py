@@ -15,16 +15,16 @@ every recipient already deletes.
 
 from strands import tool
 
-from ..context import current_user_id
+from ..context import current_run_id, current_user_id
 from ..db import connection, transaction
 from ..evidence import evidence_text, strip_refs
 from ..greeting import apply_greeting, greeting_instruction
 from ..ids import clean_id
 from ..ledger import invoke_model
 from ..models import Role
-from ..repo import NotFound, opportunities, profiles
+from ..repo import NotFound, approvals, opportunities, profiles
 from ..sources.checking import is_dead
-from .approvals import create_approval
+from .approvals import Refused, create_approval
 from .scheduling import write_task
 
 # Same reasoning as the fit scorer's cap: the ask is near the top of a
@@ -32,33 +32,55 @@ from .scheduling import write_task
 MAX_BODY_CHARS = 1200
 
 
-def draft_pitch_for(opportunity_id: str) -> dict:
-    """Draft an outbound pitch for one opportunity and queue it for
-    approval. Returns the approval id and the drafted text."""
-    opportunity_id = clean_id(opportunity_id)
-    user_id = current_user_id()
-    with connection() as conn:
-        opp = opportunities.get(conn, opportunity_id, user_id=user_id)
-        profile = profiles.get(conn, user_id=user_id)
-    if not opp:
-        raise NotFound("opportunity", opportunity_id)
-
+def check_pitchable(opp: dict, profile: dict | None) -> None:
+    """Why this posting cannot be pitched, if it cannot."""
     # The guard that makes link verification worth having. Writing to a
     # role that was filled three weeks ago wastes the freelancer's time
     # and is visibly sloppy to the one person they were trying to
     # impress -- so it is refused here rather than left to whoever reads
     # the approval card to notice.
     if is_dead(opp.get("link_status")):
-        raise ValueError(
+        raise Refused(
             f"this posting is {opp['link_status']} — {opp.get('link_note') or 'the link no longer resolves'}. "
             "Pitching a role that has already closed is worse than not pitching at all."
         )
 
     if not profile:
-        raise ValueError(
+        raise Refused(
             "No profile yet -- a pitch has to be written in your voice and cite your "
             "own work, so there is nothing to ground it in."
         )
+
+
+def _standing(card: dict, opportunity_id: str) -> dict:
+    """The answer for a pitch that is already there. `by_this_run` tells an
+    earlier attempt's card from one somebody else queued."""
+    run_id = current_run_id()
+    return {
+        "approval_id": card["id"],
+        "opportunity_id": opportunity_id,
+        "body": card["payload"].get("body"),
+        "already_drafted": True,
+        "by_this_run": run_id is not None and str(card["run_id"]) == str(run_id),
+    }
+
+
+def draft_pitch_for(opportunity_id: str) -> dict:
+    """Draft an outbound pitch for one opportunity and queue it for
+    approval. Returns the approval id and the drafted text. A posting with a
+    pitch that was not turned down gets no second one."""
+    opportunity_id = clean_id(opportunity_id)
+    user_id = current_user_id()
+    with connection() as conn:
+        opp = opportunities.get(conn, opportunity_id, user_id=user_id)
+        profile = profiles.get(conn, user_id=user_id)
+        card = approvals.standing_pitch(conn, user_id=user_id, opportunity_id=opportunity_id)
+    if not opp:
+        raise NotFound("opportunity", opportunity_id)
+    if card:
+        return _standing(card, opportunity_id)
+    check_pitchable(opp, profile)
+    assert profile is not None
 
     evidence = (opp.get("fit_evidence") or {}).get("evidence") or []
     voice_samples = profile.get("voice_samples") or []
@@ -105,6 +127,11 @@ def draft_pitch_for(opportunity_id: str) -> dict:
     body = apply_greeting(str(result), None)
 
     with transaction() as conn:
+        # Checked again with the posting held: another draft may have landed
+        # while the model was writing this one.
+        opportunities.lock(conn, opportunity_id, user_id=user_id)
+        if card := approvals.standing_pitch(conn, user_id=user_id, opportunity_id=opportunity_id):
+            return _standing(card, opportunity_id)
         approval_id = create_approval(
             conn,
             action_type="send_pitch",

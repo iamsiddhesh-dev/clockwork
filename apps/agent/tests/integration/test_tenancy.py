@@ -75,7 +75,6 @@ OWN_WRITES = {
     ("POST", "/opportunities/sync"),
     ("POST", "/opportunities/score"),
     ("POST", "/opportunities/verify"),
-    ("POST", "/kickoff"),
     ("POST", "/clock/advance"),
     ("POST", "/clock/reset"),
 }
