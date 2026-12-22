@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { api } from "@/lib/api";
 import { requireToken } from "@/lib/account-server";
 import { Card, compactMoney } from "@/components/ui";
+import { ContactEmail } from "./contact-email";
 import { ReplyBox } from "./reply-box";
 import { CHANNEL_LABELS } from "@/lib/humanize";
 import { LocalTime } from "@/components/local-time";
@@ -35,9 +36,10 @@ export default async function ThreadDetailPage(props: PageProps<"/threads/[id]">
         <div className="cw-row" style={{ alignItems: "flex-end", gap: 16 }}>
           <div style={{ flex: "1 1 260px", minWidth: 0 }}>
             <h1 className="cw-h1">{thread.contact_name ?? "Unknown contact"}</h1>
-            <p className="cw-mono" style={{ margin: "12px 0 0", fontSize: 11, color: "var(--quiet)" }}>
-              {thread.contact_email ?? "no email on file"} · {CHANNEL_LABELS[thread.channel] ?? "Conversation"}
-            </p>
+            <div className="cw-mono" style={{ margin: "12px 0 0", fontSize: 11, color: "var(--quiet)" }}>
+              {CHANNEL_LABELS[thread.channel] ?? "Conversation"} ·{" "}
+              <ContactEmail threadId={thread.id} email={thread.contact_email} />
+            </div>
           </div>
           {deal?.score && (
             <span className="cw-status" style={{ color: SCORE_TONE[deal.score], flex: "none" }}>

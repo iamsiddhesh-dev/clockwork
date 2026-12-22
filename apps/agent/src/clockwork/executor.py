@@ -17,6 +17,7 @@ place that adds a letter, which is what makes the approval gate hold.
 
 from datetime import datetime
 
+from . import letters
 from .clock import now as clock_now
 from .db import Conn
 from .repo import approvals, deals, invoices, opportunities, outbox, quotes, runs, threads
@@ -269,6 +270,8 @@ def execute_approval(conn: Conn, approval: dict) -> dict:
     executor = EXECUTORS.get(action)
     if executor is None:
         raise ValueError(f"no executor registered for action_type={action!r}")
+    # Refuses, before anything is done, a letter that may not go out.
+    route = letters.checked_route(approvals.card(conn, approval_id, user_id=user_id))
     result = executor(conn, approval)
     outcome = f"{approval_label(action)} — {_executed_line(action, result)}"
 
@@ -280,7 +283,8 @@ def execute_approval(conn: Conn, approval: dict) -> dict:
         status = "approved"
         approvals.mark_approved(conn, approval_id, user_id=user_id)
         letter_id = outbox.add(
-            conn, user_id=user_id, approval_id=approval_id, message_id=result["message_id"]
+            conn, user_id=user_id, approval_id=approval_id, message_id=result["message_id"],
+            transport=route.transport, to_email=route.to_email, subject=route.subject,
         )
         run_id = queue_run(
             conn, user_id=user_id, kind="deliver_letter", label=outcome, trigger_ref=approval_id,

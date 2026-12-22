@@ -10,6 +10,7 @@ Routes:
   GET   /runs/{id}/events?account= -> SSE stream of agent_event rows
   GET   /threads                   -> list threads (Threads view)
   GET   /threads/{id}              -> thread + messages + its deal
+  PATCH /threads/{id}              -> set the contact's email address
   POST  /threads/{id}/messages     -> log a client's reply, 202 + a run
   GET   /search?q=                 -> one ranked list across every entity
   GET   /summary                   -> chrome poll: badge, spend, next wake
@@ -31,6 +32,16 @@ Routes:
   GET   /intake/{id}               -> public: who this intake link reaches
   POST  /intake/{id}               -> public, no auth -- creates thread +
                                        message, 202 + a run
+  GET   /mailbox                   -> the Gmail account letters go out from
+  POST  /mailbox/connect           -> Google's consent page to send the
+                                       browser to
+  POST  /mailbox/callback          -> finish: the code Google sent back
+  DELETE /mailbox                  -> disconnect it
+  GET   /suppressions              -> who is not to get email
+  POST  /suppressions              -> add an address
+  DELETE /suppressions/{id}        -> take one off
+  GET   /stop/{id}/{letter}        -> public: whose letter an opt-out link is in
+  POST  /stop/{id}/{letter}        -> public: its reader wants no more email
   POST  /profile/import            -> 202 + a run: read GitHub and a site
   POST  /opportunities/sync        -> 202 + a run: fetch the job boards
   POST  /opportunities/verify      -> 202 + a run: check the links
@@ -46,16 +57,18 @@ Routes:
                                        CRON_SECRET; pg_cron calls it)
   GET   /health
 
-No email is sent or received: approving a message records it as sent
-(see delivery.py), and a client's reply comes back in through
-POST /threads/{id}/messages or the public intake form.
+An approved message goes out from the freelancer's Gmail if they connected
+one and the conversation has an address; otherwise it is recorded as sent and
+they send it themselves (see delivery.py). No email is read: a client's reply
+comes back in through POST /threads/{id}/messages or the public intake form.
 
 No route waits for a model or anyone else's server. One that needs either
 answers `202` with a run (`run_id`) that a job is carrying on: follow it on
 GET /runs/{id}/events, which ends with the finished run. Its `outcome` says
 what came of it, and a step's `payload.result` holds what a screen shows.
-The one exception is /clock/advance, the demo's fast-forward, which runs the
-jobs it makes due before it answers.
+The exceptions are /clock/advance, the demo's fast-forward, which runs the
+jobs it makes due before it answers, and connecting or disconnecting Gmail,
+which asks Google a quick question or two while the browser is between pages.
 
 The routes that take `once` are one transaction each and accept an
 `Idempotency-Key` header: the same request sent again with the same key
@@ -93,7 +106,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import clock, demo, worker
+from . import clock, demo, letters, mailbox, worker
 from .auth import (
     Caller,
     cron_authorized,
@@ -118,9 +131,12 @@ from .repo import (
     deals,
     invoices,
     jobs,
+    mailboxes,
     opportunities,
+    outbox,
     profiles,
     quotes,
+    suppressions,
     tasks,
     threads,
 )
@@ -278,7 +294,9 @@ def post_demo(caller: Caller = Depends(current_caller)) -> dict:
 def delete_me(user_id: str = Depends(get_current_user_id)) -> dict:
     """Delete the workspace and everything in it. Cascades -- see
     auth.delete_account. There is no undo and none is implied."""
+    grant = mailbox.sealed_grant(user_id)
     delete_account(user_id)
+    mailbox.revoke(user_id, grant)
     return {"deleted": True}
 
 
@@ -402,6 +420,146 @@ def get_thread_detail(thread_id: str, user_id: str = Depends(get_current_user_id
             "messages": threads.messages(conn, thread_id, user_id=user_id),
             "deal": deals.on_thread(conn, thread_id, user_id=user_id),
         }
+
+
+class ContactBody(BaseModel):
+    contact_email: str | None
+
+
+def _address(raw: str | None) -> str:
+    address = letters.clean_address(raw)
+    if address is None:
+        raise HTTPException(422, "That isn't an email address")
+    return address
+
+
+@app.patch("/threads/{thread_id}")
+def edit_thread(
+    thread_id: str,
+    req: ContactBody,
+    once: Once = Depends(once),
+    user_id: str = Depends(get_current_user_id),
+) -> Response:
+    """Who to write to. A pitched client has no address until they answer."""
+    email = _address(req.contact_email) if (req.contact_email or "").strip() else None
+
+    def act(conn: Conn) -> dict:
+        try:
+            return threads.set_contact_email(conn, thread_id, user_id=user_id, email=email)
+        except NotFound as exc:
+            raise HTTPException(404, "thread not found") from exc
+
+    return once.do(act)
+
+
+# ── gmail ───────────────────────────────────────────────────────────────
+
+
+@app.get("/mailbox")
+def get_mailbox(user_id: str = Depends(get_current_user_id)) -> dict:
+    """`available` is whether this deployment can connect one at all."""
+    with connection() as conn:
+        return {"available": mailbox.available(), "mailbox": mailboxes.get(conn, user_id=user_id)}
+
+
+def _can_connect(caller: Caller = Depends(current_caller)) -> None:
+    if not mailbox.available():
+        raise HTTPException(503, "Gmail is not set up on this deployment")
+    if caller.anonymous:
+        raise HTTPException(403, "The demo can't send email. Sign in with your email first.")
+
+
+@app.post("/mailbox/connect", dependencies=[Depends(_can_connect)])
+def connect_mailbox(user_id: str = Depends(get_current_user_id)) -> dict:
+    return {"url": mailbox.begin(user_id)}
+
+
+class GoogleCallback(BaseModel):
+    code: str = Field(max_length=2000)
+    state: str = Field(max_length=2000)
+
+
+@app.post("/mailbox/callback", dependencies=[Depends(_can_connect)])
+def finish_mailbox(req: GoogleCallback, user_id: str = Depends(get_current_user_id)) -> dict:
+    try:
+        mailbox.finish(user_id, code=req.code, state=req.state)
+    except mailbox.CannotConnect as exc:
+        status = 403 if isinstance(exc, mailbox.PermissionMissing) else 400
+        raise HTTPException(status, str(exc)) from exc
+    return get_mailbox(user_id)
+
+
+@app.delete("/mailbox")
+def disconnect_mailbox(user_id: str = Depends(get_current_user_id)) -> dict:
+    mailbox.disconnect(user_id)
+    return get_mailbox(user_id)
+
+
+@app.get("/suppressions")
+def list_suppressions(user_id: str = Depends(get_current_user_id)) -> list[dict]:
+    with connection() as conn:
+        return suppressions.newest_first(conn, user_id=user_id)
+
+
+class SuppressionBody(BaseModel):
+    email: str
+
+
+@app.post("/suppressions")
+def add_suppression(
+    req: SuppressionBody, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
+    email = _address(req.email)
+
+    def act(conn: Conn) -> dict:
+        suppressions.add(conn, user_id=user_id, email=email, reason="manual")
+        return {"email": email.lower()}
+
+    return once.do(act)
+
+
+@app.delete("/suppressions/{suppression_id}")
+def remove_suppression(
+    suppression_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
+    def act(conn: Conn) -> dict:
+        if not suppressions.remove(conn, suppression_id, user_id=user_id):
+            raise HTTPException(404, "no such address on the list")
+        return {"removed": True}
+
+    return once.do(act)
+
+
+# The opt-out link in every letter. Its reader has no sign-in, and the letter's
+# random id is the proof that they got it. Two steps, because mail scanners
+# open every link in a message: only the button on the page counts.
+
+
+def _opted_out_address(conn: Conn, user_id: str, letter_id: str) -> str:
+    email = outbox.recipient(conn, letter_id, user_id=user_id)
+    if email is None:
+        raise HTTPException(404, "This link doesn't lead anywhere")
+    return email
+
+
+@app.get("/stop/{user_id}/{letter_id}")
+def opt_out_details(letter_id: str, user_id: str = Depends(intake_workspace)) -> dict:
+    with connection() as conn:
+        email = _opted_out_address(conn, user_id, letter_id)
+        card = profiles.public_card(conn, user_id=user_id)
+        return {
+            "name": card["name"] if card else None,
+            "email": email,
+            "stopped": suppressions.includes(conn, user_id=user_id, email=email),
+        }
+
+
+@app.post("/stop/{user_id}/{letter_id}")
+def opt_out(letter_id: str, user_id: str = Depends(intake_workspace)) -> dict:
+    with transaction() as conn:
+        email = _opted_out_address(conn, user_id, letter_id)
+        suppressions.add(conn, user_id=user_id, email=email, reason="opt_out")
+    return {"email": email, "stopped": True}
 
 
 # ── profile ─────────────────────────────────────────────────────────────
@@ -878,7 +1036,8 @@ def list_approvals(status: str = "pending", user_id: str = Depends(get_current_u
     with connection() as conn:
         if status == "decided":
             return approvals.decided(conn, user_id=user_id, statuses=DECIDED_STATUSES, limit=30)
-        return approvals.waiting(conn, user_id=user_id, status=status)
+        waiting = approvals.waiting(conn, user_id=user_id, status=status)
+    return [letters.with_delivery(card) for card in waiting]
 
 
 class EditApprovalRequest(BaseModel):
@@ -910,9 +1069,8 @@ def edit_approval(
     so callers can patch just e.g. {"body": "..."}."""
     def act(conn: Conn) -> dict:
         _pending_approval(conn, approval_id, user_id)
-        return approvals.merge_payload(
-            conn, approval_id, user_id=user_id, changes=req.payload
-        )
+        approvals.merge_payload(conn, approval_id, user_id=user_id, changes=req.payload)
+        return letters.with_delivery(approvals.card(conn, approval_id, user_id=user_id))
 
     return once.do(act)
 
@@ -931,7 +1089,10 @@ def approve(
         nonlocal label
         approval = _pending_approval(conn, approval_id, user_id)
         label = approval_label(approval["action_type"])
-        return execute_approval(conn, approval)
+        try:
+            return execute_approval(conn, approval)
+        except Refused as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     try:
         return once.do(act, status_code=202)

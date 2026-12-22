@@ -12,7 +12,7 @@ import { TopBar } from "./top-bar";
  *  sidebar, and /intake is a public page shown to someone else's client --
  *  putting a sidebar full of the freelancer's pipeline on it would be
  *  absurd. */
-const BARE = ["/onboarding", "/signin", "/intake/"];
+const BARE = ["/onboarding", "/signin", "/intake/", "/stop/"];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();

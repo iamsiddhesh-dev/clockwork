@@ -52,6 +52,17 @@ class Settings(BaseSettings):
     # Unset means the endpoint refuses everything rather than running open.
     cron_secret: str | None = None
 
+    # Sending from the freelancer's Gmail (mailbox.py). All four, or the
+    # feature is off and approved messages are only recorded.
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+    # Encrypts Gmail tokens. Comma-separated to rotate: the first encrypts,
+    # any of them decrypts.
+    token_key: str | None = None
+    # Where the web app is served. Google sends people back to it, and the
+    # opt-out link in every letter points at it.
+    web_url: str | None = None
+
 
 def parse_origins(raw: str | None) -> list[str]:
     """`"https://a.app/, http://localhost:3000"` -> exact origins, no slashes.

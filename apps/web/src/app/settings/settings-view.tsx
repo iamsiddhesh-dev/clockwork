@@ -98,12 +98,15 @@ export function SettingsView({
   profile,
   account,
   dailyCapUsd,
+  children,
 }: {
   profile: Profile | null;
   /** Null when the API could not be reached -- not the same as having no
    *  account, so the card says so rather than showing blanks. */
   account: AccountRecord | null;
   dailyCapUsd: number;
+  /** More cards, between the intake link and the account. */
+  children?: React.ReactNode;
 }) {
   const { ambient, toggleAmbient, theme, toggleTheme } = useShell();
   const [copied, setCopied] = useState(false);
@@ -222,6 +225,8 @@ export function SettingsView({
           </p>
         )}
       </Card>
+
+      {children}
 
       <AccountCard account={account} />
     </>

@@ -13,8 +13,9 @@ import { COOKIE_OPTIONS, supabaseEnv } from "@/lib/supabase-server";
 // security.
 
 // Pages a signed-out visitor may see. /intake is the public lead-capture
-// form: the person filling it in is a stranger.
-const OPEN = ["/signin", "/auth/", "/intake/"];
+// form: the person filling it in is a stranger. /stop is the opt-out link in
+// a message a client got.
+const OPEN = ["/signin", "/auth/", "/intake/", "/stop/"];
 
 export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request });

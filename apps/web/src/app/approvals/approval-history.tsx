@@ -17,8 +17,8 @@ const OUTCOME: Record<string, { label: string; color: string }> = {
  *
  * The inbox only ever showed what is still waiting, so approving a card
  * made it disappear with nothing on screen saying it had been sent -- the
- * one moment a person most wants confirmation. "Sent" here means recorded
- * as sent on its conversation: email delivery is not wired up yet.
+ * one moment a person most wants confirmation. "Sent" without Gmail means
+ * recorded as sent on its conversation, and the line under it says so.
  */
 export function ApprovalHistory({ decided }: { decided: Approval[] }) {
   if (decided.length === 0) return null;
@@ -60,6 +60,8 @@ export function ApprovalHistory({ decided }: { decided: Approval[] }) {
                 >
                   {workflowOf(approval.action_type)}
                   {subject ? ` · ${subject}` : ""}
+                  {approval.delivered_via === "gmail" && " · by Gmail"}
+                  {approval.delivered_via === "stub" && " · recorded, you send it"}
                 </div>
               </div>
 
