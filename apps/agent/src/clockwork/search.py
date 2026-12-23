@@ -79,7 +79,7 @@ def search(user_id: str, query: str, *, limit_per_kind: int = PER_KIND) -> dict:
                 id=row["id"],
                 title=row.get("title") or "Untitled posting",
                 subtitle=row.get("author"),
-                href="/opportunities",
+                href=f"/leads/{row['id']}",
                 meta=f"fit {row['fit_score']}" if row.get("fit_score") is not None else row.get("status"),
             )
         )
@@ -91,7 +91,7 @@ def search(user_id: str, query: str, *, limit_per_kind: int = PER_KIND) -> dict:
                 id=row["id"],
                 title=row.get("contact_name") or "Unknown contact",
                 subtitle=row.get("contact_email"),
-                href=f"/threads/{row['id']}",
+                href=f"/clients/{row['id']}",
                 meta=row.get("channel"),
             )
         )
@@ -103,7 +103,7 @@ def search(user_id: str, query: str, *, limit_per_kind: int = PER_KIND) -> dict:
                 id=row["id"],
                 title=row.get("intent") or "Untitled deal",
                 subtitle=None,
-                href=f"/threads/{row['thread_id']}",
+                href=f"/clients/{row['thread_id']}",
                 meta=row.get("stage"),
             )
         )
@@ -123,7 +123,7 @@ def search(user_id: str, query: str, *, limit_per_kind: int = PER_KIND) -> dict:
                 id=row["thread_id"],
                 title=body[:90] + ("…" if len(body) > 90 else ""),
                 subtitle=f"{row['direction']} message",
-                href=f"/threads/{row['thread_id']}",
+                href=f"/clients/{row['thread_id']}",
             )
         )
 
@@ -147,7 +147,7 @@ def search(user_id: str, query: str, *, limit_per_kind: int = PER_KIND) -> dict:
                 id=row["id"],
                 title=outcome[:90] + ("…" if len(outcome) > 90 else "") or f"{row['trigger_type']} run",
                 subtitle=f"{row['trigger_type']} trigger",
-                href=f"/runs/{row['id']}",
+                href=f"/activity/{row['id']}",
                 meta=row.get("status"),
             )
         )

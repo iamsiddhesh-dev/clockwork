@@ -46,24 +46,6 @@
 .bare > * {
   width: 100%;
 }
-/* The other half of a page that is two screens until it is redrawn. */
-.parts {
-  display: flex;
-  gap: 4px;
-  margin: -14px 0 6px -12px;
-}
-.parts a {
-  padding: 8px 12px;
-  color: var(--sub);
-}
-.parts a:hover,
-.parts a[aria-current] {
-  color: var(--ink);
-}
-.parts a[aria-current] {
-  font-weight: 500;
-}
-
 @keyframes cw-pulse {
   50% {
     opacity: 0.3;

@@ -128,6 +128,55 @@ def dismiss(conn: Conn, opportunity_id: str, *, user_id: str) -> dict:
     )
 
 
+def restore(conn: Conn, opportunity_id: str, *, user_id: str) -> dict:
+    """Undo `dismiss`. What it was before follows from what is known about it."""
+    row = lock(conn, opportunity_id, user_id=user_id)
+    if row["status"] != "dismissed":
+        return row
+    return one(
+        conn,
+        """
+        update opportunity o set updated_at = now(), status = case
+            when o.deal_id is not null then 'converted'
+            when exists (select 1 from approval a where a.user_id = o.user_id
+                         and a.action_type = 'send_pitch' and a.status <> 'rejected'
+                         and a.payload->>'opportunity_id' = o.id::text) then 'pitched'
+            when o.fit_score is not null then 'scored'
+            else 'new'
+        end
+        where o.id = %(id)s and o.user_id = %(user_id)s returning *
+        """,
+        {"id": opportunity_id, "user_id": user_id},
+        what="opportunity", row_id=opportunity_id,
+    )
+
+
+def with_deal(conn: Conn, opportunity_id: str, *, user_id: str) -> dict | None:
+    return conn.execute(
+        """
+        select o.*, case when d.id is not null then
+            jsonb_build_object('thread_id', d.thread_id, 'stage', d.stage) end as deal
+        from opportunity o
+        left join deal d on d.id = o.deal_id and d.user_id = o.user_id
+        where o.id = %s and o.user_id = %s
+        """,
+        [opportunity_id, user_id],
+    ).fetchone()
+
+
+def worth_a_pitch(conn: Conn, *, user_id: str) -> int:
+    """Good fits nobody has written to, whose posting still stands."""
+    row = conn.execute(
+        """
+        select count(*) as n from opportunity where user_id = %s and status = 'scored'
+          and fit_score >= 70 and link_status not in ('closed', 'gone')
+        """,
+        [user_id],
+    ).fetchone()
+    assert row is not None
+    return row["n"]
+
+
 def thread_of(conn: Conn, opportunity_id: str, *, user_id: str) -> str | None:
     """The conversation an approved pitch opened."""
     row = conn.execute(

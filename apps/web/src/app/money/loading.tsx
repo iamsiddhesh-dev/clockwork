@@ -1,5 +1,5 @@
-import { PageSkeleton } from "@/components/page-skeleton";
+import { ListBones } from "@/components/bones";
 
 export default function Loading() {
-  return <PageSkeleton />;
+  return <ListBones />;
 }

@@ -109,7 +109,7 @@ export function ApprovalsView({
       {all.size === 0 && (
         <div className="empty">
           <p>Write a pitch from a lead, or answer a client, and it waits here for your yes.</p>
-          <Link className="btn" href="/opportunities">
+          <Link className="btn" href="/leads">
             See your leads
           </Link>
         </div>

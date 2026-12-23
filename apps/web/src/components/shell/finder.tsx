@@ -12,8 +12,6 @@ type Hit = { key: string; href: string; title: string; about: string };
 
 const PLACES: Hit[] = [
   ...PAGES.map((page) => ({ key: page.href, href: page.href, title: page.label, about: "Page" })),
-  { key: "deals", href: "/deals", title: "Deals", about: "Clients" },
-  { key: "workflows", href: "/workflows", title: "Workflows", about: "Activity" },
   { key: "intake", href: "/settings", title: "Intake link", about: "Settings" },
   { key: "gmail", href: "/settings", title: "Gmail", about: "Settings" },
   { key: "look", href: "/settings", title: "Light or dark", about: "Settings" },

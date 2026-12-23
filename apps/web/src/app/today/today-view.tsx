@@ -15,7 +15,8 @@ import { FirstDay } from "./first-day";
 /** How one thing that needs you reads, and where it is dealt with. */
 function needLine(need: Need, now: string) {
   const about = need.about ? `, ${need.about}` : "";
-  const talk = need.thread_id ? `/threads/${need.thread_id}` : "/threads";
+  const talk = need.thread_id ? `/clients/${need.thread_id}` : "/clients";
+  const owed = need.thread_id ? `/money/${need.thread_id}` : "/money";
   switch (need.kind) {
     case "letter":
       return {
@@ -37,11 +38,11 @@ function needLine(need: Need, now: string) {
       return {
         mark: "you" as LineMark,
         what: `${need.about ?? "An invoice"} is late, and no reminder is set`,
-        href: "/money",
+        href: owed,
         late: need.since ? `${howMany(daysLate(need.since, now), "day").toLowerCase()} late` : undefined,
       };
     case "to_invoice":
-      return { mark: "you" as LineMark, what: `Said yes, not invoiced yet${about}`, href: "/money" };
+      return { mark: "you" as LineMark, what: `Said yes, not invoiced yet${about}`, href: owed };
     case "mailbox":
       return {
         mark: "bad" as LineMark,
@@ -54,7 +55,7 @@ function needLine(need: Need, now: string) {
         mark: "bad" as LineMark,
         name: "The agent",
         what: `${howMany(need.count ?? 1, "job")} stopped after several tries`,
-        href: "/runs",
+        href: "/activity",
       };
   }
 }
@@ -168,12 +169,12 @@ export function TodayView({ today }: { today: Today }) {
                 : cleanText(w.label) || "At work"
             }
             when="Now"
-            href={w.kind === "sending" ? `/today/${w.id}` : `/runs/${w.id}`}
+            href={w.kind === "sending" ? `/today/${w.id}` : `/activity/${w.id}`}
             about={w.kind === "sending" ? w.id : w.thread_id}
           />
         ))}
         <Group title="Coming up">
-          <Link href="/runs">See what was done</Link>
+          <Link href="/activity">See what was done</Link>
         </Group>
         {upcoming.map((task) => (
           <Line
@@ -184,7 +185,7 @@ export function TodayView({ today }: { today: Today }) {
             what={`${CHECK_INS[task.kind] ?? "Check in"}${task.about ? `, ${task.about}` : ""}`}
             amount={amountText(task.amount, task.currency)}
             when={<When iso={task.due_at} now={now} />}
-            href={task.thread_id ? `/threads/${task.thread_id}` : null}
+            href={task.thread_id ? `/clients/${task.thread_id}` : null}
             about={task.thread_id}
           />
         ))}

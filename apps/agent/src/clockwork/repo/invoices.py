@@ -94,16 +94,47 @@ def mark_sent(conn: Conn, invoice_id: str, *, user_id: str) -> dict:
     )
 
 
-def mark_paid(conn: Conn, invoice_id: str, *, user_id: str) -> dict:
+def mark_paid(conn: Conn, invoice_id: str, *, user_id: str, before: dict) -> dict:
+    """`before` is what the mark changed, for `unmark_paid` to restore."""
     return one(
         conn,
         """
-        update invoice set status = 'paid', paid_at = now(), updated_at = now()
+        update invoice
+        set status = 'paid', paid_at = now(), before_paid = %(before)s, updated_at = now()
+        where id = %(id)s and user_id = %(user_id)s returning *
+        """,
+        {"id": invoice_id, "user_id": user_id, "before": Jsonb(before)},
+        what="invoice", row_id=invoice_id,
+    )
+
+
+def unmark_paid(conn: Conn, invoice_id: str, *, user_id: str) -> dict:
+    return one(
+        conn,
+        """
+        update invoice
+        set status = 'sent', paid_at = null, before_paid = null, updated_at = now()
         where id = %(id)s and user_id = %(user_id)s returning *
         """,
         {"id": invoice_id, "user_id": user_id},
         what="invoice", row_id=invoice_id,
     )
+
+
+def any_paid(conn: Conn, deal_id: str, *, user_id: str) -> bool:
+    row = conn.execute(
+        "select 1 as found from invoice where deal_id = %s and user_id = %s and status = 'paid' limit 1",
+        [deal_id, user_id],
+    ).fetchone()
+    return row is not None
+
+
+def settled_or_not(conn: Conn, invoice_id: str, *, user_id: str) -> dict | None:
+    """The invoice, once nobody is changing it: waits out a payment being
+    marked or taken back."""
+    return conn.execute(
+        "select * from invoice where id = %s and user_id = %s for share", [invoice_id, user_id]
+    ).fetchone()
 
 
 def record_chase(conn: Conn, invoice_id: str, *, user_id: str) -> None:

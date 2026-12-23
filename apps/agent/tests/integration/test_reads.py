@@ -362,6 +362,7 @@ class OpportunityRouteTest(ReadTest):
                 "total": 4,
                 "scored": 1,
                 "to_score": 0,  # no profile to score against
+                "worth": 0,  # nothing scores well enough to write to
                 "by_source": {hn: 2, sources["remotive"]: 1, sources["remoteok"]: 0},
             },
         )

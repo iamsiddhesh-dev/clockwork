@@ -83,12 +83,6 @@ export const TASK_LABELS: Record<string, string> = {
   invoice_chase: "Payment check",
 };
 
-export const CHANNEL_LABELS: Record<string, string> = {
-  outbound_pitch: "Started from your pitch",
-  intake_form: "Came in through your intake form",
-  email: "Email",
-};
-
 // Hyphens included as the model sometimes writes them: plain, non-breaking
 // and figure dashes all show up in its output.
 const DASH = "[-\\u2010\\u2011\\u2012\\u2013]";

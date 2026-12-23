@@ -220,16 +220,44 @@ def mark_rejected(conn: Conn, approval_id: str, *, user_id: str) -> None:
     )
 
 
-def reject_pending_chases(conn: Conn, *, user_id: str, invoice_id: str) -> None:
-    """Take back every payment reminder nobody has carried out yet."""
-    conn.execute(
+def chase_jobs(conn: Conn, *, user_id: str, invoice_id: str) -> list[str]:
+    """The jobs waiting to carry out a held reminder on this invoice."""
+    rows = conn.execute(
         """
-        update approval
-        set status = 'rejected', decided_at = now(), held_until = null, held_job = null
-        where user_id = %s and action_type = 'send_payment_chase' and status in ('pending', 'held')
+        select held_job from approval
+        where user_id = %s and action_type = 'send_payment_chase' and status = 'held'
           and payload->>'invoice_id' = %s
         """,
         [user_id, invoice_id],
+    ).fetchall()
+    return [str(row["held_job"]) for row in rows]
+
+
+def reject_pending_chases(conn: Conn, *, user_id: str, invoice_id: str) -> list[dict]:
+    """Take back every payment reminder nobody has carried out yet. Returns
+    each with the job that was holding it, if one was."""
+    return conn.execute(
+        """
+        with live as (
+            select id, held_job from approval
+            where user_id = %(user_id)s and action_type = 'send_payment_chase'
+              and status in ('pending', 'held') and payload->>'invoice_id' = %(invoice_id)s
+            order by created_at, id
+            for update
+        )
+        update approval a
+        set status = 'rejected', decided_at = now(), held_until = null, held_job = null
+        from live where a.id = live.id and a.user_id = %(user_id)s
+        returning a.id, a.action_type, live.held_job
+        """,
+        {"user_id": user_id, "invoice_id": invoice_id},
+    ).fetchall()
+
+
+def lock_many(conn: Conn, ids: list[str], *, user_id: str) -> None:
+    conn.execute(
+        "select 1 from approval where user_id = %s and id = any(%s::uuid[]) order by id for update",
+        [user_id, ids],
     )
 
 

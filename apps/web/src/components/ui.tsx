@@ -1,22 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
 import { ApiDownRetry } from "./api-down-retry";
 
-/** Money is rendered from stored numbers, never re-derived in the UI --
- *  the backend computes every total in code precisely so the two can't
- *  disagree. This only formats. */
-export function money(amount: number, currency = "USD"): string {
-  return `${currency} ${amount.toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
-export function compactMoney(amount: number, currency = "USD"): string {
-  return `${currency === "USD" ? "$" : `${currency} `}${amount.toLocaleString("en-US", {
-    maximumFractionDigits: 0,
-  })}`;
-}
-
 export function Card({
   children,
   pad = 22,
@@ -160,15 +144,6 @@ export function ApiDown({ what }: { what: string }) {
   );
 }
 
-/** A status word in the design's uppercase mono, coloured by meaning. */
-export function Status({ tone, children }: { tone: keyof typeof TONES; children: ReactNode }) {
-  return (
-    <span className="cw-status" style={{ color: TONES[tone] }}>
-      {children}
-    </span>
-  );
-}
-
 export const TONES = {
   ok: "var(--ok)",
   warn: "var(--warn)",
@@ -179,12 +154,3 @@ export const TONES = {
   dim: "var(--dim)",
   ink: "var(--ink)",
 } as const;
-
-export function Dot({ tone, live }: { tone: keyof typeof TONES; live?: boolean }) {
-  return (
-    <span
-      className={`cw-dot ${live ? "cw-dot-live" : ""}`}
-      style={{ background: TONES[tone] }}
-    />
-  );
-}

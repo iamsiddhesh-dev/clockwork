@@ -27,8 +27,8 @@ export function Line({ id, mark, name, what, amount, when, late, href, about }: 
       <i className={`mark ${mark}`} />
       <strong>{name}</strong>
       <span className="what">{what}</span>
-      <span className="amount">{amount}</span>
-      <span className={late ? "when late" : "when"}>{when}</span>
+      <span className={late ? "amount late" : "amount"}>{amount}</span>
+      <span className="when">{when}</span>
       <i className="go" />
     </>
   );

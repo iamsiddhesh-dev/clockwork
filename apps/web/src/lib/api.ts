@@ -268,6 +268,8 @@ export type OpportunityStats = {
   scored: number;
   /** Unscored postings that scoring would send to the model. */
   to_score: number;
+  /** Good fits nobody has written to. */
+  worth: number;
   by_source: Record<string, number>;
 };
 
@@ -376,6 +378,93 @@ export type AccountRecord = {
   anonymous: boolean;
   created_at: string;
   last_seen_at: string;
+};
+
+/** Where a client stands (apps/agent's clients.py). */
+export type ClientState =
+  | "undelivered"
+  | "letter"
+  | "spam"
+  | "sending"
+  | "writing"
+  | "answer"
+  | "late"
+  | "to_invoice"
+  | "owing"
+  | "paid"
+  | "lost"
+  | "quoted"
+  | "waiting"
+  | "new";
+
+export type ClientRow = {
+  /** The conversation's id. */
+  id: string;
+  name: string | null;
+  state: ClientState;
+  action_type: string | null;
+  /** Reminders already sent, for a reminder that waits. */
+  count: number | null;
+  /** The invoice's number, or what the work is. */
+  about: string | null;
+  amount: number | null;
+  currency: string | null;
+  due_at: string | null;
+  at: string;
+};
+
+export type MoneyRow = {
+  kind: "invoice" | "quote";
+  id: string;
+  thread_id: string;
+  name: string | null;
+  number: string | null;
+  about: string | null;
+  amount: number;
+  currency: string;
+  status: "draft" | "sent" | "paid" | "accepted" | "expired";
+  due_at: string | null;
+  paid_at: string | null;
+  chase_count: number;
+  at: string;
+  /** The letter about it that is waiting or on its way, if there is one. */
+  letter_status: Approval["status"] | null;
+  letter_action: string | null;
+};
+
+export type ClientPage = {
+  now: string;
+  client: ClientRow;
+  thread: Thread;
+  messages: Message[];
+  deal: Deal | null;
+  letter: Letter | null;
+  money: MoneyRow[];
+  can_quote: boolean;
+  /** The next thing that will happen by itself. */
+  check: { kind: string; due_at: string } | null;
+};
+
+export type ActivityRow = {
+  id: string;
+  status: AgentRun["status"];
+  trigger_type: AgentRun["trigger_type"];
+  started_at: string;
+  outcome: string | null;
+  error: string | null;
+  cost_usd: number;
+  job_kind: string | null;
+  name: string | null;
+  thread_id: string | null;
+  opportunity_id: string | null;
+};
+
+export type Activity = {
+  now: string;
+  rows: ActivityRow[];
+  total: number;
+  /** Started in the last day. */
+  recent: number;
 };
 
 /** A mark on the clock across the top. */
@@ -788,12 +877,6 @@ export const api = {
   editApproval: (token: string, id: string, payload: Record<string, unknown>) =>
     write<Approval>(`/approvals/${id}`, token, "PATCH", { payload }),
 
-  listThreads: (token: string, page?: PageQuery) =>
-    apiPage<Thread>(`/threads${pageQuery(page)}`, token, { cache: "no-store" }),
-  getThread: (token: string, id: string) =>
-    apiFetch<{ thread: Thread; messages: Message[]; deal: Deal | null }>(`/threads/${id}`, token, {
-      cache: "no-store",
-    }),
   /** The conversation has been read up to this message. */
   markRead: (token: string, threadId: string, messageId: string) =>
     apiFetch<void>(`/threads/${threadId}/read`, token, {
@@ -836,23 +919,34 @@ export const api = {
   removeSuppression: (token: string, id: string) =>
     write<{ removed: boolean }>(`/suppressions/${id}`, token, "DELETE"),
 
+  listClients: (token: string) =>
+    apiFetch<{ now: string; rows: ClientRow[] }>(`/clients`, token, { cache: "no-store" }),
+  getClient: (token: string, threadId: string) =>
+    apiFetch<ClientPage>(`/clients/${threadId}`, token, { cache: "no-store" }),
+  money: (token: string) =>
+    apiFetch<{ now: string; rows: MoneyRow[] }>(`/money`, token, { cache: "no-store" }),
+  activity: (token: string, page?: PageQuery) =>
+    apiFetch<Activity>(`/activity${pageQuery(page)}`, token, { cache: "no-store" }),
+  getActivity: (token: string, runId: string) =>
+    apiFetch<ActivityRow>(`/activity/${runId}`, token, { cache: "no-store" }),
+  getOpportunity: (token: string, id: string) =>
+    apiFetch<{ opportunity: Opportunity; letter: Letter | null }>(`/opportunities/${id}`, token, {
+      cache: "no-store",
+    }),
+  restoreOpportunity: (token: string, id: string) =>
+    write<Opportunity>(`/opportunities/${id}/restore`, token),
+
   search: (token: string, q: string) =>
     apiFetch<SearchResult>(`/search?q=${encodeURIComponent(q)}`, token, { cache: "no-store" }),
 
   summary: (token: string) =>
     apiFetch<Summary>(`/summary`, token, { cache: "no-store" }),
   today: (token: string) => apiFetch<Today>(`/today`, token, { cache: "no-store" }),
-  overview: (token: string) =>
-    apiFetch<Overview>(`/overview`, token, { cache: "no-store" }),
 
-  listDeals: (token: string, page?: PageQuery) =>
-    apiPage<Deal>(`/deals${pageQuery(page)}`, token, { cache: "no-store" }),
   /** Prices the deal in the background; the run's result is a QuoteReport. */
   quoteDeal: (token: string, dealId: string) =>
     write<Accepted>(`/deals/${dealId}/quote`, token),
 
-  listQuotes: (token: string) =>
-    apiFetch<Quote[]>(`/quotes`, token, { cache: "no-store" }),
   /** Human-only: the agent has no tool for these three. */
   acceptQuote: (token: string, id: string) =>
     write<Quote>(`/quotes/${id}/accepted`, token),
@@ -864,10 +958,12 @@ export const api = {
       token,
     ),
 
-  listInvoices: (token: string) =>
-    apiFetch<Invoice[]>(`/invoices`, token, { cache: "no-store" }),
   markInvoicePaid: (token: string, id: string) =>
     write<Invoice>(`/invoices/${id}/paid`, token),
+  /** Takes back the mark made at `paidAt`. A reminder it turned down waits for
+   *  a yes again. */
+  undoInvoicePaid: (token: string, id: string, paidAt: string) =>
+    write<Invoice>(`/invoices/${id}/paid/undo`, token, "POST", { paid_at: paidAt }),
   /** Drafts the next reminder in the background. */
   chaseInvoice: (token: string, id: string) =>
     write<Accepted>(`/invoices/${id}/chase`, token),
@@ -905,10 +1001,6 @@ export const api = {
   saveProfile: (token: string, profile: Omit<Profile, "id" | "user_id">) =>
     write<Profile>(`/profile`, token, "PUT", profile),
 
-  listRuns: (token: string, page?: PageQuery) =>
-    apiPage<AgentRun>(`/runs${pageQuery({ limit: 20, ...page })}`, token, {
-      cache: "no-store",
-    }),
   getRun: (token: string, id: string) =>
     apiFetch<AgentRun>(`/runs/${id}`, token, { cache: "no-store" }),
 
