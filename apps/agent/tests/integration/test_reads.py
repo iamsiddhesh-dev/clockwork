@@ -121,6 +121,8 @@ class DashboardTest(ReadTest):
             {
                 "pending_approvals": 0, "running": False, "spent_today_usd": 0,
                 "daily_cap_usd": 5.0, "next_task": None, "pending_tasks": 0, "owner": False,
+                "sending": 0, "unread": 0, "late": 0, "failed": 0, "moments": [],
+                "name": None, "mailbox": None, "demo": False,
             },
         )
 
@@ -251,7 +253,7 @@ class ListTest(ReadTest):
         self.assertEqual(
             set(rest.json()[0]),
             {"id", "user_id", "contact_name", "contact_email", "channel", "status",
-             "last_message_at", "created_at", "spam_reason"},
+             "last_message_at", "created_at", "spam_reason", "read_at", "unread"},
         )
 
     def test_a_page_past_the_end_is_empty_but_keeps_the_total(self):
@@ -312,13 +314,15 @@ class ListTest(ReadTest):
         rejected = card("rejected", decided_at=ago(days=2))
         executed = card("executed", decided_at=ago(days=1))
         undated = card("failed")
+        leaving = card("approved", decided_at=ago(days=1))
         self.approval(self.other, "send_email")
 
         self.assertEqual(self.ids(self.get("/approvals")), [early, late])
         self.assertEqual(
             self.ids(self.get("/approvals?status=decided")), [executed, rejected, undated]
         )
-        self.assertEqual(self.ids(self.get("/approvals?status=rejected")), [rejected])
+        self.assertEqual(self.ids(self.get("/approvals?status=sending")), [leaving])
+        self.assertEqual(self.call("GET", "/approvals?status=nope").status_code, 400)
 
 
 class OpportunityRouteTest(ReadTest):

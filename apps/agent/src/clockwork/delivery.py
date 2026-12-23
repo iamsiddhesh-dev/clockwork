@@ -1,7 +1,7 @@
 """Delivering what a person approved.
 
-Approving a card writes a letter to the outbox, in the same transaction as
-everything else the approval does (executor.py), and queues a
+Carrying out an approval writes a letter to the outbox, in the same transaction
+as everything else it does (executor.py), and queues a
 `deliver_letter` job. This is that job. How the letter goes was fixed when it
 was approved (letters.py):
 

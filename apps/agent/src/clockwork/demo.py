@@ -79,6 +79,7 @@ PROFILE: dict[str, Any] = {
 THREADS: list[dict[str, Any]] = [
     {
         "key": "whitecliff",
+        "read_days_ago": 6.0,  # before the last answer, so that one is unread
         "contact_name": "Priya Shah",
         "contact_email": "priya@whitecliff.example",
         "intent": "Stripe subscription billing migration",
@@ -117,6 +118,7 @@ THREADS: list[dict[str, Any]] = [
     },
     {
         "key": "halden",
+        "read_days_ago": 33.0,
         "contact_name": "Morgan Lee",
         "contact_email": "morgan@halden.example",
         "intent": "Billing audit and dunning rebuild",
@@ -159,6 +161,7 @@ THREADS: list[dict[str, Any]] = [
     },
     {
         "key": "nordlys",
+        "read_days_ago": 63.0,
         "contact_name": "Jonas Berg",
         "contact_email": "jonas@nordlys.example",
         "intent": "Checkout rebuild and retry logic",
@@ -323,6 +326,7 @@ def _seed(conn: Conn, user_id: str) -> None:
             contact_email=spec["contact_email"],
             channel=DEMO_CHANNEL,
             last_message_at=ago(spec["messages"][-1][1]),
+            read_at=ago(spec["read_days_ago"]),
         )
 
         for direction, days, body in spec["messages"]:
@@ -330,6 +334,7 @@ def _seed(conn: Conn, user_id: str) -> None:
                 conn, "message",
                 thread_id=thread_id, user_id=user_id, direction=direction, body=body,
                 sent_at=ago(days),
+                created_at=ago(days),
             )
 
         deal_id = add(

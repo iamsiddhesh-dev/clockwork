@@ -290,11 +290,45 @@ class ScheduleTest(InboxTest):
             "and status = 'dead'", [self.me])
         self.assertTrue(self.is_work())
 
+    def check_now(self) -> str:
+        res = self.post("/mailbox/check")
+        self.assertEqual(res.status_code, 202, res.text)
+        return res.json()["run_id"]
+
+    def outcome(self, run: str) -> str:
+        with agent_model(says("Noted.")):
+            self.drain()
+        return self.run_of(run)["outcome"]
+
     def test_check_now_queues_one_someone_is_waiting_for(self):
-        for _ in range(2):
-            self.assertEqual(self.post("/mailbox/check").status_code, 200)
+        self.assertEqual(len({self.check_now() for _ in range(2)}), 1)
         [job] = self.rows("job", user_id=self.me, kind="check_mail", status="queued")
         self.assertEqual(job["priority"], jobs.SOMEONE_IS_WAITING)
+
+    def test_check_now_says_what_it_found(self):
+        self.assertEqual(self.outcome(self.check_now()), "Nothing new")
+        self.google.receive(self.on)
+        self.assertEqual(self.outcome(self.check_now()), "1 new")
+        box = self.call("GET", "/mailbox").json()["mailbox"]
+        self.assertEqual((box["last_reply_from"], box["last_letter_to"]), ("Dana", "Dana"))
+        self.assertIsNotNone(box["last_letter_at"])
+
+    def test_check_now_takes_the_place_of_one_waiting_its_turn(self):
+        """Were the scheduled one to go first, it would take the reply and the
+        one being watched would say there was none."""
+        self.due()
+        with as_service(), connection() as conn:
+            jobs.promote_mail_checks(conn)
+        self.google.receive(self.on)
+        run = self.check_now()
+        self.assertEqual(len(self.rows("job", user_id=self.me, kind="check_mail", status="queued")), 1)
+        self.assertEqual(self.outcome(run), "1 new")
+
+    def test_check_now_without_a_mailbox_says_so(self):
+        self.db.execute("update mailbox set status = 'lapsed' where user_id = %s", [self.me])
+        self.assertIn("reconnecting", self.post("/mailbox/check").json()["detail"])
+        self.db.execute("delete from mailbox where user_id = %s", [self.me])
+        self.assertEqual(self.post("/mailbox/check").status_code, 409)
 
     def test_reconnecting_another_address_forgets_the_cursor(self):
         self.db.execute("update mailbox set history_id = '7' where user_id = %s", [self.me])

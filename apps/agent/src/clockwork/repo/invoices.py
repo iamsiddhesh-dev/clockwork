@@ -71,6 +71,17 @@ def void_draft(conn: Conn, invoice_id: str, *, user_id: str) -> None:
     )
 
 
+def reopen_draft(conn: Conn, invoice_id: str, *, user_id: str) -> None:
+    """Undo `void_draft`."""
+    conn.execute(
+        """
+        update invoice set status = 'draft', updated_at = now()
+        where id = %s and user_id = %s and status = 'void'
+        """,
+        [invoice_id, user_id],
+    )
+
+
 def mark_sent(conn: Conn, invoice_id: str, *, user_id: str) -> dict:
     return one(
         conn,

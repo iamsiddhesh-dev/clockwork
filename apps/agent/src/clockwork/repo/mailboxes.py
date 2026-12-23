@@ -19,8 +19,26 @@ _COUNTED = """
 
 def get(conn: Conn, *, user_id: str) -> dict | None:
     return conn.execute(
-        f"select {SHOWN}, (select count(*) {_COUNTED}) as sent_today "
-        "from mailbox where user_id = %(user_id)s",
+        f"""
+        select {SHOWN}, (select count(*) {_COUNTED}) as sent_today,
+               reply.at as last_reply_at, reply.name as last_reply_from,
+               letter.at as last_letter_at, letter.name as last_letter_to
+        from mailbox
+        left join lateral (
+            select m.sent_at as at, coalesce(t.contact_name, m.sender) as name
+            from message m join thread t on t.id = m.thread_id and t.user_id = m.user_id
+            where m.user_id = %(user_id)s and m.gmail_message_id is not null
+            order by m.sent_at desc limit 1
+        ) reply on true
+        left join lateral (
+            select o.sent_at as at, coalesce(t.contact_name, o.to_email) as name
+            from outbox o left join message m on m.id = o.message_id and m.user_id = o.user_id
+            left join thread t on t.id = m.thread_id and t.user_id = o.user_id
+            where o.user_id = %(user_id)s and o.status = 'sent' and o.transport = 'gmail'
+            order by o.sent_at desc limit 1
+        ) letter on true
+        where mailbox.user_id = %(user_id)s
+        """,
         {"user_id": user_id},
     ).fetchone()
 
@@ -71,21 +89,9 @@ def checked(conn: Conn, *, user_id: str, refresh_token: str, history_id: str) ->
     )
 
 
-def queue_check(conn: Conn, *, user_id: str, priority: int) -> None:
-    """A check now, unless one is already on its way. Hold `lock` first."""
-    conn.execute(
-        """
-        with wanted as (
-            update mailbox set check_queued_at = now()
-            where user_id = %(user_id)s and status = 'connected' and not exists (
-                select 1 from job where user_id = %(user_id)s and kind = 'check_mail'
-                  and status in ('queued', 'leased'))
-            returning user_id
-        )
-        insert into job (user_id, kind, priority) select user_id, 'check_mail', %(priority)s from wanted
-        """,
-        {"user_id": user_id, "priority": priority},
-    )
+def check_queued(conn: Conn, *, user_id: str) -> None:
+    """One is on its way, so the schedule need not queue another."""
+    conn.execute("update mailbox set check_queued_at = now() where user_id = %s", [user_id])
 
 
 def mark_lapsed(conn: Conn, *, user_id: str, refresh_token: str) -> None:

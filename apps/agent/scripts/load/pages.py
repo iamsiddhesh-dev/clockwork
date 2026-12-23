@@ -1,6 +1,6 @@
 """How fast the web app's pages are, from the repository root:
 
-    python apps/agent/scripts/load/pages.py [--runs 3] [--only overview]
+    python apps/agent/scripts/load/pages.py [--runs 3] [--only today approvals]
 
 A production build of the web app against compose.load.yaml's api, signed in
 with a token from fake.py, over a workspace holding the demo's rows. No real
@@ -37,7 +37,7 @@ ROOT = Path(__file__).resolve().parents[4]
 WEB = ROOT / "apps" / "web"
 LIGHTHOUSE = "lighthouse@12"
 PAGES = [
-    "/onboarding", "/overview", "/opportunities", "/approvals", "/threads",
+    "/onboarding", "/today", "/today/{letter}", "/opportunities", "/approvals", "/threads",
     "/threads/{thread}", "/money", "/runs", "/workflows", "/settings",
 ]
 #: Publishes what the browser and the web server have to reach.
@@ -78,9 +78,9 @@ def wait_for(url: str) -> None:
     sys.exit(f"{url} never answered")
 
 
-def start_api(compose: list[str]) -> tuple[dict, dict, str]:
+def start_api(compose: list[str]) -> tuple[dict, dict, str, str]:
     """The stack with a seeded workspace and an empty one, each as
-    `{user_id, token}`, and a thread of the first."""
+    `{user_id, token}`, and a thread and a waiting letter of the first."""
     run(*compose, "down", "-v", "--remove-orphans", cwd=ROOT)
     run(*compose, "up", "-d", "--build", "api", cwd=ROOT)
     wait_for("http://localhost:8000/health")
@@ -94,10 +94,17 @@ def start_api(compose: list[str]) -> tuple[dict, dict, str]:
     psql(f"insert into account (id) values ('{user}'), ('{new}')")
     run(*compose, "exec", "-T", "api", "python", "scripts/seed_demo.py", "--account", user, cwd=ROOT)
     thread = psql(f"select id from thread where user_id = '{user}' order by created_at limit 1")
+    # insert says "INSERT 0 1" after the id
+    letter = psql(
+        "insert into approval (user_id, action_type, risk, payload, rationale) values "
+        f"('{user}', 'send_reply', 'medium', jsonb_build_object('thread_id', '{thread}', 'body', "
+        "'Hi,\n\nThanks for writing. Monday works for me.\n\nMaya'), 'They asked for a date.') "
+        "returning id"
+    ).split()[0]
     workspaces = [{"user_id": each, "threads": []} for each in (user, new)]
     call("http://localhost:9000/targets", workspaces, "PUT")
     seeded, empty = json.loads(call("http://localhost:9000/targets"))
-    return seeded, empty, thread
+    return seeded, empty, thread, letter
 
 
 def session_cookie(workspace: dict) -> str:
@@ -179,7 +186,7 @@ def median(values: list[float | None], places: int) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=int, default=3, help="lighthouse runs a page")
-    parser.add_argument("--only", help="only pages whose path holds this")
+    parser.add_argument("--only", nargs="+", help="only pages whose path holds one of these")
     args = parser.parse_args()
     work = Path(tempfile.mkdtemp(prefix="clockwork-pages-"))
     ports = work / "ports.yaml"
@@ -187,7 +194,7 @@ def main() -> None:
     compose = ["docker", "compose", "-f", "compose.load.yaml", "-f", str(ports)]
     env = os.environ | WEB_ENV
 
-    seeded, empty, thread = start_api(compose)
+    seeded, empty, thread, letter = start_api(compose)
     npm = shutil.which("npm")
     run(npm, "run", "build", cwd=WEB, env=env)
     # next itself, not `npm start`: on Windows ending npm leaves the server running
@@ -201,9 +208,9 @@ def main() -> None:
         print("| page | first byte ms | document ms | score | fcp s | lcp s | tbt ms | cls | js kB |")
         print("|---|---|---|---|---|---|---|---|---|", flush=True)
         for page in PAGES:
-            if args.only and args.only not in page:
+            if args.only and not any(part in page for part in args.only):
                 continue
-            path = page.format(thread=thread)
+            path = page.format(thread=thread, letter=letter)
             # setting up is only shown to a workspace that has no profile
             cookie = session_cookie(empty if page == "/onboarding" else seeded)
             headers.write_text(json.dumps({"Cookie": cookie}))

@@ -101,7 +101,7 @@ class InvoicePaidTest(DatabaseTest):
             _, invoice, task, chase = self.overdue()
             paid, approved = self.at_once(
                 lambda i=invoice: self.post(f"/invoices/{i}/paid").status_code,
-                lambda c=chase: self.post(f"/approvals/{c}/approve").status_code,
+                lambda c=chase: self.say_yes(c).status_code,
             )
             self.assertEqual(paid, 200)
             self.assertIn(approved, (202, 409))

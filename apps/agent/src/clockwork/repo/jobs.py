@@ -37,17 +37,23 @@ def enqueue(
     priority: int = 100,
     max_attempts: int = 5,
     idempotency_key: str | None = None,
+    run_in_seconds: float = 0,
 ) -> str | None:
-    """Queue a job to run now. With a key, a second enqueue of the same key
-    in this workspace queues nothing and returns None."""
+    """Queue a job to run now, or no sooner than `run_in_seconds` from now.
+    With a key, a second enqueue of the same key in this workspace queues
+    nothing and returns None."""
     row = conn.execute(
         """
-        insert into job (user_id, kind, payload, priority, max_attempts, idempotency_key)
-        values (%s, %s, %s, %s, %s, %s)
+        insert into job
+            (user_id, kind, payload, priority, max_attempts, idempotency_key, run_after)
+        values (%s, %s, %s, %s, %s, %s, now() + make_interval(secs => %s))
         on conflict (user_id, idempotency_key) do nothing
         returning id
         """,
-        [user_id, kind, Jsonb(payload or {}), priority, max_attempts, idempotency_key],
+        [
+            user_id, kind, Jsonb(payload or {}), priority, max_attempts, idempotency_key,
+            run_in_seconds,
+        ],
     ).fetchone()
     return row["id"] if row else None
 
@@ -130,6 +136,35 @@ def hold(conn: Conn, job_id: str, *, user_id: str, fence: int) -> bool:
         [job_id, user_id, fence],
     ).fetchone()
     return row is not None
+
+
+def lock(conn: Conn, job_id: str, *, user_id: str) -> None:
+    """Hold the job, if there still is one, until the transaction ends: no
+    worker can lease it, and one that has it cannot get past `hold`."""
+    conn.execute(
+        "select 1 from job where id = %s and user_id = %s for update", [job_id, user_id]
+    )
+
+
+def call_off(conn: Conn, job_id: str, *, user_id: str) -> None:
+    """Forget a job no longer wanted."""
+    conn.execute("delete from job where id = %s and user_id = %s", [job_id, user_id])
+
+
+def call_off_waiting(conn: Conn, *, user_id: str, kind: str) -> None:
+    """Forget the jobs of this kind that no run is following and no worker has
+    begun, passing over one being leased right now."""
+    conn.execute(
+        """
+        delete from job where id in (
+            select id from job
+            where user_id = %(user_id)s and kind = %(kind)s and status = 'queued'
+              and not payload ? 'run_id'
+            for update skip locked
+        ) and user_id = %(user_id)s
+        """,
+        {"user_id": user_id, "kind": kind},
+    )
 
 
 def succeed(conn: Conn, job_id: str, *, user_id: str, fence: int) -> bool:

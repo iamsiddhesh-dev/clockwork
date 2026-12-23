@@ -5,6 +5,7 @@ from datetime import datetime
 from ..context import note_email
 from ..db import Conn
 from . import one, page
+from .today import UNREAD
 
 
 def create(
@@ -212,4 +213,19 @@ def latest_first(conn: Conn, *, user_id: str, limit: int, offset: int) -> tuple[
         params={"user_id": user_id},
         limit=limit,
         offset=offset,
+        columns=f"*, {UNREAD.format(t='thread')} as unread",
+    )
+
+
+def mark_read(conn: Conn, thread_id: str, *, user_id: str, message_id: str) -> None:
+    """Everything up to this message has been shown. Never moves back, so two
+    tabs cannot make a read conversation unread."""
+    conn.execute(
+        """
+        update thread t set read_at = greatest(t.read_at, m.created_at)
+        from message m
+        where t.id = %(id)s and t.user_id = %(user_id)s and m.id = %(message_id)s
+          and m.thread_id = t.id and m.user_id = t.user_id
+        """,
+        {"id": thread_id, "user_id": user_id, "message_id": message_id},
     )

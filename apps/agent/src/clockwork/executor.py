@@ -1,14 +1,14 @@
 """Carries out what a person approved.
 
 An approval-gated tool only ever queues an `approval` row -- it never
-performs the side effect itself. Once a human approves it (via the API),
-this module does.
+performs the side effect itself. Once a human has approved it and the hold is
+over (decisions.py), this module does.
 
 Everything an approval changes happens in one transaction: the message, the
 quote or invoice, the deal, the next check-in, the approval's own status, the
 run that records it, and a letter in the outbox with the job that will
-deliver it. If any step fails none of it happened and the approval is still
-`pending`, so the same click can simply be tried again.
+deliver it. If any step fails none of it happened and the card goes back to
+waiting for a decision.
 
 The approval is then `approved`, and becomes `executed` once its letter is
 delivered (delivery.py), or `failed` if it could not be. This is the only
@@ -21,16 +21,9 @@ from . import letters
 from .clock import now as clock_now
 from .db import Conn
 from .repo import approvals, deals, invoices, opportunities, outbox, quotes, runs, threads
-from .runs import queue_run, record_step
+from .runs import hand_on, record_step
 from .tools.money import INVOICE_CHASE_INTERVAL_DAYS, QUOTE_CHASE_DAYS
 from .tools.scheduling import write_task
-
-
-class NotPending(Exception):
-    """Someone already decided on this approval."""
-
-    def __init__(self, status: str):
-        super().__init__(f"approval is {status}, not pending")
 
 
 def _execute_send_email(conn: Conn, approval: dict) -> dict:
@@ -259,12 +252,12 @@ def _executed_line(action_type: str, result: dict) -> str:
     }.get(action_type, "done")
 
 
-def execute_approval(conn: Conn, approval: dict) -> dict:
-    """Do what a pending approval says, in the caller's transaction, which
-    holds a lock on it. Any error must undo the whole transaction.
+def execute_approval(conn: Conn, approval: dict, *, run_id: str) -> dict:
+    """Do what a held approval says, in the caller's transaction, which holds
+    a lock on it. Any error must undo the whole transaction.
 
-    Returns the approval's new status, what changed, and the run that records
-    the decision. It stays open until the letter is delivered.
+    `run_id` is the run that records the decision. It is handed on to the job
+    that delivers the letter, and ends with that.
     """
     user_id, approval_id, action = approval["user_id"], approval["id"], approval["action_type"]
     executor = EXECUTORS.get(action)
@@ -278,7 +271,6 @@ def execute_approval(conn: Conn, approval: dict) -> dict:
     if result.get("skipped"):
         status = "executed"
         approvals.mark_executed(conn, approval_id, user_id=user_id)
-        run_id = runs.start(conn, user_id=user_id, trigger_type="manual", trigger_ref=approval_id)
     else:
         status = "approved"
         approvals.mark_approved(conn, approval_id, user_id=user_id)
@@ -286,12 +278,16 @@ def execute_approval(conn: Conn, approval: dict) -> dict:
             conn, user_id=user_id, approval_id=approval_id, message_id=result["message_id"],
             transport=route.transport, to_email=route.to_email, subject=route.subject,
         )
-        run_id = queue_run(
-            conn, user_id=user_id, kind="deliver_letter", label=outcome, trigger_ref=approval_id,
+        runs.say(conn, run_id, user_id=user_id, outcome=outcome)
+        hand_on(
+            conn, run_id, user_id=user_id, kind="deliver_letter",
             payload={"letter_id": letter_id}, idempotency_key=f"deliver:{approval_id}",
         )
-    # A run of its own, so the decision shows up in Runs and on the Overview.
-    record_step(conn, run_id, user_id=user_id, seq=1, text=outcome, tool=action, payload={"result": result})
-    if result.get("skipped"):
-        runs.complete(conn, run_id, user_id=user_id, outcome=outcome)
-    return {"status": status, "run_id": run_id, "result": result}
+    record_step(
+        conn, run_id, user_id=user_id, seq=1, text=outcome, tool=action,
+        payload={"result": result},
+    )
+    return {
+        "approval_status": status, "outcome": outcome, "handed_on": status == "approved",
+        "result": result,
+    }

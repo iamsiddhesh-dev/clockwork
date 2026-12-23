@@ -16,8 +16,10 @@ Rules every function here follows:
   commit with one of its steps silently skipped.
 
 Locks: when a transaction needs several rows, take them in the order
-idempotency key, approval, quote or invoice, thread, deal, task, outbox. Two
-transactions that agree on the order cannot deadlock.
+idempotency key, job, approval, quote or invoice, thread, deal, task, outbox.
+Two transactions that agree on the order cannot deadlock. The job comes early
+because closing one that gave up then changes the approval it was for; a new
+job, which nobody else can see yet, may be queued at any point.
 """
 
 from typing import Any

@@ -48,7 +48,7 @@ class GmailTest(RequestedTest):
 
     def approve(self, card: str | None = None) -> tuple[str, str]:
         card = card or self.card()
-        res = self.post(f"/approvals/{card}/approve")
+        res = self.say_yes(card)
         self.assertEqual(res.status_code, 202, res.text)
         return card, res.json()["run_id"]
 

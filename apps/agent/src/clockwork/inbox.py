@@ -37,6 +37,9 @@ HEADERS = (
 #: looked at, this many of them.
 RECOVER_THREADS = 50
 
+#: What a check that found nothing ends with. Someone may be watching it.
+NOTHING_NEW = "Nothing new"
+
 _MESSAGE_ID = re.compile(r"<[^<>\s\"]+@[^<>\s\"]+>")
 
 
@@ -59,7 +62,7 @@ def check(job: dict) -> dict:
         # job every few minutes would help nobody.
         logger.warning("could not check a mailbox: %s", exc)
         return {"outcome": str(exc)}
-    return {"outcome": f"{kept} new"} if kept else {}
+    return {"outcome": f"{kept} new" if kept else NOTHING_NEW, "found": kept}
 
 
 def _save_cursor(user_id: str, box: dict, history_id: str) -> None:

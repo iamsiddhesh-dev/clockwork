@@ -49,7 +49,7 @@ class DeliveryTest(RequestedTest):
     def approved(self) -> tuple[str, str, str]:
         thread, _ = self.conversation(self.me)
         card = self.approval(self.me, "send_email", thread_id=thread, body="Hello")
-        run = self.post(f"/approvals/{card}/approve").json()["run_id"]
+        run = self.say_yes(card).json()["run_id"]
         return thread, card, run
 
     def statuses(self, card: str, run: str) -> tuple[str, str, str]:
@@ -68,6 +68,10 @@ class DeliveryTest(RequestedTest):
         letter = send.call_args.args[0]
         self.assertEqual((letter["body"], str(letter["thread_id"])), ("Hello", thread))
         self.assertEqual([s["seq"] for s in self.steps(run)], [1, 1000])
+        self.assertEqual(
+            {j["kind"]: j["status"] for j in self.rows("job", user_id=self.me)},
+            {"carry_out": "succeeded", "deliver_letter": "succeeded"},
+        )
 
     def test_a_passing_failure_is_tried_again_on_the_same_run(self):
         _, card, run = self.approved()
@@ -123,7 +127,8 @@ class DeliveryTest(RequestedTest):
                 self.drain()
             self.assertEqual(send.call_count, 1)
         self.db.execute(
-            "update job set lease_until = now() - interval '1 second' where user_id = %s", [self.me]
+            "update job set lease_until = now() - interval '1 second' "
+            "where user_id = %s and status = 'leased'", [self.me]
         )
         with patch(SEND, side_effect=AssertionError("sent a second time")):
             self.drain()
@@ -135,7 +140,7 @@ class DeliveryTest(RequestedTest):
         card = self.approval(
             self.me, "send_payment_chase", invoice_id=invoice, thread_id=thread, body="C"
         )
-        run = self.post(f"/approvals/{card}/approve").json()["run_id"]
+        run = self.say_yes(card).json()["run_id"]
         self.assertEqual(self.post(f"/invoices/{invoice}/paid").status_code, 200)
 
         with patch(SEND, side_effect=AssertionError("chased a client who paid")):

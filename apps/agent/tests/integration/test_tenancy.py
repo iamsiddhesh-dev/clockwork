@@ -38,9 +38,11 @@ FOREIGN = {
     ("POST", "/quotes/{quote_id}/invoice"): None,
     ("POST", "/invoices/{invoice_id}/paid"): None,
     ("POST", "/invoices/{invoice_id}/chase"): None,
+    ("GET", "/approvals/{approval_id}"): None,
     ("PATCH", "/approvals/{approval_id}"): {"payload": {"body": "changed"}},
     ("POST", "/approvals/{approval_id}/approve"): None,
     ("POST", "/approvals/{approval_id}/reject"): None,
+    ("POST", "/approvals/{approval_id}/undo"): None,
     ("POST", "/jobs/{job_id}/retry"): None,
     ("DELETE", "/suppressions/{suppression_id}"): None,
 }
@@ -56,6 +58,7 @@ LISTS = {
     ("GET", "/sources"),
     ("GET", "/search"),
     ("GET", "/summary"),
+    ("GET", "/today"),
     ("GET", "/overview"),
     ("GET", "/deals"),
     ("GET", "/quotes"),
@@ -85,6 +88,8 @@ OWN_WRITES = {
     ("POST", "/mailbox/callback"),
     ("DELETE", "/mailbox"),
     ("POST", "/mailbox/check"),
+    # Says nothing about the thread it names; test_today.py has the other half.
+    ("POST", "/threads/{thread_id}/read"),
     ("POST", "/suppressions"),
 }
 

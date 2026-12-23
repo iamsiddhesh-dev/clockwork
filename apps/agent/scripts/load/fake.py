@@ -49,10 +49,11 @@ def jwks() -> dict:
     return {"keys": [public | {"kid": _KID, "alg": "ES256"}]}
 
 
-def _token(user_id: str) -> str:
+def _token(user_id: str, anonymous: bool = False) -> str:
     now = int(time.time())
     claims = {
         "sub": user_id, "aud": "authenticated", "role": "authenticated",
+        "is_anonymous": anonymous,
         "iss": f"{PUBLIC_URL}/auth/v1", "iat": now, "exp": now + 3600,
     }
     return jwt.encode(claims, _private, algorithm="ES256", headers={"kid": _KID})
@@ -60,14 +61,18 @@ def _token(user_id: str) -> str:
 
 @app.put("/targets")
 def put_targets(targets: list[dict]) -> dict:
-    """The workspaces seed.py made, each `{user_id, threads}`."""
+    """The workspaces seed.py made, each `{user_id, threads}`, and
+    `anonymous` for one that signs in as the demo does."""
     _targets[:] = targets
     return {"workspaces": len(_targets)}
 
 
 @app.get("/targets")
 def get_targets() -> list[dict]:
-    return [target | {"token": _token(target["user_id"])} for target in _targets]
+    return [
+        target | {"token": _token(target["user_id"], target.get("anonymous", False))}
+        for target in _targets
+    ]
 
 
 @app.get("/stats")

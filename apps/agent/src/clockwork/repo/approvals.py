@@ -1,5 +1,6 @@
 """Approvals: the queue between a draft and its side effect."""
 
+from datetime import datetime
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -7,11 +8,38 @@ from psycopg.types.json import Jsonb
 from ..db import Conn
 from . import one
 
+#: What a letter is about, on any list of them: who it is to, how much, and
+#: which quote, invoice or posting.
+_ABOUT = """
+    coalesce(t.contact_name, op.author, op.title) as contact_name,
+    coalesce(q.total, i.amount) as amount, coalesce(q.currency, i.currency) as currency,
+    i.number as invoice_number, i.status as invoice_status, i.due_at, i.chase_count,
+    op.fit_score, op.title as opportunity_title, work.intent as work,
+    greatest(0, extract(epoch from a.held_until - now()))::float as held_for
+"""
+_ABOUT_FROM = """
+    left join thread t on t.user_id = a.user_id and t.id::text = a.payload->>'thread_id'
+    left join quote q on q.user_id = a.user_id and q.id::text = a.payload->>'quote_id'
+    left join invoice i on i.user_id = a.user_id and i.id::text = a.payload->>'invoice_id'
+    left join opportunity op on op.user_id = a.user_id
+        and op.id::text = a.payload->>'opportunity_id'
+    left join lateral (
+        select intent from deal where deal.user_id = a.user_id and deal.thread_id = t.id
+        order by created_at desc limit 1
+    ) work on true
+"""
+
 #: An approval with what decides how it would go out (letters.py): who the
 #: conversation is with, the workspace's mailbox, whether that person opted
 #: out, and the subjects already used with them from this mailbox.
-_CARD = """
-    select a.*, t.contact_email, p.name as sender_name,
+_CARD = f"""
+    select a.*, {_ABOUT}, t.contact_email, p.name as sender_name,
+           (select m.thread_id::text from outbox o join message m on m.id = o.message_id
+            where o.approval_id = a.id and o.user_id = a.user_id) as opened_thread,
+           (select o.delivered_via from outbox o
+            where o.approval_id = a.id and o.user_id = a.user_id) as delivered_via,
+           (select o.last_error from outbox o
+            where o.approval_id = a.id and o.user_id = a.user_id) as delivery_error,
            m.email as mailbox_email, m.status as mailbox_status,
            exists (
                select 1 from suppression s
@@ -24,7 +52,7 @@ _CARD = """
                  and o.transport = 'gmail' and o.sent_from = m.email
            ) as sent_subjects
     from approval a
-    left join thread t on t.user_id = a.user_id and t.id::text = a.payload->>'thread_id'
+    {_ABOUT_FROM}
     left join mailbox m on m.user_id = a.user_id
     left join lateral (
         select name from profile where profile.user_id = a.user_id limit 1
@@ -106,7 +134,8 @@ def mark_executed(conn: Conn, approval_id: str, *, user_id: str) -> None:
         conn,
         """
         update approval
-        set status = 'executed', decided_at = coalesce(decided_at, now()), executed_at = now()
+        set status = 'executed', decided_at = coalesce(decided_at, now()), executed_at = now(),
+            held_until = null, held_job = null
         where id = %(id)s and user_id = %(user_id)s returning id
         """,
         {"id": approval_id, "user_id": user_id},
@@ -119,10 +148,49 @@ def mark_approved(conn: Conn, approval_id: str, *, user_id: str) -> None:
     one(
         conn,
         """
-        update approval set status = 'approved', decided_at = now()
+        update approval
+        set status = 'approved', decided_at = coalesce(decided_at, now()),
+            held_until = null, held_job = null
         where id = %(id)s and user_id = %(user_id)s returning id
         """,
         {"id": approval_id, "user_id": user_id},
+        what="approval", row_id=approval_id,
+    )
+
+
+def mark_held(
+    conn: Conn, approval_id: str, *, user_id: str, run_id: str, seconds: float
+) -> datetime:
+    """Decided, and to be carried out by this run's job once `seconds` have
+    passed. Returns when that is."""
+    return one(
+        conn,
+        """
+        update approval
+        set status = 'held', decided_at = now(), last_error = null,
+            held_job = (select job_id from agent_run where id = %(run_id)s and user_id = %(user_id)s),
+            held_until = now() + make_interval(secs => %(seconds)s)
+        where id = %(id)s and user_id = %(user_id)s returning held_until
+        """,
+        {"id": approval_id, "user_id": user_id, "run_id": run_id, "seconds": seconds},
+        what="approval", row_id=approval_id,
+    )["held_until"]
+
+
+def mark_waiting(
+    conn: Conn, approval_id: str, *, user_id: str, error: str | None = None
+) -> None:
+    """Back to waiting for a decision: taken back, or, with an `error`, one
+    that could not be carried out."""
+    one(
+        conn,
+        """
+        update approval
+        set status = 'pending', decided_at = null, held_until = null, held_job = null,
+            last_error = %(error)s
+        where id = %(id)s and user_id = %(user_id)s returning id
+        """,
+        {"id": approval_id, "user_id": user_id, "error": error},
         what="approval", row_id=approval_id,
     )
 
@@ -153,29 +221,31 @@ def mark_rejected(conn: Conn, approval_id: str, *, user_id: str) -> None:
 
 
 def reject_pending_chases(conn: Conn, *, user_id: str, invoice_id: str) -> None:
-    """Take back every payment reminder still waiting for a decision."""
+    """Take back every payment reminder nobody has carried out yet."""
     conn.execute(
         """
-        update approval set status = 'rejected', decided_at = now()
-        where user_id = %s and action_type = 'send_payment_chase' and status = 'pending'
+        update approval
+        set status = 'rejected', decided_at = now(), held_until = null, held_job = null
+        where user_id = %s and action_type = 'send_payment_chase' and status in ('pending', 'held')
           and payload->>'invoice_id' = %s
         """,
         [user_id, invoice_id],
     )
 
 
-def waiting(conn: Conn, *, user_id: str, status: str) -> list[dict]:
-    """Approvals in one status, oldest first: the order to work through them."""
+def waiting(conn: Conn, *, user_id: str, statuses: list[str]) -> list[dict]:
+    """Approvals in these states, oldest first: the order to work through them."""
     return conn.execute(
-        _CARD + "where a.user_id = %s and a.status = %s order by a.created_at, a.id",
-        [user_id, status],
+        _CARD + "where a.user_id = %s and a.status = any(%s) order by a.created_at, a.id",
+        [user_id, statuses],
     ).fetchall()
 
 
 def decided(conn: Conn, *, user_id: str, statuses: list[str], limit: int) -> list[dict]:
     return conn.execute(
-        """
-        select a.*, o.delivered_via from approval a
+        f"""
+        select a.*, {_ABOUT}, o.delivered_via, o.last_error as delivery_error from approval a
+        {_ABOUT_FROM}
         left join outbox o on o.approval_id = a.id and o.user_id = a.user_id
         where a.user_id = %s and a.status = any(%s)
         order by a.decided_at desc nulls last, a.id limit %s
@@ -186,11 +256,12 @@ def decided(conn: Conn, *, user_id: str, statuses: list[str], limit: int) -> lis
 
 def has_live_reminder(conn: Conn, *, user_id: str, invoice_id: str) -> bool:
     """Whether a payment reminder for this invoice is waiting for a human
-    decision, or approved and on its way out."""
+    decision, or decided and on its way out."""
     row = conn.execute(
         """
         select 1 as found from approval
-        where user_id = %s and status in ('pending', 'approved') and action_type = 'send_payment_chase'
+        where user_id = %s and status in ('pending', 'held', 'approved')
+          and action_type = 'send_payment_chase'
           and payload->>'invoice_id' = %s
         limit 1
         """,
@@ -230,11 +301,11 @@ def standing_pitch(conn: Conn, *, user_id: str, opportunity_id: str) -> dict | N
 
 def has_pending_reply(conn: Conn, *, user_id: str, thread_id: str) -> bool:
     """Whether a reply drafted on this conversation is still waiting for a
-    human decision."""
+    human decision, or for the end of its hold."""
     row = conn.execute(
         """
         select 1 as found from approval
-        where user_id = %s and status = 'pending' and action_type = 'send_email'
+        where user_id = %s and status in ('pending', 'held') and action_type = 'send_email'
           and payload->>'thread_id' = %s
         limit 1
         """,

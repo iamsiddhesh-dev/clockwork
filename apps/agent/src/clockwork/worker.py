@@ -62,7 +62,7 @@ from typing import Callable, Iterator
 
 import psycopg
 
-from . import delivery, demo_limit, inbox, intake, logs, reporting, requested
+from . import decisions, delivery, demo_limit, inbox, intake, logs, reporting, requested
 from .config import settings
 from .context import (
     event_sequence,
@@ -79,6 +79,7 @@ from .repo import llm as llm_repo
 from .retry import TryLater, root_rate_limit_error, transient_error
 from .runs import record_step
 from .scheduler import run_task_job
+from .tools.approvals import Refused
 
 logger = logging.getLogger("clockwork.worker")
 
@@ -157,6 +158,10 @@ KINDS: dict[str, Kind] = {
     ),
     # A message to answer: the same size of work as a scheduled run.
     "run_agent": Kind(requested.agent_run, expect_seconds=60, timeout_seconds=280),
+    # One transaction: what a card says, once its hold is over.
+    "carry_out": Kind(
+        decisions.carry_out, expect_seconds=2, timeout_seconds=60, gave_up=decisions.gave_up
+    ),
     # A few short transactions around half a dozen calls to Gmail, which stop
     # being made after gmail.SESSION_SECONDS.
     "deliver_letter": Kind(
@@ -344,7 +349,10 @@ def run_one(job: dict) -> dict:
                     _gave_up(conn, job, error)
             # A job that gave up is an error to report, with where it broke.
             # A demo out of requests is the limit doing its job, not one.
-            report_it = status == "dead" and not isinstance(exc, demo_limit.DemoLimitReached)
+            # Nor is a letter the rules turned away, which its card explains.
+            report_it = status == "dead" and not isinstance(
+                exc, (demo_limit.DemoLimitReached, Refused)
+            )
             logger.log(
                 logging.ERROR if report_it else logging.WARNING,
                 "job %s (%s) attempt %d failed, now %s: %s",
@@ -358,7 +366,8 @@ def run_one(job: dict) -> dict:
             }
         with transaction() as conn:
             held = jobs.succeed(conn, job["id"], user_id=user_id, fence=fence)
-            if held and run_id:
+            # Unless another job goes on with the run from here.
+            if held and run_id and not result.get("handed_on"):
                 runs.complete(conn, run_id, user_id=user_id, outcome=result.get("outcome"))
         seconds = round(time.monotonic() - started, 3)
         if held:
