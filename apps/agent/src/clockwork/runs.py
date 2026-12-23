@@ -148,6 +148,7 @@ def queue_run(
     trigger_type: str = "manual",
     idempotency_key: str | None = None,
     priority: int = jobs.SOMEONE_IS_WAITING,
+    run_in_seconds: float = 0,
 ) -> str:
     """Open a run and queue the job that will carry it on, in the caller's
     transaction. Returns the run's id, which the screen follows.
@@ -161,7 +162,7 @@ def queue_run(
         payload = {**payload, "request_id": request_id}
     job_id = jobs.enqueue(
         conn, user_id=user_id, kind=kind, payload={**payload, "run_id": run_id},
-        priority=priority, idempotency_key=idempotency_key,
+        priority=priority, idempotency_key=idempotency_key, run_in_seconds=run_in_seconds,
     )
     if job_id is None:
         raise RuntimeError(f"job {idempotency_key} was already queued")
@@ -170,6 +171,23 @@ def queue_run(
         conn, user_id=user_id, trigger_type=trigger_type, trigger_ref=trigger_ref,
         run_id=run_id, job_id=job_id, outcome=label,
     )
+
+
+def hand_on(
+    conn: Conn, run_id: str, *, user_id: str, kind: str, payload: dict[str, Any],
+    idempotency_key: str,
+) -> None:
+    """Queue the job that carries this run on after the one working on it now,
+    which answers `handed_on` so that the worker leaves the run open."""
+    if request_id := current_request_id():
+        payload = {**payload, "request_id": request_id}
+    job_id = jobs.enqueue(
+        conn, user_id=user_id, kind=kind, payload={**payload, "run_id": run_id},
+        priority=jobs.SOMEONE_IS_WAITING, idempotency_key=idempotency_key,
+    )
+    if job_id is None:
+        raise RuntimeError(f"job {idempotency_key} was already queued")
+    runs.hand_on(conn, run_id, user_id=user_id, job_id=job_id)
 
 
 def reply_prompt(thread_id: str, deal_id: str | None, *, how: str = "") -> str:

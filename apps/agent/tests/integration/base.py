@@ -23,6 +23,8 @@ from psycopg.types.json import Jsonb
 
 from clockwork import worker
 from clockwork.api import app
+from clockwork.db import as_user, connection
+from clockwork.repo import jobs
 from tests import DB_TESTS, LOCAL_DATABASE_URL, tokens
 
 READY_SECONDS = 30
@@ -126,6 +128,26 @@ class DatabaseTest(unittest.TestCase):
     def drain(self) -> list[dict]:
         """Run this workspace's queued jobs, as the worker would."""
         return worker.drain(600, user_id=self.me).ran
+
+    def end_hold(self, card: str) -> dict | None:
+        """The hold on this card is over and a worker carries it out. Its letter
+        is still to be delivered, which is `drain`. None if there is no hold."""
+        self.db.execute(
+            "update job set run_after = now() where user_id = %s and kind = 'carry_out' "
+            "and status = 'queued' and payload->>'approval_id' = %s", [self.me, card]
+        )
+        with as_user(self.me), connection() as conn:
+            leased = jobs.lease(
+                conn, kinds=["carry_out"], worker="test", lease_seconds=30, user_id=self.me
+            )
+        return worker.run_one(leased[0]) if leased else None
+
+    def say_yes(self, card: str):
+        """Approve, and let the hold run out."""
+        res = self.post(f"/approvals/{card}/approve")
+        if res.status_code == 202:
+            self.end_hold(card)
+        return res
 
     # ── requests ────────────────────────────────────────────────────────
 

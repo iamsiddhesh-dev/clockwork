@@ -70,6 +70,17 @@ def void_draft(conn: Conn, quote_id: str, *, user_id: str) -> None:
     )
 
 
+def reopen_draft(conn: Conn, quote_id: str, *, user_id: str) -> None:
+    """Undo `void_draft`."""
+    conn.execute(
+        """
+        update quote set status = 'draft', updated_at = now()
+        where id = %s and user_id = %s and status = 'void'
+        """,
+        [quote_id, user_id],
+    )
+
+
 def mark_sent(conn: Conn, quote_id: str, *, user_id: str) -> None:
     one(
         conn,

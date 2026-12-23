@@ -31,5 +31,5 @@ export default async function Home() {
     hasProfile = true;
   }
 
-  redirect(hasProfile ? "/overview" : "/onboarding");
+  redirect(hasProfile ? "/today" : "/onboarding");
 }

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { API_URL } from "@/lib/api";
-import { Logo } from "@/components/shell/icons";
+import { Mark } from "@/components/shell/logo";
 import { Turnstile } from "./turnstile";
 
 type Stage = "form" | "sending" | "sent" | "error";
@@ -184,7 +184,7 @@ function Frame({
   return (
     <div style={{ width: "100%", maxWidth: 680, margin: "0 auto", padding: "40px 0" }}>
       <div className="cw-row" style={{ gap: 10, marginBottom: 28 }}>
-        <Logo size={24} />
+        <Mark size={24} />
         <div>
           <div style={{ fontSize: 15, fontWeight: 600, letterSpacing: "-0.01em" }}>
             {freelancer?.name ?? "Clockwork"}

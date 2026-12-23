@@ -55,6 +55,35 @@ def mark_read_email(conn: Conn, run_id: str, *, user_id: str) -> None:
     )
 
 
+def of_job(conn: Conn, job_id: str, *, user_id: str) -> str | None:
+    """The run this job carries on."""
+    row = conn.execute(
+        "select id from agent_run where job_id = %s and user_id = %s", [job_id, user_id]
+    ).fetchone()
+    return row["id"] if row else None
+
+
+def say(conn: Conn, run_id: str, *, user_id: str, outcome: str) -> None:
+    """What the run has come to so far, while it goes on."""
+    conn.execute(
+        "update agent_run set outcome = %s where id = %s and user_id = %s",
+        [outcome, run_id, user_id],
+    )
+
+
+def hand_on(conn: Conn, run_id: str, *, user_id: str, job_id: str) -> None:
+    """Another job carries this run on from here."""
+    one(
+        conn,
+        """
+        update agent_run set job_id = %(job_id)s
+        where id = %(id)s and user_id = %(user_id)s returning id
+        """,
+        {"id": run_id, "user_id": user_id, "job_id": job_id},
+        what="run", row_id=run_id,
+    )
+
+
 def reopen(conn: Conn, run_id: str, *, user_id: str) -> None:
     """A failed run whose job is being tried again."""
     conn.execute(

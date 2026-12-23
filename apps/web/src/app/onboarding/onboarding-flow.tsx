@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { api, type Profile, type Accepted, type LinkCheckReport, type ScoreReport, type SyncReport } from "@/lib/api";
 import { followResult } from "@/lib/follow-run";
 import { accessToken } from "@/lib/account";
-import { Logo } from "@/components/shell/icons";
+import { Mark } from "@/components/shell/logo";
 import {
   EMPTY_PROFILE,
   ProfileFields,
@@ -17,15 +17,9 @@ import {
   type StepKey,
 } from "@/app/profile/profile-form";
 import { guessTimeZone } from "@/lib/reference";
-import { saveWelcome, type WelcomeSummary } from "@/lib/welcome";
+import { saveSetupProblems } from "@/lib/setup-problems";
 
 type Stage = "form" | "working" | "error";
-
-const SOURCE_LABEL: Record<string, string> = {
-  hacker_news: "Hacker News",
-  remotive: "Remotive",
-  remoteok: "RemoteOK",
-};
 
 /** One heading per step. No paragraph underneath unless it says
  *  something the heading doesn't — most don't. */
@@ -67,10 +61,6 @@ const SETUP_SCORE_BATCH = 6;
 const SETUP_WAIT_MS = 180_000;
 
 type PhaseKey = (typeof PHASES)[number]["key"];
-
-/** Scores at or above this count as a strong match. Same bar the agent
- *  has always used for "worth pitching". */
-const STRONG_FIT = 60;
 
 export function OnboardingFlow({ initial }: { initial: Profile | null }) {
   const router = useRouter();
@@ -163,15 +153,6 @@ export function OnboardingFlow({ initial }: { initial: Profile | null }) {
     const signal = leaving.current?.signal;
 
     const problems: string[] = [];
-    const summary: WelcomeSummary = {
-      found: 0,
-      sources: [],
-      checked: 0,
-      closed: 0,
-      scored: 0,
-      strong: 0,
-      problems,
-    };
 
     // 1. The profile, first and on its own. Everything after this can fail
     //    without losing what the person just typed.
@@ -202,7 +183,7 @@ export function OnboardingFlow({ initial }: { initial: Profile | null }) {
 
     // 3–5. Leads. Each stage is best-effort: a board that's down or a
     //      rate-limited scorer leaves the rest of the setup intact, and
-    //      the summary says which part didn't finish.
+    //      Today says which part didn't finish.
     /** Follow one stage's run. What it reported, or null with a line in
      *  `problems` saying which part didn't finish. */
     const follow = async <T,>(
@@ -226,53 +207,37 @@ export function OnboardingFlow({ initial }: { initial: Profile | null }) {
     };
 
     begin("find");
-    const sync = await follow<SyncReport>(
+    await follow<SyncReport>(
       () => api.syncOpportunities(account),
-      "The job boards didn't answer. Try Fetch leads on Opportunities.",
-      "Leads are still coming in. They'll show up on Opportunities.",
+      "The job boards didn't answer. Try Fetch leads on Leads.",
+      "Leads are still coming in. They'll show up on Leads.",
     );
-    if (sync) {
-      summary.found = sync.total;
-      summary.sources = sync.sources.map((s) => ({
-        label: SOURCE_LABEL[s.kind] ?? s.kind,
-        fetched: s.fetched ?? 0,
-        ok: s.ok,
-      }));
-    }
     finish("find");
 
     begin("check");
-    const links = await follow<LinkCheckReport>(
+    await follow<LinkCheckReport>(
       () => api.verifyLinks(account, 30),
       "Link checking didn't finish.",
       "Links are still being checked.",
     );
-    if (links) {
-      summary.checked = links.checked;
-      summary.closed = links.gone + links.closed;
-    }
     finish("check");
 
     begin("score");
     const scoring = await follow<ScoreReport>(
       () => api.scoreOpportunities(account, SETUP_SCORE_BATCH),
-      "Scoring didn't finish. Try Score fit on Opportunities.",
-      "Leads are still being scored. Scores will show up on Opportunities.",
+      "Scoring didn't finish. Try Score fit on Leads.",
+      "Leads are still being scored. Scores will show up on Leads.",
     );
-    if (scoring) {
-      summary.scored = scoring.scored;
-      summary.strong = scoring.fit_scores.filter((score) => score >= STRONG_FIT).length;
-      if (scoring.failed > 0) {
-        problems.push(`${scoring.failed} lead${scoring.failed === 1 ? "" : "s"} couldn't be scored yet — try Score fit on Opportunities.`);
-      }
+    if (scoring && scoring.failed > 0) {
+      problems.push(`${scoring.failed} lead${scoring.failed === 1 ? "" : "s"} couldn't be scored yet. Try Score fit on Leads.`);
     }
     finish("score");
     if (signal?.aborted) return;
 
     // Let 100% actually be seen before moving on.
     await new Promise((resolve) => setTimeout(resolve, 450));
-    saveWelcome(summary);
-    router.push("/overview");
+    saveSetupProblems(problems);
+    router.push("/today");
     router.refresh();
   }
 
@@ -440,7 +405,7 @@ function Intro() {
   return (
     <div className="cw-preloader" aria-hidden="true">
       <div className="cw-preloader-lockup">
-        <Logo size={54} />
+        <Mark size={54} />
         <span className="cw-preloader-word">Clockwork</span>
       </div>
     </div>
@@ -459,7 +424,7 @@ function Frame({ children, intro }: { children: React.ReactNode; intro?: boolean
       {intro && <Intro />}
       <div style={{ width: "100%", maxWidth: 640, margin: "0 auto", padding: "48px 0" }}>
         <div className="cw-row" style={{ gap: 14, marginBottom: 34, justifyContent: "center" }}>
-          <Logo size={40} />
+          <Mark size={40} />
           <span style={{ fontSize: 30, fontWeight: 600, letterSpacing: "-0.04em" }}>Clockwork</span>
         </div>
         <div className="cw-card" style={{ padding: "clamp(24px, 4vw, 38px)" }}>{children}</div>

@@ -46,14 +46,14 @@ anyone can start the demo, so it is limited: 60 requests a day for all demo work
 
 **1. model requests.** at about 33 replies a day. it degrades and does not fail: jobs wait for the allowance to come back, spending no attempt, and the run says so (`docs/adr/0013-when-capacity-runs-low.md`).
 
-**2. vercel's function calls, from tabs left open.** hobby includes 1,000,000 a month. a visible signed-in page asks `/summary` every 30 s. the approvals page asks `/summary` and `/approvals` every minute each. changes arrive on supabase realtime, which makes no function call until there is something to read (`docs/adr/0020-live-updates.md`). a hidden tab asks nothing.
+**2. vercel's function calls, from tabs left open.** hobby includes 1,000,000 a month. a visible signed-in page asks `/summary` every 30 s. today, approvals and activity hold the live connection, and with it `/summary` is asked every minute; today and approvals read their lists again only when it comes back different. changes arrive on supabase realtime, which makes no function call until there is something to read (`docs/adr/0020-live-updates.md`). a hidden tab asks nothing.
 
 | one tab, left visible around the clock | calls a month | share |
 |---|---|---|
 | any other page | 86,000 | 9% |
-| the approvals page | 86,000 | 9% |
+| today, approvals, activity | 43,000 | 4% |
 
-without the live connection a page falls back to 30 s and 5 s, at most 605,000 a month for an approvals tab. over the limit a hobby project waits or is paused.
+without the live connection a page falls back to 30 s and 5 s, at most 605,000 a month for an approvals tab, all of them `/summary`. over the limit a hobby project waits or is paused.
 
 **realtime's own limits** are far off: 200 tabs at once and 2,000,000 messages a month, one for each new or decided card and run status.
 

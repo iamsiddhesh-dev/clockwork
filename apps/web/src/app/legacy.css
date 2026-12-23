@@ -1,0 +1,392 @@
+/* Styles of the screens that are not redrawn yet, in the new look's colours
+   and corners so they sit in the new frame. Each goes when its screen does. */
+
+:root {
+  --dim: var(--sub);
+  --quiet: var(--faint);
+  --glass: transparent;
+  --glass2: var(--tint);
+  --rim: var(--line);
+  --rim2: var(--line2);
+  --hi: none;
+  --sheet: var(--bg);
+  --menu: var(--bg);
+  --page: var(--bg);
+  --orange: var(--or);
+  --orange-bd: var(--or);
+  --orange-bg: transparent;
+  --orange-bg-hi: var(--tint);
+  --orange-ink: var(--or-ink);
+  --warn: var(--or-ink);
+  --r-card: 0;
+  --r-ctl: 0;
+  --t: 180ms var(--g);
+}
+
+/* Their parts, stacked, inside the frame's page. */
+.old {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.old > * {
+  min-width: 0;
+}
+.old *,
+.bare * {
+  border-radius: 0 !important;
+}
+/* Pages outside the frame: setting up, sign-in, the intake form, opting out. */
+.bare {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: 22px;
+}
+.bare > * {
+  width: 100%;
+}
+/* The other half of a page that is two screens until it is redrawn. */
+.parts {
+  display: flex;
+  gap: 4px;
+  margin: -14px 0 6px -12px;
+}
+.parts a {
+  padding: 8px 12px;
+  color: var(--sub);
+}
+.parts a:hover,
+.parts a[aria-current] {
+  color: var(--ink);
+}
+.parts a[aria-current] {
+  font-weight: 500;
+}
+
+@keyframes cw-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+.cw-skel {
+  background: var(--line);
+  animation: beat 0.9s infinite alternate ease-in-out;
+}
+
+/* ── primitives ──────────────────────────────────────────────────── */
+
+.cw-mono {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The small uppercase label above a page heading. */
+.cw-kicker {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+/* The tighter variant used inside cards and metric tiles. */
+.cw-label {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--quiet);
+}
+
+.cw-num {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.04em;
+  font-weight: 600;
+}
+
+.cw-card {
+  border: 1px solid var(--rim);
+  border-radius: 0;
+  background: var(--glass);
+}
+
+.cw-card-sm {
+  border: 1px solid var(--rim);
+  border-radius: 0;
+  background: var(--glass);
+}
+
+.cw-dashed {
+  border: 1px dashed var(--rim2);
+  border-radius: 0;
+}
+
+.cw-hr {
+  height: 1px;
+  background: var(--rim);
+  border: 0;
+  margin: 0;
+}
+
+.cw-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  display: inline-block;
+}
+.cw-dot-live {
+  animation: cw-pulse 3s ease-in-out infinite;
+}
+
+/* ── controls ────────────────────────────────────────────────────── */
+
+.cw-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--rim2);
+  background: var(--glass);
+  color: var(--ink);
+  border-radius: 0;
+  padding: 12px 18px;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background var(--t),
+    border-color var(--t),
+    color var(--t),
+    opacity var(--t);
+}
+.cw-btn:hover:not(:disabled) {
+  border-color: var(--ink);
+}
+.cw-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.cw-btn-primary {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--bg);
+}
+
+.cw-btn-sm {
+  padding: 8px 16px;
+  font-size: 12.5px;
+}
+
+.cw-btn-quiet {
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--dim);
+  padding: 11px 5px;
+}
+.cw-btn-quiet:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.cw-input {
+  width: 100%;
+  border: 1px solid var(--rim2);
+  background: var(--glass);
+  color: var(--ink);
+  border-radius: 0;
+  padding: 10px 13px;
+  font-family: inherit;
+  font-size: 13.5px;
+  outline: none;
+  transition: border-color var(--t);
+}
+.cw-input:hover,
+.cw-input:focus {
+  border-color: var(--ink);
+}
+
+/* A segmented control: Quotes | Invoices. */
+.cw-seg {
+  display: inline-flex;
+  gap: 4px;
+  border: 1px solid var(--rim);
+  background: var(--glass);
+  border-radius: 0;
+  padding: 4px;
+}
+.cw-seg > button {
+  border: 0;
+  cursor: pointer;
+  border-radius: 0;
+  padding: 9px 20px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  background: transparent;
+  color: var(--dim);
+  transition:
+    background var(--t),
+    color var(--t);
+}
+.cw-seg > button[data-on="true"] {
+  background: var(--glass2);
+  color: var(--ink);
+}
+
+.cw-chip {
+  flex: none;
+  border: 1px solid var(--rim);
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  border-radius: 0;
+  padding: 8px 15px;
+  font-family: inherit;
+  font-size: 12.5px;
+  white-space: nowrap;
+  transition:
+    background var(--t),
+    color var(--t),
+    border-color var(--t);
+}
+.cw-chip[data-on="true"] {
+  background: var(--glass2);
+  border-color: var(--rim2);
+  color: var(--ink);
+}
+
+.cw-status {
+  font-family: var(--font-geist-mono), ui-monospace, monospace;
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+/* Wide content scrolls inside its own box, never the page. */
+.cw-scroll-x {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+/* ── shared page furniture ───────────────────────────────────────── */
+
+/* The sentence about the page goes under its title, as on the new pages. */
+.cw-page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 18px;
+  padding-bottom: 12px;
+}
+.cw-page-head > div:first-child {
+  display: flex;
+  flex-direction: column;
+}
+.cw-page-head .cw-kicker {
+  order: 1;
+  margin-top: 8px;
+  font: 400 16px/24px var(--sans);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--sub);
+}
+.cw-h1 {
+  margin: 0;
+  font: 400 clamp(34px, 3.7vw, 46px) / 1.06 var(--serif);
+  letter-spacing: -0.025em;
+}
+.cw-h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.cw-empty {
+  border: 1px dashed var(--rim2);
+  border-radius: 0;
+  padding: 72px 28px;
+  text-align: center;
+}
+
+.cw-grid-auto {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 16px;
+}
+
+.cw-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cw-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+/* -- intro -----------------------------------------------------------
+   The mark and wordmark over the first screen of setting up: 600ms in
+   all, on a first visit only, and never with reduced motion (the head
+   script decides, see NO_FLASH_SCRIPT). The page is painted underneath
+   from the first frame, so it holds nothing back, and it ends by CSS
+   alone. The panel slides off as one piece rather than fading. */
+
+.cw-preloader {
+  display: none;
+}
+
+[data-preload="on"] .cw-preloader {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  pointer-events: none;
+  background-color: var(--page);
+  animation: cw-preloader-out 250ms cubic-bezier(0.76, 0, 0.24, 1) 350ms forwards;
+}
+
+.cw-preloader-lockup {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  animation: cw-lockup-in 250ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.cw-preloader-word {
+  font-size: clamp(30px, 6.2vw, 52px);
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  white-space: nowrap;
+}
+
+@keyframes cw-lockup-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+}
+
+@keyframes cw-preloader-out {
+  to {
+    transform: translate3d(0, -101%, 0);
+    visibility: hidden;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-preload="on"] .cw-preloader { display: none; }
+}

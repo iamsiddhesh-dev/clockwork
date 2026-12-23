@@ -16,11 +16,16 @@ from datetime import datetime, timedelta
 from .clock import now as clock_now
 from .db import Conn, connection
 from .ledger import DEFAULT_DAILY_CAP_USD, start_of_day
-from .repo import dashboard, tasks
+from .repo import dashboard, tasks, today
 
 # How far back the cost sparkline looks. Two weeks is long enough to show
 # a trend and short enough that every bar is a day the user remembers.
 COST_WINDOW_DAYS = 14
+
+# The clock across the top shows a week either side of now, and at most this
+# many marks of each kind.
+BAND_DAYS = 7
+BAND_MARKS = 8
 
 # The success rate and the lanes' timing look at recent history, not all of it.
 RUN_WINDOW = 40
@@ -72,6 +77,7 @@ def _status(conn: Conn, user_id: str, now: datetime, upcoming: list[dict]) -> di
     return {
         "now": now.isoformat(),
         "pending_approvals": status["pending_approvals"],
+        "sending": status["sending"],
         "running": status["running"],
         "spent_today_usd": round(status["spent_today"], 4),
         "daily_cap_usd": DEFAULT_DAILY_CAP_USD if cap is None else cap,
@@ -85,16 +91,29 @@ def _status(conn: Conn, user_id: str, now: datetime, upcoming: list[dict]) -> di
             else None
         ),
         "pending_tasks": status["pending_tasks"],
+        "name": status["name"],
+        # connected, lapsed, or none for no mailbox
+        "mailbox": status["mailbox"],
     }
 
 
 def summary(user_id: str) -> dict:
-    """The cheap payload the app chrome polls: badge count, spend against
-    the cap, and when the agent next wakes up."""
+    """What the app's frame shows on every page: the counts beside the pages'
+    names, spend against the cap, and the marks on the clock."""
     with connection() as conn:
         now = clock_now(user_id, conn)
         upcoming = tasks.upcoming(conn, user_id=user_id, limit=1)
-        return _status(conn, user_id, now, upcoming)
+        week = timedelta(days=BAND_DAYS)
+        return (
+            _status(conn, user_id, now, upcoming)
+            | today.counts(conn, user_id=user_id, now=now)
+            | {
+                "moments": today.moments(
+                    conn, user_id=user_id, now=now, since=now - week, until=now + week,
+                    limit=BAND_MARKS,
+                )
+            }
+        )
 
 
 def _cost_series(conn: Conn, user_id: str) -> list[dict]:

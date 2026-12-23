@@ -39,11 +39,30 @@ export type Approval = {
   rationale: string | null;
   citations: string[];
   state_diff: Record<string, unknown>;
-  status: "pending" | "approved" | "rejected" | "executed" | "failed";
+  /** `held`: approved, and can still be taken back. `approved`: carried out,
+   *  and its letter is on the way. `failed`: the letter could not go. */
+  status: "pending" | "held" | "approved" | "rejected" | "executed" | "failed";
+  /** Seconds left of the hold, when it is held. */
+  held_for: number | null;
+  /** Why the last yes could not be carried out. It waits for another. */
+  last_error: string | null;
+  contact_name: string | null;
+  amount: number | null;
+  currency: string | null;
+  invoice_number: string | null;
+  invoice_status: Invoice["status"] | null;
+  due_at: string | null;
+  chase_count: number | null;
+  fit_score: number | null;
+  opportunity_title: string | null;
+  /** What the deal on its conversation is for. */
+  work: string | null;
   /** How it would go out if approved now. Only on pending ones. */
   delivery?: Delivery;
   /** What carried it, once sent. Only on decided ones. */
   delivered_via?: "gmail" | "stub" | null;
+  /** Why it could not be sent. */
+  delivery_error?: string | null;
   decided_at: string | null;
   executed_at: string | null;
   created_at: string;
@@ -73,6 +92,11 @@ export type MailboxState = {
     connected_at: string;
     /** When the inbox was last looked at for replies. */
     checked_at: string | null;
+    /** The last email from a client, and the last to one. */
+    last_reply_at: string | null;
+    last_reply_from: string | null;
+    last_letter_at: string | null;
+    last_letter_to: string | null;
   } | null;
 };
 
@@ -94,6 +118,8 @@ export type Thread = {
   created_at: string;
   /** Why an intake form message is held as spam. Null: it is not. */
   spam_reason: string | null;
+  /** The client wrote after this conversation was last opened. In lists. */
+  unread?: boolean;
 };
 
 export type Message = {
@@ -352,8 +378,100 @@ export type AccountRecord = {
   last_seen_at: string;
 };
 
+/** A mark on the clock across the top. */
+export type Moment = {
+  /** `letter`: waiting for a yes. `next`: a check-in that is due then. */
+  kind: "received" | "letter" | "sending" | "sent" | "scored" | "next";
+  /** The letter's action, or the check-in's kind. */
+  action: string | null;
+  id: string;
+  at: string;
+  name: string | null;
+  thread_id: string | null;
+  text: string | null;
+};
+
+/** Something that will not move until the freelancer does something. */
+export type Need = {
+  kind:
+    | "letter"
+    | "undelivered"
+    | "answer"
+    | "spam"
+    | "late"
+    | "to_invoice"
+    | "mailbox"
+    | "gave_up";
+  id: string;
+  thread_id: string | null;
+  name: string | null;
+  action_type: string | null;
+  about: string | null;
+  amount: number | null;
+  currency: string | null;
+  fit_score: number | null;
+  /** Reminders already sent, or jobs that gave up. */
+  count: number | null;
+  since: string | null;
+};
+
+export type Today = {
+  now: string;
+  /** Whoever has waited longest first. */
+  needs: Need[];
+  working: {
+    kind: "sending" | "agent";
+    id: string;
+    action_type: string | null;
+    status: string;
+    name: string | null;
+    thread_id: string | null;
+    label: string | null;
+    at: string;
+  }[];
+  upcoming: {
+    id: string;
+    kind: string;
+    due_at: string;
+    name: string | null;
+    thread_id: string | null;
+    about: string | null;
+    amount: number | null;
+    currency: string | null;
+  }[];
+  /** Until there is anyone to write to: what there is to start from. */
+  first_day: {
+    leads: number;
+    strong: number;
+    mailbox_available: boolean;
+    mailbox_connected: boolean;
+  } | null;
+};
+
+export type Letter = {
+  approval: Approval;
+  thread: Thread | null;
+  messages: Message[];
+  deal: Deal | null;
+  opportunity: Opportunity | null;
+};
+
 export type Summary = {
   now: string;
+  /** Whose workspace it is. */
+  name: string | null;
+  mailbox: "connected" | "lapsed" | null;
+  /** Whether the clock can be moved on. */
+  demo: boolean;
+  moments: Moment[];
+  /** Letters on their way. */
+  sending: number;
+  /** Conversations with something new in them. */
+  unread: number;
+  /** Invoices past their date. */
+  late: number;
+  /** Jobs that gave up. */
+  failed: number;
   pending_approvals: number;
   running: boolean;
   spent_today_usd: number;
@@ -653,11 +771,18 @@ async function apiPage<T>(
 }
 
 export const api = {
-  /** `status: "decided"` is the history: sent, rejected or failed. */
-  listApprovals: (token: string, status: "pending" | "decided" = "pending") =>
+  /** `sending`: approved and not gone yet. `decided`: the history. */
+  listApprovals: (token: string, status: "pending" | "sending" | "decided" = "pending") =>
     apiFetch<Approval[]>(`/approvals?status=${status}`, token, { cache: "no-store" }),
+  getApproval: (token: string, id: string) =>
+    apiFetch<Letter>(`/approvals/${id}`, token, { cache: "no-store" }),
+  /** Held for `held_for` seconds before anything happens. The run ends when
+   *  the letter is delivered. */
   approve: (token: string, id: string) =>
-    write<Accepted & { status: "approved" | "executed" }>(`/approvals/${id}/approve`, token),
+    write<Accepted & { status: "held"; held_for: number }>(`/approvals/${id}/approve`, token),
+  /** Take back a yes that is still held, or a no. */
+  undo: (token: string, id: string) =>
+    write<{ status: "pending" }>(`/approvals/${id}/undo`, token),
   reject: (token: string, id: string) =>
     write<{ status: string }>(`/approvals/${id}/reject`, token),
   editApproval: (token: string, id: string, payload: Record<string, unknown>) =>
@@ -668,6 +793,12 @@ export const api = {
   getThread: (token: string, id: string) =>
     apiFetch<{ thread: Thread; messages: Message[]; deal: Deal | null }>(`/threads/${id}`, token, {
       cache: "no-store",
+    }),
+  /** The conversation has been read up to this message. */
+  markRead: (token: string, threadId: string, messageId: string) =>
+    apiFetch<void>(`/threads/${threadId}/read`, token, {
+      method: "POST",
+      body: JSON.stringify({ message_id: messageId }),
     }),
   /** Paste in what a client wrote back; the agent qualifies it and drafts a reply. */
   logReply: (token: string, threadId: string, body: string) =>
@@ -691,9 +822,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ code, state }),
     }),
-  /** Look for replies now instead of in a few minutes. */
+  /** Look for replies now instead of in a few minutes. The run's outcome says
+   *  how many came. */
   checkMailbox: (token: string) =>
-    apiFetch<MailboxState>(`/mailbox/check`, token, { method: "POST" }),
+    apiFetch<Accepted>(`/mailbox/check`, token, { method: "POST" }),
   disconnectMailbox: (token: string) =>
     apiFetch<MailboxState>(`/mailbox`, token, { method: "DELETE" }),
   /** Who is not to get email. */
@@ -709,6 +841,7 @@ export const api = {
 
   summary: (token: string) =>
     apiFetch<Summary>(`/summary`, token, { cache: "no-store" }),
+  today: (token: string) => apiFetch<Today>(`/today`, token, { cache: "no-store" }),
   overview: (token: string) =>
     apiFetch<Overview>(`/overview`, token, { cache: "no-store" }),
 

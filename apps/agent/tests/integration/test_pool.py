@@ -104,7 +104,8 @@ class PoolTest(DatabaseTest):
             held.append(ready.wait(10))
         try:
             self.assertTrue(all(held))
-            self.assertEqual(self.post(f"/approvals/{approval}/approve").status_code, 202)
+            self.assertEqual(self.say_yes(approval).status_code, 202)
+            self.assertEqual(self.row("approval", id=approval)["status"], "approved")
         finally:
             release.set()
             for t in holders:

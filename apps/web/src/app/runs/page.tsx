@@ -12,7 +12,7 @@ import { DeadJobs } from "./dead-jobs";
 
 export const dynamic = "force-dynamic";
 
-export const metadata = { title: "Runs" };
+export const metadata = { title: "Activity" };
 
 const STATUS_TONE: Record<string, string> = {
   running: "var(--warn)",
@@ -41,8 +41,8 @@ export default async function RunsPage({ searchParams }: PageProps<"/runs">) {
     <>
       <LiveRefresh tables={["agent_run"]} />
       <PageHead
-        kicker="Run trace"
-        title="Every tool call, every cent"
+        kicker="What the agent did, what came of it and what it cost."
+        title="Activity"
         aside={
           <p
             className="cw-mono"

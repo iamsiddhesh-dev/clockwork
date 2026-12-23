@@ -10,9 +10,12 @@ Routes:
   GET   /threads                   -> list threads (Threads view)
   GET   /threads/{id}              -> thread + messages + its deal
   PATCH /threads/{id}              -> set the contact's email address
+  POST  /threads/{id}/read         -> read up to this message
   POST  /threads/{id}/messages     -> log a client's reply, 202 + a run
   GET   /search?q=                 -> one ranked list across every entity
-  GET   /summary                   -> chrome poll: badge, spend, next wake
+  GET   /today                     -> what needs you, and what comes next
+  GET   /summary                   -> what the frame shows: counts, the
+                                       clock's marks, whose workspace it is
   GET   /overview                  -> everything the dashboard renders
   GET   /deals                     -> list deals (pipeline table)
   POST  /deals/{id}/quote          -> 202 + a run: price the deal
@@ -26,8 +29,10 @@ Routes:
   GET   /approvals?status=pending  -> list approvals (the signature screen)
   PATCH /approvals/{id}            -> edit a pending approval's payload
                                        (the "e" in a/r/e)
-  POST  /approvals/{id}/approve    -> 202 + a run: carry it out, then deliver
-  POST  /approvals/{id}/reject     -> reject, no side effect
+  POST  /approvals/{id}/approve    -> 202 + a run: held 10 s, then carried
+                                       out and delivered
+  POST  /approvals/{id}/undo       -> take back a held yes, or a no
+  POST  /approvals/{id}/reject     -> reject: nothing is sent, its draft closes
   GET   /intake/{id}               -> public: who this intake link reaches
   POST  /intake/{id}               -> public, no auth, limited -- creates
                                        thread + message, 202 + a run
@@ -101,13 +106,14 @@ import json
 import time
 from contextlib import asynccontextmanager
 from typing import Any, Callable
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import clock, demo, letters, logs, mailbox, ops, worker
+from . import clock, decisions, demo, letters, logs, mailbox, ops, worker
 from . import intake as intake_guard
 from .auth import (
     Caller,
@@ -125,7 +131,6 @@ from .config import parse_origins, settings
 from .context import run_context
 from .db import Conn, as_user, close_pool, connection, transaction
 from .demo_limit import room_for_demo
-from .executor import ACTION_VERBS, NotPending, approval_label, execute_approval
 from .idempotency import REPLAYED, Once, once
 from .overview import overview as build_overview
 from .overview import summary as build_summary
@@ -156,6 +161,7 @@ from .runs import (
 )
 from .search import search as run_search
 from .sources import ensure_sources
+from .today import today as build_today
 from .tools.approvals import Refused
 from .tools.money import check_quotable, raise_invoice
 from .tools.pitching import check_pitchable
@@ -414,6 +420,20 @@ def get_thread_detail(thread_id: str, user_id: str = Depends(get_current_user_id
         }
 
 
+class ReadBody(BaseModel):
+    #: The last message on the page. One that arrived since stays unread.
+    message_id: UUID
+
+
+@app.post("/threads/{thread_id}/read", status_code=204)
+def read_thread(
+    thread_id: str, req: ReadBody, user_id: str = Depends(get_current_user_id)
+) -> None:
+    """The conversation was opened. Safe to repeat."""
+    with connection() as conn:
+        threads.mark_read(conn, thread_id, user_id=user_id, message_id=str(req.message_id))
+
+
 class ContactBody(BaseModel):
     contact_email: str | None
 
@@ -481,13 +501,21 @@ def finish_mailbox(req: GoogleCallback, user_id: str = Depends(get_current_user_
     return get_mailbox(user_id)
 
 
-@app.post("/mailbox/check", dependencies=[Depends(_can_connect)])
+@app.post("/mailbox/check", status_code=202, dependencies=[Depends(_can_connect)])
 def check_mailbox(user_id: str = Depends(get_current_user_id)) -> dict:
-    """Look for replies now, not at the next few minutes' check (inbox.py)."""
+    """Look for replies now, not at the next few minutes' check (inbox.py).
+    Answers with a run to follow, whose outcome says how many came. A check
+    already waiting its turn becomes this one: were it to go first, it would
+    take the replies and this would find nothing."""
     with transaction() as conn:
-        mailboxes.lock(conn, user_id=user_id)
-        mailboxes.queue_check(conn, user_id=user_id, priority=jobs.SOMEONE_IS_WAITING)
-    return get_mailbox(user_id)
+        box = mailboxes.lock(conn, user_id=user_id)
+        if box is None:
+            raise HTTPException(409, "Gmail isn't connected.")
+        if box["status"] != "connected":
+            raise HTTPException(409, "Gmail needs reconnecting. You can do that in Settings.")
+        jobs.call_off_waiting(conn, user_id=user_id, kind="check_mail")
+        mailboxes.check_queued(conn, user_id=user_id)
+        return _queued(conn, user_id=user_id, kind="check_mail", label="Check for replies")
 
 
 @app.delete("/mailbox")
@@ -821,11 +849,19 @@ def get_search(q: str = "", user_id: str = Depends(get_current_user_id)) -> dict
 
 
 @app.get("/summary")
-def get_summary(user_id: str = Depends(get_current_user_id)) -> dict:
-    """Polled by the app chrome every 30s for the approvals badge, the
-    spend-against-cap line and the next scheduled wake. `owner`: whether to
-    offer the ops page."""
-    return build_summary(user_id) | {"owner": is_owner(user_id)}
+def get_summary(
+    caller: Caller = Depends(current_caller), user_id: str = Depends(get_current_user_id)
+) -> dict:
+    """What the app's frame shows on every page: counts, spend and the marks
+    on the clock. `owner`: whether to offer the ops page. `demo`: whether to
+    offer moving the clock."""
+    return build_summary(user_id) | {"owner": is_owner(user_id), "demo": caller.anonymous}
+
+
+@app.get("/today")
+def get_today(user_id: str = Depends(get_current_user_id)) -> dict:
+    """What needs the freelancer, what is happening, and what is next."""
+    return build_today(user_id)
 
 
 @app.get("/overview")
@@ -1024,22 +1060,48 @@ def chase_invoice(
 # ── approvals ───────────────────────────────────────────────────────────
 
 
-#: Every state an approval can be in once decided. `approved` is the moment
-#: between carrying it out and its letter being delivered -- a card must never
-#: vanish from both lists at once.
-DECIDED_STATUSES = ["approved", "executed", "rejected", "failed"]
+#: The three lists, which between them hold every card, so none can vanish
+#: from all of them. `held` can still be taken back; `approved` has been
+#: carried out and its letter is being delivered.
+LISTS = {
+    "pending": ["pending"],
+    "sending": ["held", "approved"],
+    "decided": ["executed", "rejected", "failed"],
+}
 
 
 @app.get("/approvals")
 def list_approvals(status: str = "pending", user_id: str = Depends(get_current_user_id)) -> list[dict]:
-    """`status=decided` returns the history -- everything already approved,
-    sent, rejected or failed, newest decision first. Without it, approving
-    a card made it disappear with nowhere to see what had happened to it."""
+    """`pending` is oldest first, the order to work through them; `decided` is
+    the latest 30, newest decision first."""
+    if status not in LISTS:
+        raise HTTPException(400, f"status must be one of {', '.join(LISTS)}")
     with connection() as conn:
         if status == "decided":
-            return approvals.decided(conn, user_id=user_id, statuses=DECIDED_STATUSES, limit=30)
-        waiting = approvals.waiting(conn, user_id=user_id, status=status)
+            return approvals.decided(conn, user_id=user_id, statuses=LISTS[status], limit=30)
+        waiting = approvals.waiting(conn, user_id=user_id, statuses=LISTS[status])
     return [letters.with_delivery(card) for card in waiting]
+
+
+@app.get("/approvals/{approval_id}")
+def get_approval(approval_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
+    """One letter in any state, with what was said before it."""
+    with connection() as conn:
+        try:
+            card = approvals.card(conn, approval_id, user_id=user_id)
+        except NotFound as exc:
+            raise HTTPException(404, "approval not found") from exc
+        # A pitch gets its conversation when it is carried out.
+        thread_id = card["payload"].get("thread_id") or card["opened_thread"]
+        opportunity_id = card["payload"].get("opportunity_id")
+        return {
+            "approval": letters.with_delivery(card),
+            "thread": thread_id and threads.get(conn, thread_id, user_id=user_id),
+            "messages": threads.messages(conn, thread_id, user_id=user_id) if thread_id else [],
+            "deal": thread_id and deals.on_thread(conn, thread_id, user_id=user_id),
+            "opportunity": opportunity_id
+            and opportunities.get(conn, opportunity_id, user_id=user_id),
+        }
 
 
 class EditApprovalRequest(BaseModel):
@@ -1054,7 +1116,7 @@ def _pending_approval(conn: Conn, approval_id: str, user_id: str) -> dict:
     except NotFound as exc:
         raise HTTPException(404, "approval not found") from exc
     if approval["status"] != "pending":
-        raise HTTPException(409, str(NotPending(approval["status"])))
+        raise HTTPException(409, f"approval is {approval['status']}, not pending")
     return approval
 
 
@@ -1081,39 +1143,33 @@ def edit_approval(
 def approve(
     approval_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
 ) -> Response:
-    """Carry out what the card says and queue its letter, in one transaction.
-    By the time this answers the quote, the deal and the conversation are
-    updated; the run to follow ends when the letter is delivered. An error
-    here means nothing happened and the card is still waiting."""
-    label = "You approved an action"
-
+    """Say yes. Nothing happens for `held_for` seconds, in which it can be
+    taken back (`/undo`); then a job carries it out (decisions.py). The run to
+    follow ends when the letter is delivered."""
     def act(conn: Conn) -> dict:
-        nonlocal label
         approval = _pending_approval(conn, approval_id, user_id)
-        label = approval_label(approval["action_type"])
         try:
-            return execute_approval(conn, approval)
+            return decisions.approve(conn, approval)
         except Refused as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    try:
-        return once.do(act, status_code=202)
-    except HTTPException:
-        raise
-    except Exception as exc:
-        # Everything was rolled back, so the attempt is recorded on its own.
-        record_failure(user_id, label=label, trigger_ref=approval_id, error=exc)
-        raise HTTPException(500, str(exc)) from exc
+    return once.do(act, status_code=202)
 
 
-def _close_draft(conn: Conn, approval: dict, user_id: str) -> None:
-    """A rejected card leaves nothing to send, and a draft left open would
-    stop the deal being quoted, or the quote invoiced, again."""
-    payload = approval["payload"]
-    if approval["action_type"] == "send_quote" and payload.get("quote_id"):
-        quotes.void_draft(conn, payload["quote_id"], user_id=user_id)
-    elif approval["action_type"] == "send_invoice" and payload.get("invoice_id"):
-        invoices.void_draft(conn, payload["invoice_id"], user_id=user_id)
+@app.post("/approvals/{approval_id}/undo")
+def undo_decision(
+    approval_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
+    """Take back a yes that is still held, or a no."""
+    def act(conn: Conn) -> dict:
+        try:
+            return decisions.take_back(conn, approval_id, user_id=user_id)
+        except NotFound as exc:
+            raise HTTPException(404, "approval not found") from exc
+        except decisions.TooLate as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    return once.do(act)
 
 
 @app.post("/approvals/{approval_id}/reject")
@@ -1121,18 +1177,7 @@ def reject(
     approval_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
 ) -> Response:
     def act(conn: Conn) -> dict:
-        approval = _pending_approval(conn, approval_id, user_id)
-        action = approval["action_type"]
-        approvals.mark_rejected(conn, approval_id, user_id=user_id)
-        _close_draft(conn, approval, user_id)
-        outcome = f"You rejected: {ACTION_VERBS.get(action, action)} — nothing was sent"
-        run_id = run_repo.start(
-            conn, user_id=user_id, trigger_type="manual", trigger_ref=approval_id
-        )
-        # Its own name: the screens read a step named for the action as an approval.
-        record_step(conn, run_id, user_id=user_id, seq=1, text=outcome, tool=f"reject_{action}")
-        run_repo.complete(conn, run_id, user_id=user_id, outcome=outcome)
-        return {"status": "rejected"}
+        return decisions.reject(conn, _pending_approval(conn, approval_id, user_id))
 
     return once.do(act)
 

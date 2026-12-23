@@ -25,6 +25,11 @@ class KeyTest(DatabaseTest):
     def send(self, path: str, key: str | None = None, **kw):
         return self.post(path, headers={"Idempotency-Key": key or self.key}, **kw)
 
+    def assert_sent_once(self, thread: str, path: str) -> None:
+        self.end_hold(path.split("/")[2])
+        self.assertEqual(len(self.rows("message", thread_id=thread)), 1)
+        self.assertEqual(self.rows("job", user_id=self.me, kind="carry_out", status="queued"), [])
+
     def test_the_second_request_gets_the_first_answer(self):
         thread, path = self.reply()
         first, second = self.send(path), self.send(path)
@@ -32,7 +37,7 @@ class KeyTest(DatabaseTest):
         self.assertEqual(first.json(), second.json())
         self.assertNotIn(REPLAYED, first.headers)
         self.assertEqual(second.headers[REPLAYED], "true")
-        self.assertEqual(len(self.rows("message", thread_id=thread)), 1)
+        self.assert_sent_once(thread, path)
         self.assertEqual(len(self.rows("agent_run", user_id=self.me)), 1)
 
     def test_without_a_key_nothing_is_remembered(self):
@@ -48,14 +53,14 @@ class KeyTest(DatabaseTest):
             self.assertEqual([a.status_code for a in answers], [202] * 6)
             self.assertEqual(len({a.json()["run_id"] for a in answers}), 1)
             self.assertEqual(sum(REPLAYED in a.headers for a in answers), 5)
-            self.assertEqual(len(self.rows("message", thread_id=thread)), 1)
+            self.assert_sent_once(thread, path)
 
     def test_a_duplicate_waits_for_the_one_in_flight(self):
         """The first is held open mid-transaction. The duplicate must neither
         run the work nor answer before the first has finished."""
         thread, path = self.reply()
         inside, release = threading.Event(), threading.Event()
-        real = approvals.mark_approved
+        real = approvals.mark_held
 
         def slow(*a, **kw):
             inside.set()
@@ -63,7 +68,7 @@ class KeyTest(DatabaseTest):
             return real(*a, **kw)
 
         answers = {}
-        with patch("clockwork.repo.approvals.mark_approved", slow):
+        with patch("clockwork.repo.approvals.mark_held", slow):
             first = threading.Thread(target=lambda: answers.update(first=self.send(path)))
             first.start()
             self.assertTrue(inside.wait(10))
@@ -76,12 +81,12 @@ class KeyTest(DatabaseTest):
             second.join(10)
         self.assertEqual(answers["first"].json(), answers["second"].json())
         self.assertIn(REPLAYED, answers["second"].headers)
-        self.assertEqual(len(self.rows("message", thread_id=thread)), 1)
+        self.assert_sent_once(thread, path)
 
     def test_a_duplicate_takes_over_when_the_one_in_flight_fails(self):
         thread, path = self.reply()
         inside, release = threading.Event(), threading.Event()
-        real, calls = approvals.mark_approved, []
+        real, calls = approvals.mark_held, []
 
         def fails_once(*a, **kw):
             calls.append(1)
@@ -92,7 +97,7 @@ class KeyTest(DatabaseTest):
             return real(*a, **kw)
 
         answers = {}
-        with patch("clockwork.repo.approvals.mark_approved", fails_once):
+        with patch("clockwork.repo.approvals.mark_held", fails_once):
             first = threading.Thread(target=lambda: answers.update(first=self.send(path)))
             first.start()
             self.assertTrue(inside.wait(10))
@@ -104,16 +109,16 @@ class KeyTest(DatabaseTest):
             second.join(10)
         self.assertEqual((answers["first"].status_code, answers["second"].status_code), (500, 202))
         self.assertNotIn(REPLAYED, answers["second"].headers)
-        self.assertEqual(len(self.rows("message", thread_id=thread)), 1)
+        self.assert_sent_once(thread, path)
 
     def test_an_error_is_not_remembered(self):
         thread, path = self.reply()
-        with patch("clockwork.executor.outbox.add", side_effect=BROKEN):
+        with patch("clockwork.repo.approvals.mark_held", side_effect=BROKEN):
             self.assertEqual(self.send(path).status_code, 500)
         self.assertEqual(self.rows("idempotency_key", user_id=self.me), [])
         again = self.send(path)
         self.assertEqual(again.status_code, 202, again.text)
-        self.assertEqual(len(self.rows("message", thread_id=thread)), 1)
+        self.assert_sent_once(thread, path)
 
     def test_a_key_used_for_something_else_is_refused(self):
         _, path = self.reply()

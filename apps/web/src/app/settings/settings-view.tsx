@@ -6,7 +6,7 @@ import { accessToken, forgetToken } from "@/lib/account";
 import { keepWorkspace, signOut } from "@/lib/session-actions";
 import { ProfileForm } from "@/app/profile/profile-form";
 import { Card, SectionHead } from "@/components/ui";
-import { useShell } from "@/components/shell/shell-context";
+import { useLook } from "@/components/shell/shell-context";
 
 /** The page origin does not change without a navigation, so there is
  *  genuinely nothing to subscribe to. */
@@ -108,7 +108,7 @@ export function SettingsView({
   /** More cards, between the intake link and the account. */
   children?: React.ReactNode;
 }) {
-  const { ambient, toggleAmbient, theme, toggleTheme } = useShell();
+  const [look, setLook] = useLook();
   const [copied, setCopied] = useState(false);
 
   // Built on the client so it carries whatever origin the app is
@@ -157,14 +157,12 @@ export function SettingsView({
             </span>
           </Row>
 
-          <Row
-            title="Ambient lighting"
-          >
-            <Toggle on={ambient} onClick={toggleAmbient} label="Ambient lighting" />
-          </Row>
-
-          <Row title="Light theme">
-            <Toggle on={theme === "light"} onClick={toggleTheme} label="Light theme" />
+          <Row title="Dark">
+            <Toggle
+              on={look === "dark"}
+              onClick={() => setLook(look === "dark" ? "light" : "dark")}
+              label="Dark"
+            />
           </Row>
         </div>
       </Card>

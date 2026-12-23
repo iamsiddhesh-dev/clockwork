@@ -31,13 +31,13 @@ Source → Score → Pitch → Reply → Quote → Invoice → Chase → Paid
 
 Use a wide browser window.
 
-1. Open the **[live demo](https://clockwork-live.vercel.app)** and set up a workspace: name, title, email, time zone, skills, rate, and a GitHub or portfolio link. Press **Find me work**. Setup takes about 1–2 minutes and opens the Overview with a summary.
-2. Open **Opportunities**. Each reason on a scored lead cites one of your projects and links to it.
-3. Press **Draft a pitch** on a lead and approve it in **Approvals**.
-4. In **Conversations**, open the new conversation, paste a made-up client reply asking for a quote, and press **Add reply**. The agent qualifies the lead and drafts a reply.
+1. Open the **[live demo](https://clockwork-live.vercel.app)** and set up a workspace: name, title, email, time zone, skills, rate, and a GitHub or portfolio link. Press **Find me work**. Setup takes about 1–2 minutes and opens **Today**.
+2. Open **Leads**. Each reason on a scored lead cites one of your projects and links to it.
+3. Press **Draft a pitch** on a lead and approve it in **Approvals**. A yes can be taken back for ten seconds.
+4. In **Clients**, open the new conversation, paste a made-up client reply asking for a quote, and press **Add reply**. The agent qualifies the lead and drafts a reply.
 5. On **Money**, press **Draft quote** if the agent didn't already draft one. Approve the quote, press **Client accepted**, then **Raise invoice**, and approve the invoice.
-6. Press **+7d** in the top bar and wait until it shows how many check-ins ran, then **+7d** and **+3d** again to pass the due date. A payment reminder appears in **Approvals**.
-7. Open **Runs** to see each run's steps, timings and cost.
+6. Press **7 days** beside **Jump ahead** at the top and wait until it says how many check-ins came due, then **7 days** and **3 days** again to pass the due date. A payment reminder appears in **Approvals**.
+7. Open **Activity** to see each run's steps, timings and cost.
 
 Models run on free tiers. If a step reports a rate limit, wait a minute and retry.
 

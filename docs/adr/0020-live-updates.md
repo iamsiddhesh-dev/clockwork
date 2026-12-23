@@ -11,7 +11,7 @@ the api's row level security runs as a role of our own. `authenticated`, which s
 - triggers on `approval` and `agent_run` send a message on the workspace's private channel of supabase realtime, `user:<id>`, when a row is made or its status changes. it names the table and nothing else (`db/027`).
 - one policy on `realtime.messages` lets a signed-in user join their own channel.
 - the page reads what changed through the api, as before.
-- only the approvals and runs screens open the connection. while one is up, the sidebar count listens on it too; on other pages the count stays on its 30-second poll.
+- only the approvals and runs screens open the connection (and later today, the first screen, for the same reason as approvals). while one is up, the sidebar count listens on it too; on other pages the count stays on its 30-second poll.
 - polling stays: at the old pace without the connection, every minute with it, never while the tab is hidden.
 - the connection is opened two seconds after the page has loaded.
 - the preflight answer is kept for two hours.

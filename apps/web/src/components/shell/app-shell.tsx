@@ -1,60 +1,103 @@
 "use client";
 
+import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Ambient } from "./ambient";
-import { ShellProvider } from "./shell-context";
-import { Sidebar } from "./sidebar";
-import { TopBar } from "./top-bar";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Band } from "./band";
+import { DecisionsProvider } from "./decisions";
+import { Finder } from "./finder";
+import { pageAt, redrawn } from "./nav";
+import { Rail, Tabs } from "./rail";
+import { ShellProvider, useShell } from "./shell-context";
+import { ToastsProvider } from "./toasts";
+import { wayBetween } from "./way";
 
-/** Routes that get the lighting and the page ground but none of the app
- *  chrome. Onboarding is deliberately a one-way corridor that ends in its
- *  own explicit buttons, /signin is reached with no workspace to put in a
- *  sidebar, and /intake is a public page shown to someone else's client --
- *  putting a sidebar full of the freelancer's pipeline on it would be
- *  absurd. */
+/** Pages without the frame. Setting up is a one-way corridor that ends in its
+ *  own buttons, sign-in has no workspace yet, and the intake form and the
+ *  opt-out page are read by someone else's client. */
 const BARE = ["/onboarding", "/signin", "/intake/", "/stop/"];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const bare = BARE.some((prefix) => pathname.startsWith(prefix));
-
-  if (bare) {
+  if (BARE.some((prefix) => pathname.startsWith(prefix))) {
     return (
-      <>
-        <Ambient />
-        <div
-          className="cw-page"
-          style={{ display: "grid", placeItems: "center", position: "relative" }}
-        >
-          <div style={{ position: "relative", zIndex: 1, width: "100%" }}>{children}</div>
-        </div>
-      </>
+      <div className="bare">
+        <div>{children}</div>
+      </div>
     );
   }
-
   return (
     <ShellProvider>
-      <Ambient />
-      {/* cw-page-app, not just cw-page: only the shell layout is pinned
-          to the window height, because only it has a sidebar that must
-          stay put and a main column that scrolls on its own. The bare
-          pages -- onboarding, sign-in, intake -- are ordinary documents
-          taller than the viewport, and pinning those simply made them
-          unscrollable. */}
-      <div className="cw-page cw-page-app">
-        <div className="cw-shell">
-          <Sidebar />
-          {/* cw-column, not just flex: the class carries the min-height
-              that lets this column scroll inside the shell instead of
-              stretching it. See globals.css. */}
-          <div className="cw-column" style={{ minWidth: 0, display: "flex", flexDirection: "column" }}>
-            <TopBar />
-            <main className="cw-main cw-enter" key={pathname}>
-              {children}
-            </main>
-          </div>
-        </div>
-      </div>
+      <ToastsProvider>
+        <DecisionsProvider>
+          <Frame>{children}</Frame>
+        </DecisionsProvider>
+      </ToastsProvider>
     </ShellProvider>
+  );
+}
+
+function Frame({ children }: { children: React.ReactNode }) {
+  const [finding, setFinding] = useState(false);
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setFinding(true);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  return (
+    <div className="app">
+      <Rail onFind={() => setFinding(true)} />
+      <main>
+        <Band />
+        <Page>{children}</Page>
+      </main>
+      <Tabs />
+      <Finder open={finding} onClose={() => setFinding(false)} />
+    </div>
+  );
+}
+
+function Page({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const box = useRef<HTMLDivElement>(null);
+  const from = useRef(pathname);
+
+  // Before the new page is painted: which way it comes in, and the keyboard
+  // starts from it rather than from the link that was pressed.
+  useLayoutEffect(() => {
+    if (from.current === pathname || !box.current) return;
+    box.current.dataset.way = wayBetween(from.current, pathname);
+    from.current = pathname;
+    box.current.focus({ preventScroll: true });
+  }, [pathname]);
+
+  const old = !redrawn(pathname);
+  return (
+    <div className={old ? "page old" : "page"} key={pathname} ref={box} tabIndex={-1}>
+      {old && <Parts pathname={pathname} />}
+      {children}
+    </div>
+  );
+}
+
+function Parts({ pathname }: { pathname: string }) {
+  const { summary } = useShell();
+  const parts = pageAt(pathname)?.parts?.filter((part) => !part.owner || summary?.owner);
+  if (!parts || !parts.some((part) => part.href === pathname)) return null;
+  return (
+    <nav className="parts" aria-label="In this page">
+      {parts.map((part) => (
+        <Link key={part.href} href={part.href} aria-current={part.href === pathname ? "page" : undefined}>
+          {part.label}
+        </Link>
+      ))}
+    </nav>
   );
 }

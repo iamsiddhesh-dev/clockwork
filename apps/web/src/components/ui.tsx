@@ -153,7 +153,7 @@ export function ApiDown({ what }: { what: string }) {
         {what} is taking a moment to load
       </h2>
       <p style={{ margin: "12px 0 0", fontSize: 14, color: "var(--dim)" }}>
-        Your data is safe. The agent is waking up — this usually takes a few seconds.
+        Your data is safe. The agent is waking up, which usually takes a few seconds.
       </p>
       <ApiDownRetry />
     </div>

@@ -24,8 +24,8 @@ export default async function WorkflowsPage() {
   return (
     <>
       <PageHead
-        kicker="Workflows"
-        title="One agent, four stages"
+        kicker="One agent, four kinds of work."
+        title="Workflows"
         aside={
           <p
             className="cw-mono"

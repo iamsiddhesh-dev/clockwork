@@ -86,7 +86,8 @@ def route(card: dict) -> Route:
 
 
 JOINED = (
-    "contact_email", "sender_name", "mailbox_email", "mailbox_status", "opted_out", "sent_subjects"
+    "contact_email", "sender_name", "mailbox_email", "mailbox_status", "opted_out", "sent_subjects",
+    "opened_thread",
 )
 
 

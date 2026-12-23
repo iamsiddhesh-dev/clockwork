@@ -31,7 +31,7 @@ export default async function SettingsPage(props: PageProps<"/settings">) {
 
   return (
     <>
-      <PageHead kicker="Settings" title="What the agent knows, and what it may do" />
+      <PageHead kicker="What the agent knows, and what it may do." title="Settings" />
       <SettingsView
         profile={profile as Profile | null}
         account={record}

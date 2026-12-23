@@ -18,14 +18,20 @@ socket and no database connection.
 at the local compose stack instead, and those tests run; without it they are
 skipped. The addresses are fixed to localhost here rather than read from the
 environment, so there is no setting that aims them at a real project.
+`TEST_DATABASE` only names another database on that same server, so parts of
+the suite can run side by side on copies of it.
 """
 
 import os
+import re
 
 DB_TESTS = os.environ.get("DB_TESTS") == "1"
 
 # From compose.yaml: throwaway values that only the local stack accepts.
-LOCAL_DATABASE_URL = "postgresql://postgres:postgres@localhost:54322/postgres"
+_DATABASE = os.environ.get("TEST_DATABASE", "postgres")
+if not re.fullmatch(r"[a-z0-9_]+", _DATABASE):
+    raise RuntimeError("TEST_DATABASE must be a plain database name")
+LOCAL_DATABASE_URL = f"postgresql://postgres:postgres@localhost:54322/{_DATABASE}"
 
 # Issuer of the tokens tests/tokens.py signs. Not a real project: the keys
 # are installed by the tests, never fetched.

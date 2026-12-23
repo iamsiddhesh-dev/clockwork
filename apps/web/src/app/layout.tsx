@@ -1,19 +1,50 @@
 import type { Metadata, Viewport } from "next";
-import { Figtree, Geist_Mono } from "next/font/google";
+import { Geist, Geist_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import { AppShell } from "@/components/shell/app-shell";
-import { NO_FLASH_SCRIPT } from "@/components/shell/shell-context";
+import { BEFORE_PAINT } from "@/components/shell/look";
 import "./globals.css";
+import "./legacy.css";
 
-const figtree = Figtree({
-  variable: "--font-figtree",
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
+const geist = Geist({ variable: "--font-geist", subsets: ["latin"] });
+
+// The square cut of the serif is not on Google Fonts. It comes from the geist
+// package (SIL Open Font License), and the letters of most titles are cut out
+// into a file less than half the size, because every page waits for it:
+//   pyftsubset GeistSerif-Square.woff2 --flavor=woff2 --unicodes=<LATIN>
+const geistSerif = localFont({
+  src: "../fonts/geist-serif-square-latin.woff2",
+  variable: "--font-geist-serif",
+  weight: "400",
+  adjustFontFallback: "Times New Roman",
+  // The same letters as the --unicodes above.
+  declarations: [
+    {
+      prop: "unicode-range",
+      value:
+        "U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+20B9,U+2122,U+2212",
+    },
+  ],
 });
 
+// The whole of it, fetched only by a page with a name the first one can't set.
+const geistSerifRest = localFont({
+  src: "../../node_modules/geist/dist/fonts/geist-serif/GeistSerif-Square.woff2",
+  variable: "--font-geist-serif-rest",
+  weight: "400",
+  preload: false,
+  adjustFontFallback: false,
+  declarations: [
+    { prop: "unicode-range", value: "U+0100-0130,U+0132-0151,U+0154-02BA,U+1E00-1EFF,U+20A0-20AB,U+20AD-20B8,U+20BA-20C0" },
+  ],
+});
+
+// Only on screens that are not redrawn yet, so never worth waiting for.
 const geistMono = Geist_Mono({
   variable: "--font-geist-mono",
   subsets: ["latin"],
   weight: ["400", "500"],
+  preload: false,
 });
 
 /**
@@ -34,7 +65,7 @@ const DESCRIPTION =
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
-  // Pages set their own short title ("Overview") and this frames it,
+  // Pages set their own short title ("Today") and this frames it,
   // so a row of open tabs says which screen each one is.
   title: { default: TITLE, template: "%s · Clockwork" },
   description: DESCRIPTION,
@@ -54,27 +85,22 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  // The browser chrome on mobile matches the page instead of flashing white.
-  themeColor: [
-    { media: "(prefers-color-scheme: dark)", color: "#050505" },
-    { media: "(prefers-color-scheme: light)", color: "#edeae6" },
-  ],
-  colorScheme: "dark light",
+  // The browser's own bar carries on from the band.
+  themeColor: "#d04800",
+  colorScheme: "light dark",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
-      // Written again on the client before paint; this is the
-      // server-rendered default so the markup is never attribute-less.
-      data-theme="dark"
-      data-ambient="on"
-      className={`${figtree.variable} ${geistMono.variable}`}
+      // Changed before the first paint for someone who picked dark.
+      data-theme="light"
+      className={`${geist.variable} ${geistSerif.variable} ${geistSerifRest.variable} ${geistMono.variable}`}
       suppressHydrationWarning
     >
       <head>
-        <script dangerouslySetInnerHTML={{ __html: NO_FLASH_SCRIPT }} />
+        <script dangerouslySetInnerHTML={{ __html: BEFORE_PAINT }} />
       </head>
       <body>
         <AppShell>{children}</AppShell>
