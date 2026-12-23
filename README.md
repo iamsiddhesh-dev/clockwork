@@ -101,7 +101,7 @@ Costs are logged per run. A daily spend cap switches the orchestrator to the wri
 - **Only answers to its own letters are read.** Mail in spam, automatic replies, bounces and anything you type back in Gmail yourself are not picked up. Paste those into the conversation.
 - **Sign-in is by email link.** Supabase Auth sends a magic link; "Try the demo" signs in anonymously and opens a workspace with sample data. Sending links to anyone outside the Supabase project's team needs an SMTP sender configured.
 - **No payment processor or tax handling.** Marking an invoice paid is a manual step.
-- **Free-tier model limits.** The providers allow tens to hundreds of requests a day each; a busy day can use them all. Gemini's free tier also uses what you send to improve Google's products, so it is never sent a client's email or form message, which leaves about 30 replies a day on Groq. Worked through, the free stack holds about 7 freelancers using it daily ([the sums](docs/capacity.md)).
+- **Free-tier model limits.** The providers allow tens to hundreds of requests a day each; a busy day can use them all. Gemini's free tier also uses what you send to improve Google's products, so it is never sent a client's email or form message, which leaves about 30 replies a day on Groq. Worked through, the free stack holds about 7 freelancers using it daily ([the sums](docs/capacity.md)). The public demo has a smaller share of each day, so it cannot use it all up ([why](docs/adr/0019-demo-limit.md)).
 
 ## Run it locally
 

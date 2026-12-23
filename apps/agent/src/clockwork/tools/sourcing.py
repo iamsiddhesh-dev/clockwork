@@ -24,6 +24,7 @@ from typing import Callable
 
 from ..context import current_user_id
 from ..db import Conn, connection, transaction
+from ..demo_limit import DemoLimitReached
 from ..evidence import (
     UNSUPPORTED_CAP,
     capped_score,
@@ -302,6 +303,8 @@ def score_in_batches(
         batch = rows[start : start + BATCH_SIZE]
         try:
             score_batch(batch, profile)
+        except DemoLimitReached:
+            raise  # every later batch would be refused too, and why should be said
         except Exception as exc:
             if retry(exc):
                 raise

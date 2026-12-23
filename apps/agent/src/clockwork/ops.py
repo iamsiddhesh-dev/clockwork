@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from .db import as_service, connection
+from .demo_limit import PREFIX as DEMO_BUDGETS
 from .intake import PREFIX as INTAKE_BUDGETS
 from .ledger import start_of_day
 from .llm.providers import Budget
@@ -92,7 +93,7 @@ def report() -> dict:
             "dead": ops.dead_jobs(conn, limit=DEAD_SHOWN),
             "leases_expired": expired,
             "calls": calls,
-            "allowances": _allowances(ops.allowances(conn, excluding=INTAKE_BUDGETS), now),
+            "allowances": _allowances(ops.allowances(conn, excluding=[INTAKE_BUDGETS, DEMO_BUDGETS]), now),
             "spent_today": ops.spent_since(conn, since=start_of_day()),
             "approvals": ops.approval_latency(conn, days=APPROVAL_DAYS),
             "window": {

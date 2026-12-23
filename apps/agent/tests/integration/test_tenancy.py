@@ -74,7 +74,6 @@ OWN_WRITES = {
     ("POST", "/accounts"),
     ("POST", "/demo"),
     ("DELETE", "/accounts/me"),
-    ("POST", "/runs"),
     ("POST", "/profile/import"),
     ("PUT", "/profile"),
     ("POST", "/opportunities/sync"),

@@ -37,10 +37,36 @@ def reserve(
     return row
 
 
+def give_back(conn: Conn, *, budget: str, limits: dict) -> None:
+    """Return one request to an allowance of our own (demo_limit.py)."""
+    conn.execute(
+        "select llm_settle(%s, %s, null, 1, 0, '{}', 0, false, false, 1, 0)",
+        [budget, Jsonb(limits)],
+    )
+
+
+def day_spent(conn: Conn, *, budgets: list[str]) -> bool:
+    """Whether any of these has no request left in its day, without taking one.
+    For allowances that refill through the day."""
+    row = conn.execute(
+        """
+        select exists (
+            select 1 from llm_bucket
+            where budget = any(%s) and metric = 'requests_day'
+              and remaining + capacity * extract(epoch from now() - refilled_at) / 86400 < 1
+        ) as spent
+        """,
+        [budgets],
+    ).fetchone()
+    assert row is not None
+    return row["spent"]
+
+
 def forget_idle(conn: Conn, *, prefix: str, hours: int = 24) -> None:
     """Drop budgets named `prefix...` that nothing has asked of for this long.
     Only for allowances that are whole again after a day, so that a missing row
-    and a kept one mean the same: the intake form's (intake.py)."""
+    and a kept one mean the same: the intake form's (intake.py) and a demo
+    workspace's (demo_limit.py)."""
     conn.execute(
         """
         delete from llm_budget b

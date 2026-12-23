@@ -6,13 +6,20 @@ from psycopg import sql
 from ..db import Conn
 
 
-def create(conn: Conn, *, user_id: str) -> bool:
+def create(conn: Conn, *, user_id: str, anonymous: bool) -> bool:
     """Make the workspace if it is not there. True if this call made it."""
     row = conn.execute(
-        "insert into account (id) values (%s) on conflict (id) do nothing returning id",
-        [user_id],
+        "insert into account (id, anonymous) values (%s, %s) "
+        "on conflict (id) do nothing returning id",
+        [user_id, anonymous],
     ).fetchone()
     return row is not None
+
+
+def is_anonymous(conn: Conn, *, user_id: str) -> bool:
+    """Whether this is a demo workspace, as of its last visit."""
+    row = conn.execute("select anonymous from account where id = %s", [user_id]).fetchone()
+    return bool(row and row["anonymous"])
 
 
 def exists(conn: Conn, *, user_id: str) -> bool:
@@ -25,26 +32,28 @@ def get(conn: Conn, *, user_id: str) -> dict | None:
     ).fetchone()
 
 
-def visit(*, user_id: str) -> sql.Composed:
-    """A row if the workspace exists, noting the visit.
+def visit(*, user_id: str, anonymous: bool) -> sql.Composed:
+    """A row if the workspace exists, noting the visit and whether it is still
+    a demo's.
 
     A statement for `db.run_alone` rather than a query on a connection: this
     runs before every signed-in request, and alone it costs one round trip
     where a block would cost three. Hence the id as a literal.
 
-    `last_seen_at` is written only once it is over an hour old. A write on
-    every request makes a new row version for information nobody reads at
-    that resolution.
+    `last_seen_at` is written only once it is over an hour old, or with
+    `anonymous` when that changes. A write on every request makes a new row
+    version for information nobody reads at that resolution.
     """
     return sql.SQL(
         """
         with touched as (
-            update account set last_seen_at = now()
-            where id = {id} and last_seen_at < now() - interval '1 hour'
+            update account set last_seen_at = now(), anonymous = {anonymous}
+            where id = {id}
+              and (last_seen_at < now() - interval '1 hour' or anonymous <> {anonymous})
         )
         select 1 as found from account where id = {id}
         """
-    ).format(id=sql.Literal(user_id))
+    ).format(id=sql.Literal(user_id), anonymous=sql.Literal(anonymous))
 
 
 def delete(conn: Conn, *, user_id: str) -> None:

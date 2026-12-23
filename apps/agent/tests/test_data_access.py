@@ -34,6 +34,8 @@ WITHOUT_USER_ID = {
     # The free model allowance, which every workspace spends.
     "llm.reserve",
     "llm.settle",
+    "llm.give_back",  # the demo's limits are named by workspace, in the budget
+    "llm.day_spent",
     "llm.forget_idle",  # the intake form's limits, which are nobody's rows either
     # The ops page and the counts behind it, which are about every workspace.
     "ops.tally",
@@ -50,6 +52,10 @@ WITHOUT_USER_ID = {
 #: The only functions that may run as the table owner, past row level
 #: security (docs/adr/0007-row-level-security.md).
 AS_SERVICE = {
+    # the demo's limits are kept with the model allowances, which are nobody's rows
+    "demo_limit.py _take",
+    "demo_limit.py _give_back",
+    "demo_limit.py room_for_demo",
     "worker.py _upkeep",  # reaps leases and promotes due tasks in every workspace
     "worker.py _lease_next",  # takes the next job, whoever it belongs to
     "worker.py _seconds_to_next_job",  # when the soonest queued job may run

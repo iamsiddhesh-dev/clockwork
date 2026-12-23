@@ -10,9 +10,10 @@ from unittest.mock import patch
 
 from clockwork import gmail, worker
 from clockwork.context import read_email, run_context
-from clockwork.db import as_service, connection
+from clockwork.db import as_service, as_user, connection, transaction
 from clockwork.repo import jobs
 from clockwork.retry import TryLater
+from clockwork.runs import queue_run
 from clockwork.schemas import LeadScore
 from tests.fake_gmail import Died, refusal
 from tests.injection_cases import CASES
@@ -358,13 +359,22 @@ class WhoMayReadTest(InboxTest):
             self.drain()
         self.assertEqual(asked, [True])
 
+    def asked_about_dana(self) -> str:
+        """A run asked for in words, not limited to one conversation."""
+        with as_user(self.me), transaction() as conn:
+            return queue_run(
+                conn, user_id=self.me, kind="run_agent", label="Working on it",
+                trigger_ref=None,
+                payload={"trigger_type": "manual", "trigger_ref": None, "prompt": "Look at Dana"},
+            )
+
     def test_a_run_that_comes_across_an_email_changes_from_then_on(self):
         """Not limited to the conversation: somebody asked the agent about it."""
         self.google.receive(self.on)
         self.answered()
         model = Seeing(
             asks_for(call("get_thread", {"thread_id": self.thread})), says("Read it."))
-        run = self.post("/runs", json={"prompt": "Look at Dana"}).json()["run_id"]
+        run = self.asked_about_dana()
         with patch("clockwork.agent.get_model", return_value=model):
             self.drain()
         self.assertEqual(model.private, [False, True])
@@ -374,7 +384,7 @@ class WhoMayReadTest(InboxTest):
         self.google.receive(self.on)
         self.answered()
         model = Seeing(asks_for(call("get_thread", {"thread_id": self.thread})), Died())
-        run = self.post("/runs", json={"prompt": "Look at Dana"}).json()["run_id"]
+        run = self.asked_about_dana()
         with patch("clockwork.agent.get_model", return_value=model):
             with self.assertRaises(Died):
                 self.drain()

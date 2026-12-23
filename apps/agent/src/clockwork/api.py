@@ -1,7 +1,6 @@
 """FastAPI app -- API + agent host.
 
 Routes:
-  POST  /runs                      -> 202 + a run: ask the agent
   GET   /runs                      -> list recent runs (Run Trace panel)
   POST  /accounts                  -> create a workspace (onboarding step 1)
   POST  /accounts/signin           -> find the workspace behind an email
@@ -101,7 +100,7 @@ import hashlib
 import json
 import time
 from contextlib import asynccontextmanager
-from typing import Any, Callable, Literal
+from typing import Any, Callable
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -125,6 +124,7 @@ from .auth import (
 from .config import parse_origins, settings
 from .context import run_context
 from .db import Conn, as_user, close_pool, connection, transaction
+from .demo_limit import room_for_demo
 from .executor import ACTION_VERBS, NotPending, approval_label, execute_approval
 from .idempotency import REPLAYED, Once, once
 from .overview import overview as build_overview
@@ -202,6 +202,10 @@ app.add_middleware(logs.RequestLog)
 # ignoring it.
 
 PAGE_MAX = 200
+
+
+#: On a route that leads to a model call (demo_limit.py).
+DEMO = [Depends(room_for_demo)]
 
 
 def page_window(limit: int, offset: int) -> tuple[int, int]:
@@ -306,30 +310,6 @@ def delete_me(user_id: str = Depends(get_current_user_id)) -> dict:
 
 
 # ── runs ────────────────────────────────────────────────────────────────
-
-
-class RunRequest(BaseModel):
-    trigger_type: Literal["message", "schedule", "manual"] = "manual"
-    trigger_ref: str | None = None
-    prompt: str
-
-
-@app.post("/runs", status_code=202)
-def create_run(
-    req: RunRequest, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
-) -> Response:
-    def act(conn: Conn) -> dict:
-        run_id = queue_run(
-            conn, user_id=user_id, kind="run_agent", label="Working on it",
-            trigger_type=req.trigger_type, trigger_ref=req.trigger_ref,
-            payload={
-                "trigger_type": req.trigger_type, "trigger_ref": req.trigger_ref,
-                "prompt": req.prompt,
-            },
-        )
-        return {"run_id": run_id}
-
-    return once.do(act, status_code=202)
 
 
 @app.get("/runs")
@@ -611,7 +591,7 @@ class ImportRequest(BaseModel):
     resume_text: str | None = None
 
 
-@app.post("/profile/import", status_code=202)
+@app.post("/profile/import", status_code=202, dependencies=DEMO)
 def post_profile_import(
     req: ImportRequest, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
 ) -> Response:
@@ -747,7 +727,7 @@ class ScoreRequest(BaseModel):
     limit: int = Field(10, ge=1, le=50)
 
 
-@app.post("/opportunities/score", status_code=202)
+@app.post("/opportunities/score", status_code=202, dependencies=DEMO)
 def score_opportunities(
     req: ScoreRequest, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
 ) -> Response:
@@ -786,7 +766,7 @@ def verify_links(
     )
 
 
-@app.post("/opportunities/{opportunity_id}/pitch", status_code=202)
+@app.post("/opportunities/{opportunity_id}/pitch", status_code=202, dependencies=DEMO)
 def pitch_opportunity(
     opportunity_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
 ) -> Response:
@@ -867,7 +847,7 @@ def list_deals(
     return paginate(deals.recently_updated, response, limit, offset, user_id=user_id)
 
 
-@app.post("/deals/{deal_id}/quote", status_code=202)
+@app.post("/deals/{deal_id}/quote", status_code=202, dependencies=DEMO)
 def quote_deal(
     deal_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
 ) -> Response:
@@ -1015,7 +995,7 @@ def mark_invoice_paid(
     return once.do(act)
 
 
-@app.post("/invoices/{invoice_id}/chase", status_code=202)
+@app.post("/invoices/{invoice_id}/chase", status_code=202, dependencies=DEMO)
 def chase_invoice(
     invoice_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
 ) -> Response:
@@ -1220,7 +1200,7 @@ def intake(
     return {"thread_id": thread_id, "run_id": run_id}
 
 
-@app.post("/threads/{thread_id}/not-spam", status_code=202)
+@app.post("/threads/{thread_id}/not-spam", status_code=202, dependencies=DEMO)
 def not_spam(
     thread_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
 ) -> Response:
@@ -1255,7 +1235,7 @@ class InboundMessage(BaseModel):
     body: str
 
 
-@app.post("/threads/{thread_id}/messages", status_code=202)
+@app.post("/threads/{thread_id}/messages", status_code=202, dependencies=DEMO)
 def log_inbound(
     thread_id: str,
     req: InboundMessage,
@@ -1312,7 +1292,7 @@ def get_clock(user_id: str = Depends(get_current_user_id)) -> dict:
     return {"now": clock.now(user_id).isoformat()}
 
 
-@app.post("/clock/advance")
+@app.post("/clock/advance", dependencies=DEMO)
 def advance_clock(req: ClockAdvanceRequest, user_id: str = Depends(get_current_user_id)) -> dict:
     new_now = clock.advance(user_id, req.days)
     ran = worker.drain(ADVANCE_BUDGET_SECONDS, user_id=user_id).ran
