@@ -65,6 +65,8 @@ export function dayAt(at: Date, start: Date): number {
 function belongs(moment: Moment, page: PageKey): boolean {
   if (!SHOWN[page].includes(moment.kind)) return false;
   if (page === "money") return MONEY.includes(moment.action ?? "");
+  // A pitch is to a lead, who is nobody's client yet.
+  if (page === "clients") return moment.thread_id !== null;
   if (page === "leads") return moment.kind === "scored" || moment.action === "send_pitch";
   return true;
 }
@@ -93,8 +95,8 @@ function hrefOf(moment: Moment, page: PageKey): string | null {
   if (["letter", "sending", "sent"].includes(moment.kind)) {
     return `${page === "today" ? "/today" : "/approvals"}/${moment.id}`;
   }
-  if (moment.kind === "scored") return "/opportunities";
-  return moment.thread_id ? `/threads/${moment.thread_id}` : null;
+  if (moment.kind === "scored") return "/leads";
+  return moment.thread_id ? `/clients/${moment.thread_id}` : null;
 }
 
 const MARKS: Record<Moment["kind"], Spot["mark"]> = {

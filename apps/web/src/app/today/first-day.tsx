@@ -48,7 +48,7 @@ export function FirstDay({
             name={w.name ?? "The agent"}
             what={cleanText(w.label) || "At work"}
             when="Now"
-            href={`/runs/${w.id}`}
+            href={`/activity/${w.id}`}
           />
         ))}
         <Group title="Good to do first" />
@@ -63,7 +63,7 @@ export function FirstDay({
                 ? "Look through them, or fetch more"
                 : "Fetch the job boards"
           }
-          href="/opportunities"
+          href="/leads"
         />
         {start.mailbox_available && (
           <Line

@@ -29,7 +29,21 @@ if (process.env.VERCEL) {
   }
 }
 
+/** Addresses from before the pages were redrawn: bookmarks, and links kept in
+ *  old messages. */
+const MOVED = [
+  ["/threads", "/clients"],
+  ["/threads/:id", "/clients/:id"],
+  ["/deals", "/clients"],
+  ["/opportunities", "/leads"],
+  ["/runs", "/activity"],
+  ["/runs/:id", "/activity/:id"],
+  ["/workflows", "/activity"],
+];
+
 const nextConfig: NextConfig = {
+  redirects: async () =>
+    MOVED.map(([source, destination]) => ({ source, destination, permanent: false })),
   // So that an error report's stack can be read: Sentry fetches the map beside
   // each script. The source is public anyway. Only where errors are reported.
   productionBrowserSourceMaps: Boolean(process.env.NEXT_PUBLIC_SENTRY_DSN),

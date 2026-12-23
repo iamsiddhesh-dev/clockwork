@@ -15,8 +15,6 @@ export type NavPage = {
   label: string;
   /** Other addresses that belong to this page. */
   also?: string[];
-  /** The screens a page is spread over until it is one. */
-  parts?: { href: string; label: string; owner?: boolean }[];
   /** A little space above it. */
   apart?: boolean;
 };
@@ -24,30 +22,10 @@ export type NavPage = {
 export const PAGES: NavPage[] = [
   { key: "today", href: "/today", label: "Today" },
   { key: "approvals", href: "/approvals", label: "Approvals" },
-  {
-    key: "clients",
-    href: "/threads",
-    label: "Clients",
-    also: ["/deals"],
-    parts: [
-      { href: "/threads", label: "Conversations" },
-      { href: "/deals", label: "Deals" },
-    ],
-  },
-  { key: "leads", href: "/opportunities", label: "Leads" },
+  { key: "clients", href: "/clients", label: "Clients" },
+  { key: "leads", href: "/leads", label: "Leads" },
   { key: "money", href: "/money", label: "Money" },
-  {
-    key: "activity",
-    href: "/runs",
-    label: "Activity",
-    also: ["/workflows", "/ops"],
-    parts: [
-      { href: "/runs", label: "Runs" },
-      { href: "/workflows", label: "Workflows" },
-      { href: "/ops", label: "Operations", owner: true },
-    ],
-    apart: true,
-  },
+  { key: "activity", href: "/activity", label: "Activity", also: ["/ops"], apart: true },
   { key: "settings", href: "/settings", label: "Settings", also: ["/profile"] },
 ];
 
@@ -65,7 +43,9 @@ export function pageAt(pathname: string): NavPage | null {
 
 /** Pages drawn in the new look. The others bring their own parts. */
 export function redrawn(pathname: string): boolean {
-  return under(pathname, "/today") || under(pathname, "/approvals");
+  return ["/today", "/approvals", "/clients", "/leads", "/money", "/activity"].some((href) =>
+    under(pathname, href),
+  );
 }
 
 /** What is waiting on a page. Only letters to approve are the

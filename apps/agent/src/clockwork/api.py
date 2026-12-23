@@ -105,6 +105,7 @@ import hashlib
 import json
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Any, Callable
 from uuid import UUID
 
@@ -113,7 +114,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import clock, decisions, demo, letters, logs, mailbox, ops, worker
+from . import clients as client_book
+from . import clock, decisions, demo, letters, logs, mailbox, ops, payments, worker
 from . import intake as intake_guard
 from .auth import (
     Caller,
@@ -127,6 +129,7 @@ from .auth import (
     is_owner,
     owner_only,
 )
+from .clock import now as clock_now
 from .config import parse_origins, settings
 from .context import run_context
 from .db import Conn, as_user, close_pool, connection, transaction
@@ -141,6 +144,7 @@ from .repo import (
     deals,
     invoices,
     jobs,
+    lists,
     mailboxes,
     opportunities,
     outbox,
@@ -151,6 +155,7 @@ from .repo import (
     threads,
 )
 from .repo import runs as run_repo
+from .repo import today as today_repo
 from .runs import (
     queue_conversation_run,
     queue_intake_run,
@@ -716,12 +721,14 @@ def opportunity_stats(user_id: str = Depends(get_current_user_id)) -> dict:
         sources = ensure_sources(user_id, conn)
         counted = opportunities.counts_by_source(conn, user_id=user_id)
         to_score = left_to_score(conn, user_id)
+        worth = opportunities.worth_a_pitch(conn, user_id=user_id)
     by_source = {row["source_id"]: row["total"] for row in counted}
 
     return {
         "total": sum(row["total"] for row in counted),
         "scored": sum(row["scored"] for row in counted),
         "to_score": to_score,
+        "worth": worth,
         "by_source": {source["id"]: by_source.get(source["id"], 0) for source in sources},
     }
 
@@ -819,6 +826,32 @@ def pitch_opportunity(
         )
 
     return once.do(act, status_code=202)
+
+
+@app.get("/opportunities/{opportunity_id}")
+def get_opportunity(opportunity_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
+    """One posting, and the pitch for it that is waiting or on its way."""
+    with connection() as conn:
+        found = opportunities.with_deal(conn, opportunity_id, user_id=user_id)
+        if not found:
+            raise HTTPException(404, "opportunity not found")
+        pitch = approvals.standing_pitch(conn, user_id=user_id, opportunity_id=opportunity_id)
+        letter = None
+        if pitch and pitch["status"] != "executed":
+            letter = _letter(conn, approvals.card(conn, pitch["id"], user_id=user_id), user_id)
+        return {"opportunity": found, "letter": letter}
+
+
+@app.post("/opportunities/{opportunity_id}/restore")
+def restore_opportunity(
+    opportunity_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
+    """Take back a dismissal. Asked of one that was not dismissed, it says so
+    by changing nothing."""
+    try:
+        return once.do(lambda conn: opportunities.restore(conn, opportunity_id, user_id=user_id))
+    except NotFound as exc:
+        raise HTTPException(404, "opportunity not found") from exc
 
 
 @app.post("/opportunities/{opportunity_id}/dismiss")
@@ -997,42 +1030,61 @@ def invoice_quote(
         raise
 
 
+def _invoice(row: dict) -> dict:
+    """An invoice as the api says it: what an undo would restore is ours."""
+    return {key: value for key, value in row.items() if key != "before_paid"}
+
+
 @app.get("/invoices")
 def list_invoices(user_id: str = Depends(get_current_user_id)) -> list[dict]:
     with connection() as conn:
-        return invoices.newest_first(conn, user_id=user_id)
+        return [_invoice(row) for row in invoices.newest_first(conn, user_id=user_id)]
+
+
+def _record_payment(once: Once, act: Callable[[Conn], dict]) -> Response:
+    def told(conn: Conn) -> dict:
+        try:
+            return _invoice(act(conn))
+        except NotFound as exc:
+            raise HTTPException(404, "invoice not found") from exc
+        except payments.Refused as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    return once.do(told)
 
 
 @app.post("/invoices/{invoice_id}/paid")
 def mark_invoice_paid(
     invoice_id: str, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
 ) -> Response:
-    """The human records that the money arrived. Closes the deal as won
-    and, critically, cancels the pending chase task -- an agent that keeps
-    dunning a client who already paid is worse than one that never
-    chased at all."""
-    def act(conn: Conn) -> dict:
-        # Cancelling the scheduled task is not enough on its own: a reminder
-        # already drafted is a live card in the Approval Inbox, and approving
-        # it would dun a client who has paid. (One already approved but not
-        # yet delivered is withdrawn by delivery.py.) Done before the invoice
-        # is locked, because approving a card locks the two in that order.
-        approvals.reject_pending_chases(conn, user_id=user_id, invoice_id=invoice_id)
-        try:
-            invoice = invoices.lock(conn, invoice_id, user_id=user_id)
-        except NotFound as exc:
-            raise HTTPException(404, "invoice not found") from exc
-        if invoice["status"] == "paid":
-            return invoice
-        if invoice["status"] != "sent":
-            raise HTTPException(409, f"invoice is {invoice['status']!r}, not 'sent'")
+    """The human records that the money arrived. Closes the deal as won and
+    stops anything that would chase it: an agent that keeps dunning a client
+    who already paid is worse than one that never chased at all."""
+    return _record_payment(
+        once, lambda conn: payments.mark_paid(conn, invoice_id, user_id=user_id)
+    )
 
-        updated = invoices.mark_paid(conn, invoice_id, user_id=user_id)
-        deals.set_stage(conn, invoice["deal_id"], user_id=user_id, stage="won")
-        tasks.cancel_pending(conn, user_id=user_id, kind="invoice_chase", subject_id=invoice_id)
-        return updated
 
-    return once.do(act)
+class UndoPaidRequest(BaseModel):
+    #: Which mark to take back, so an old one cannot undo a later payment.
+    paid_at: datetime
+
+
+@app.post("/invoices/{invoice_id}/paid/undo")
+def undo_invoice_paid(
+    invoice_id: str,
+    req: UndoPaidRequest,
+    once: Once = Depends(once),
+    user_id: str = Depends(get_current_user_id),
+) -> Response:
+    """It was marked paid by mistake. Puts back what the mark stopped; a
+    reminder waits for a yes again."""
+    return _record_payment(
+        once,
+        lambda conn: payments.undo_paid(
+            conn, invoice_id, user_id=user_id, paid_at=req.paid_at
+        ),
+    )
 
 
 @app.post("/invoices/{invoice_id}/chase", status_code=202, dependencies=DEMO)
@@ -1091,17 +1143,104 @@ def get_approval(approval_id: str, user_id: str = Depends(get_current_user_id)) 
             card = approvals.card(conn, approval_id, user_id=user_id)
         except NotFound as exc:
             raise HTTPException(404, "approval not found") from exc
-        # A pitch gets its conversation when it is carried out.
-        thread_id = card["payload"].get("thread_id") or card["opened_thread"]
-        opportunity_id = card["payload"].get("opportunity_id")
+        return _letter(conn, card, user_id)
+
+
+def _letter(conn: Conn, card: dict, user_id: str) -> dict:
+    # A pitch gets its conversation when it is carried out.
+    thread_id = card["payload"].get("thread_id") or card["opened_thread"]
+    opportunity_id = card["payload"].get("opportunity_id")
+    return {
+        "approval": letters.with_delivery(card),
+        "thread": thread_id and threads.get(conn, thread_id, user_id=user_id),
+        "messages": threads.messages(conn, thread_id, user_id=user_id) if thread_id else [],
+        "deal": thread_id and deals.on_thread(conn, thread_id, user_id=user_id),
+        "opportunity": opportunity_id
+        and opportunities.get(conn, opportunity_id, user_id=user_id),
+    }
+
+
+# ── clients, money, activity ────────────────────────────────────────────
+
+
+@app.get("/clients")
+def list_clients(user_id: str = Depends(get_current_user_id)) -> dict:
+    return client_book.listed(user_id)
+
+
+@app.get("/clients/{thread_id}")
+def get_client(thread_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
+    """Everything a client's page shows: where they stand, the letter waiting
+    on them, what was said, and what they were quoted and owe."""
+    with connection() as conn:
+        now = clock_now(user_id, conn)
+        thread = threads.get(conn, thread_id, user_id=user_id)
+        if not thread:
+            raise HTTPException(404, "client not found")
+        deal = deals.on_thread(conn, thread_id, user_id=user_id)
+        owed = lists.money(conn, user_id=user_id, limit=client_book.MOST)
+        theirs = [row for row in owed if row["thread_id"] == thread_id]
+        card_id = lists.letter_on_thread(conn, thread_id, user_id=user_id)
+        letter = card_id and _letter(
+            conn, approvals.card(conn, card_id, user_id=user_id), user_id
+        )
         return {
-            "approval": letters.with_delivery(card),
-            "thread": thread_id and threads.get(conn, thread_id, user_id=user_id),
-            "messages": threads.messages(conn, thread_id, user_id=user_id) if thread_id else [],
-            "deal": thread_id and deals.on_thread(conn, thread_id, user_id=user_id),
-            "opportunity": opportunity_id
-            and opportunities.get(conn, opportunity_id, user_id=user_id),
+            "now": now.isoformat(),
+            "client": client_book.one(conn, thread_id, user_id=user_id, now=now),
+            "thread": thread,
+            "messages": letter["messages"] if letter
+            else threads.messages(conn, thread_id, user_id=user_id),
+            "deal": deal,
+            "letter": letter,
+            "money": theirs,
+            "check": next(
+                (
+                    {"kind": task["kind"], "due_at": task["due_at"]}
+                    for task in today_repo.coming_up(conn, user_id=user_id, limit=client_book.MOST)
+                    if task["thread_id"] == thread_id
+                ),
+                None,
+            ),
+            "can_quote": bool(
+                deal and deal["stage"] not in ("won", "lost") and not thread["spam_reason"]
+                and not quotes.open_for_deal(conn, deal["id"], user_id=user_id)
+                # Work already invoiced has its price.
+                and not any(row["kind"] == "invoice" for row in theirs)
+            ),
         }
+
+
+@app.get("/money")
+def list_money(user_id: str = Depends(get_current_user_id)) -> dict:
+    with connection() as conn:
+        return {
+            "now": clock_now(user_id, conn).isoformat(),
+            "rows": lists.money(conn, user_id=user_id, limit=client_book.MOST),
+        }
+
+
+@app.get("/activity")
+def list_activity(
+    limit: int = 25, offset: int = 0, user_id: str = Depends(get_current_user_id)
+) -> dict:
+    """What the agent did, newest first, each with who it was about."""
+    with connection() as conn:
+        return {
+            "now": clock_now(user_id, conn).isoformat(),
+            "rows": lists.activity(
+                conn, user_id=user_id, limit=max(1, min(limit, 100)), offset=max(0, offset)
+            ),
+            **lists.run_counts(conn, user_id=user_id),
+        }
+
+
+@app.get("/activity/{run_id}")
+def get_activity(run_id: str, user_id: str = Depends(get_current_user_id)) -> dict:
+    with connection() as conn:
+        found = lists.activity_of(conn, run_id, user_id=user_id)
+    if not found:
+        raise HTTPException(404, "run not found")
+    return found
 
 
 class EditApprovalRequest(BaseModel):

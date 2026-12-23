@@ -61,6 +61,39 @@ def cancel_pending(conn: Conn, *, user_id: str, kind: str, subject_id: str) -> N
     )
 
 
+def waiting(conn: Conn, *, user_id: str, kind: str, subject_id: str) -> dict | None:
+    """The check-in still to happen: not yet due, or handed to a job."""
+    return conn.execute(
+        """
+        select * from task
+        where user_id = %s and kind = %s and subject_id = %s and status in ('pending', 'running')
+        """,
+        [user_id, kind, subject_id],
+    ).fetchone()
+
+
+def restore(
+    conn: Conn, *, user_id: str, kind: str, subject_id: str, due_at: str, fire_again: bool
+) -> None:
+    """Undo a cancel. One re-armed since for another date is left as it is.
+    `fire_again` moves it a millisecond, so that a job queued for the old date
+    finds it has moved and it is handed to a new one."""
+    conn.execute(
+        """
+        update task
+        set status = 'pending',
+            due_at = due_at + case when %(again)s then interval '1 millisecond' else interval '0' end
+        where user_id = %(user_id)s and kind = %(kind)s and subject_id = %(subject_id)s
+          and due_at = %(due_at)s::timestamptz
+          and (status in ('cancelled', 'done') or (%(again)s and status = 'running'))
+        """,
+        {
+            "user_id": user_id, "kind": kind, "subject_id": subject_id,
+            "due_at": due_at, "again": fire_again,
+        },
+    )
+
+
 def get(conn: Conn, task_id: str, *, user_id: str) -> dict | None:
     return conn.execute(
         "select * from task where id = %s and user_id = %s", [task_id, user_id]

@@ -58,7 +58,7 @@ def _no_longer_wanted(conn: Conn, letter: dict, user_id: str) -> str | None:
     apart, but a letter can also wait out retries, or be retried by hand."""
     if letter["action_type"] != "send_payment_chase":
         return None
-    invoice = invoices.get(conn, letter["invoice_id"], user_id=user_id)
+    invoice = invoices.settled_or_not(conn, letter["invoice_id"], user_id=user_id)
     if invoice is None or invoice["status"] == "sent":
         return None
     return f"invoice {invoice['number']} is {invoice['status']!r} -- the reminder was not sent"

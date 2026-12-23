@@ -111,6 +111,16 @@ def take_back(conn: Conn, approval_id: str, *, user_id: str) -> dict:
     return {"status": "pending"}
 
 
+def call_off_held(conn: Conn, card: dict, *, user_id: str, why: str) -> None:
+    """A held card was turned down by something other than an undo. Its job is
+    forgotten and its run says why, so neither is left waiting. The caller
+    locked the job before the card."""
+    run_id = runs.of_job(conn, card["held_job"], user_id=user_id)
+    if run_id:
+        _record(conn, run_id, card | {"user_id": user_id}, why, verb="cancel")
+    jobs.call_off(conn, card["held_job"], user_id=user_id)
+
+
 def _said(action: str) -> str:
     return ACTION_VERBS.get(action, action)
 

@@ -13,10 +13,6 @@ export function formatDateTime(iso: string): string {
   return new Date(iso).toLocaleString(LOCALE);
 }
 
-export function formatDate(iso: string): string {
-  return new Date(iso).toLocaleDateString(LOCALE);
-}
-
 // Same ambient-locale hazard applies to Number.prototype.toLocaleString()
 // (grouping separators, decimal marks) -- pin it here too.
 export function formatNumber(n: number): string {

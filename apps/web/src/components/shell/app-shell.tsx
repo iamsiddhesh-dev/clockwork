@@ -1,14 +1,13 @@
 "use client";
 
-import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Band } from "./band";
 import { DecisionsProvider } from "./decisions";
 import { Finder } from "./finder";
-import { pageAt, redrawn } from "./nav";
+import { redrawn } from "./nav";
 import { Rail, Tabs } from "./rail";
-import { ShellProvider, useShell } from "./shell-context";
+import { ShellProvider } from "./shell-context";
 import { ToastsProvider } from "./toasts";
 import { wayBetween } from "./way";
 
@@ -81,23 +80,7 @@ function Page({ children }: { children: React.ReactNode }) {
   const old = !redrawn(pathname);
   return (
     <div className={old ? "page old" : "page"} key={pathname} ref={box} tabIndex={-1}>
-      {old && <Parts pathname={pathname} />}
       {children}
     </div>
-  );
-}
-
-function Parts({ pathname }: { pathname: string }) {
-  const { summary } = useShell();
-  const parts = pageAt(pathname)?.parts?.filter((part) => !part.owner || summary?.owner);
-  if (!parts || !parts.some((part) => part.href === pathname)) return null;
-  return (
-    <nav className="parts" aria-label="In this page">
-      {parts.map((part) => (
-        <Link key={part.href} href={part.href} aria-current={part.href === pathname ? "page" : undefined}>
-          {part.label}
-        </Link>
-      ))}
-    </nav>
   );
 }

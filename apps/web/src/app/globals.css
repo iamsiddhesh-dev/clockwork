@@ -700,7 +700,7 @@ a.line:focus-visible::before {
   font-size: 14px;
   line-height: 20px;
 }
-.line .when.late {
+.line .amount.late {
   color: var(--bad);
 }
 .line > .go {
@@ -980,7 +980,7 @@ textarea.letter-text {
   font: 500 15px/24px var(--sans);
   overflow-wrap: anywhere;
 }
-.said time {
+.said > div > time {
   display: block;
   color: var(--faint);
   font-size: 13.5px;
@@ -1014,6 +1014,190 @@ textarea.letter-text {
   text-decoration: underline;
   text-underline-offset: 3px;
   text-decoration-color: var(--line2);
+}
+
+/* ── a client, a lead, a run ─────────────────────────────────────── */
+
+.field {
+  display: block;
+  width: 100%;
+  min-height: 42px;
+  padding: 9px 12px;
+  border: 1px solid var(--line2);
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+}
+.field:focus {
+  border-color: var(--ink);
+  outline: 0;
+}
+textarea.field {
+  resize: vertical;
+}
+.acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+.acts > .btn.quiet {
+  padding: 0 10px;
+}
+.notes .btn {
+  margin-top: 10px;
+}
+.notes .acts .btn {
+  margin-top: 0;
+}
+.notes .field {
+  margin-top: 6px;
+}
+.wrong {
+  margin: 8px 0 0;
+  color: var(--bad);
+  font-size: 14px;
+  line-height: 20px;
+}
+.panel {
+  padding: 20px 28px 24px;
+  border: 1px solid var(--line2);
+}
+.panel h2 {
+  margin: 0;
+  font: 500 15px/24px var(--sans);
+}
+.panel p {
+  margin: 4px 0 0;
+  max-width: 62ch;
+  color: var(--sub);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* A section that opens a column starts level with the notes beside it. */
+.two > div > .group:first-child {
+  padding-top: 0;
+}
+.two > div > .panel + .group,
+.two > div > .letter + .group {
+  padding-top: 34px;
+}
+.reply {
+  margin-top: 24px;
+}
+.reply label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--sub);
+  font-size: 14.5px;
+}
+.reply > p {
+  margin: 10px 0 0;
+  color: var(--sub);
+  font-size: 14px;
+}
+.reasons p + p {
+  margin-top: 10px;
+}
+.reasons a,
+.say a,
+.posting a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--line2);
+}
+.reasons .from {
+  color: var(--faint);
+}
+.posting {
+  padding: 18px 0;
+  border-bottom: 1px solid var(--line);
+}
+.posting summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.posting p {
+  margin: 12px 0 0;
+  max-width: 72ch;
+  color: var(--sub);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding-top: 24px;
+  color: var(--faint);
+  font-size: 14.5px;
+}
+.offer .btn {
+  color: var(--ink);
+}
+.offer .btn.ink {
+  color: var(--bg);
+}
+.offer .end {
+  margin-left: auto;
+  color: var(--sub);
+}
+.steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.step {
+  display: grid;
+  grid-template-columns: 76px 9px minmax(0, 1fr);
+  gap: 0 16px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+.step time {
+  color: var(--faint);
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+.step .mark {
+  margin-top: 8px;
+}
+.step h3 {
+  margin: 0;
+  font: 500 15px/24px var(--sans);
+}
+.step p {
+  margin: 2px 0 0;
+  color: var(--sub);
+  font-size: 14.5px;
+  line-height: 22px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.step small {
+  display: block;
+  margin-top: 4px;
+  color: var(--faint);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.gave-up .amount .btn {
+  height: 34px;
+  padding: 0 14px;
+}
+.pages {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 22px;
+  color: var(--faint);
+  font-size: 14px;
+}
+.pages span {
+  margin-right: auto;
 }
 
 /* ── messages at the foot ────────────────────────────────────────── */
@@ -1343,6 +1527,26 @@ textarea.letter-text {
   }
   .said {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .panel {
+    padding-inline: 18px;
+  }
+  .offer .end {
+    margin-left: 0;
+  }
+  .step {
+    grid-template-columns: 9px minmax(0, 1fr);
+  }
+  .step time {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .step .mark {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .step > div {
+    grid-column: 2;
   }
   .said > div:first-child {
     display: flex;

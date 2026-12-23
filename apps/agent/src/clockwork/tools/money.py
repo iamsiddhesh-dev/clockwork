@@ -587,6 +587,14 @@ def chase_payment_for(invoice_id: str) -> dict:
 
     try:
         with transaction() as conn:
+            # The model took a while, and it may have been paid meanwhile.
+            # Locked, so a mark made now waits and then sees this reminder.
+            current = invoices.lock(conn, invoice_id, user_id=user_id)
+            if current["status"] != "sent":
+                return {
+                    "action": "none",
+                    "reason": f"invoice {current['number']} is {current['status']!r}, nothing to chase",
+                }
             approval_id = create_approval(
                 conn,
                 action_type="send_payment_chase",

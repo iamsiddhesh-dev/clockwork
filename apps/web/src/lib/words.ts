@@ -5,6 +5,11 @@ import { approvalEffects } from "./humanize";
 
 const NUMBERS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
 
+/** "Two", "14". */
+export function numberWord(n: number): string {
+  return String(NUMBERS[n] ?? n);
+}
+
 /** "Two letters", "One thing", "14 leads". */
 export function howMany(n: number, one: string, many = `${one}s`): string {
   return `${NUMBERS[n] ?? n} ${n === 1 ? one : many}`;
