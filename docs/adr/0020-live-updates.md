@@ -31,6 +31,7 @@ the api's row level security runs as a role of our own. `authenticated`, which s
 - the page's policy is checked when it joins and again with each new token.
 - free plan limits, checked 2026-12-23: 200 connections at once, 100 messages a second, 2,000,000 messages a month. a tab is one connection.
 - a message that is not sent is a warning in the database's log and the write goes on. the minute's poll covers it.
+- supabase makes its messages table's partition for a day once a client has connected. until then a message is dropped with that warning (seen on the hosted project), which costs nothing: nobody is listening.
 - with a local database and the hosted sign-in, the connection is joined and nothing is ever sent, so a change takes up to a minute to show.
 - migration `027` must be applied for messages to be sent. the app works without it, by polling.
 - "allow public access" in realtime's settings can be turned off: this app joins private channels only.
