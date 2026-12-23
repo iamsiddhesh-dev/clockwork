@@ -98,17 +98,17 @@ def dead_jobs(conn: Conn, *, limit: int) -> list[dict]:
     ).fetchall()
 
 
-def allowances(conn: Conn, *, excluding: str) -> list[dict]:
+def allowances(conn: Conn, *, excluding: list[str]) -> list[dict]:
     """Each limit of each model's allowance, as last counted."""
     return conn.execute(
         """
         select b.budget, k.metric, k.capacity, k.remaining, k.refilled_at,
                b.blocked_until, b.open_until
         from llm_budget b join llm_bucket k using (budget)
-        where b.budget not like %s
+        where b.budget not like all(%s)
         order by b.budget, k.metric
         """,
-        [excluding + "%"],
+        [[prefix + "%" for prefix in excluding]],
     ).fetchall()
 
 

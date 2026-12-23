@@ -14,6 +14,7 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from . import demo_limit
 from .context import current_run_id, current_user_id, next_event_seq
 from .db import Conn, connection
 from .llm import schema
@@ -211,7 +212,7 @@ def invoke_model(
     run_id = current_run_id()
 
     resolved_role = resolve_role(user_id, role, run_id=run_id)
-    model = get_model(resolved_role)
+    model = demo_limit.limited(get_model(resolved_role), user_id)
     messages = [{"role": "system", "content": system_prompt}] if system_prompt else []
     messages.append({"role": "user", "content": prompt})
 

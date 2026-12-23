@@ -38,6 +38,10 @@ one assumed day for a freelancer who uses it: two client replies, one new enquir
 
 this is arithmetic from an assumed day. change the day and the number changes in proportion.
 
+## the public demo's share
+
+anyone can start the demo, so it is limited: 60 requests a day for all demo workspaces together and 18 for each (`docs/adr/0019-demo-limit.md`). that is about ten replies in all and three a visitor, and it leaves at least 140 requests of groq's 200.
+
 ## what breaks, in order
 
 **1. model requests.** at about 33 replies a day. it degrades and does not fail: jobs wait for the allowance to come back, spending no attempt, and the run says so (`docs/adr/0013-when-capacity-runs-low.md`).

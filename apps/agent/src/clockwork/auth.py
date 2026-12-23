@@ -178,20 +178,20 @@ async def get_current_user_id(caller: Caller = Depends(current_caller)) -> str:
     worker thread with a copy of the request's context, so a scope set there
     would never reach the route.
     """
-    if not await run_in_threadpool(_visit, caller.user_id):
+    if not await run_in_threadpool(_visit, caller.user_id, caller.anonymous):
         raise HTTPException(401, "No workspace for this sign-in")
     bind_user(caller.user_id)
     return caller.user_id
 
 
-def _visit(user_id: str) -> bool:
-    return bool(run_alone(user_id, accounts.visit(user_id=user_id)))
+def _visit(user_id: str, anonymous: bool) -> bool:
+    return bool(run_alone(user_id, accounts.visit(user_id=user_id, anonymous=anonymous)))
 
 
 def ensure_account(caller: Caller) -> bool:
     """Make the caller's workspace if it is not there. True if it was made."""
     with as_user(caller.user_id), connection() as conn:
-        return accounts.create(conn, user_id=caller.user_id)
+        return accounts.create(conn, user_id=caller.user_id, anonymous=caller.anonymous)
 
 
 def get_account(caller: Caller) -> dict:

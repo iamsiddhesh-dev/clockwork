@@ -62,7 +62,7 @@ from typing import Callable, Iterator
 
 import psycopg
 
-from . import delivery, inbox, intake, logs, reporting, requested
+from . import delivery, demo_limit, inbox, intake, logs, reporting, requested
 from .config import settings
 from .context import (
     event_sequence,
@@ -343,11 +343,13 @@ def run_one(job: dict) -> dict:
                 if status == "dead":
                     _gave_up(conn, job, error)
             # A job that gave up is an error to report, with where it broke.
+            # A demo out of requests is the limit doing its job, not one.
+            report_it = status == "dead" and not isinstance(exc, demo_limit.DemoLimitReached)
             logger.log(
-                logging.WARNING if status == "queued" else logging.ERROR,
+                logging.ERROR if report_it else logging.WARNING,
                 "job %s (%s) attempt %d failed, now %s: %s",
                 job["id"], job["kind"], fence, status, error,
-                exc_info=exc if status == "dead" else None,
+                exc_info=exc if report_it else None,
             )
             return report | {
                 "status": status or "lost",
@@ -403,6 +405,7 @@ def _upkeep() -> tuple[int, int, dict[str, float]]:
         idempotency.forget_expired(conn)
         llm_cache.forget_expired(conn, days=CACHE_DAYS)
         llm_repo.forget_idle(conn, prefix=intake.PREFIX)
+        llm_repo.forget_idle(conn, prefix=demo_limit.PREFIX)
         ops.forget_old(conn)
         measured = jobs.durations(conn, kinds=list(KINDS), last=SAMPLE_RUNS)
     for job in reaped:

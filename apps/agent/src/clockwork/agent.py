@@ -15,6 +15,7 @@ loop.py, so a run whose worker died is carried on from where it stopped:
 from dataclasses import dataclass
 from typing import Literal
 
+from . import demo_limit
 from .audit import log_event
 from .context import current_job_id, next_event_seq, note_email, run_context
 from .db import connection, transaction
@@ -150,8 +151,9 @@ def _work(steps: Steps) -> str | None:
             tools = conversation.for_thread(ALL_TOOLS, str(thread_id))
             system_prompt = CONVERSATION_PROMPT
         role = resolve_role(steps.user_id, Role.ORCHESTRATOR, run_id=steps.run_id)
+        model = demo_limit.limited(get_model(role), steps.user_id)
         answer = run_loop(
-            steps, model=get_model(role), role=role, tools=tools, system_prompt=system_prompt
+            steps, model=model, role=role, tools=tools, system_prompt=system_prompt
         )
     return answer.strip() or None
 
