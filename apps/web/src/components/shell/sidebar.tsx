@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useShell } from "./shell-context";
 import { Icon, Logo } from "./icons";
-import { activeItem, PRIMARY_NAV, SECONDARY_NAV, type NavItem } from "./nav-items";
+import { activeItem, OWNER_NAV, PRIMARY_NAV, SECONDARY_NAV, type NavItem } from "./nav-items";
 
 function NavButton({ item, active, badge }: { item: NavItem; active: boolean; badge?: number }) {
   return (
@@ -116,7 +116,7 @@ export function Sidebar() {
       <hr className="cw-hr" style={{ margin: "0 11px" }} />
 
       <nav style={{ display: "flex", flexDirection: "column", gap: 1 }} aria-label="Secondary">
-        {SECONDARY_NAV.map((item) => (
+        {(summary?.owner ? [OWNER_NAV, ...SECONDARY_NAV] : SECONDARY_NAV).map((item) => (
           <NavButton key={item.href} item={item} active={active?.href === item.href} />
         ))}
       </nav>

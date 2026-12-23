@@ -52,6 +52,12 @@ class Settings(BaseSettings):
     # Unset means the endpoint refuses everything rather than running open.
     cron_secret: str | None = None
 
+    # Where errors are reported (reporting.py). Unset means nowhere.
+    sentry_dsn: str | None = None
+    # The workspace whose owner runs this deployment: it alone may open the
+    # ops page, which counts across all of them. Unset means nobody may.
+    owner_user_id: str | None = None
+
     # Cloudflare Turnstile on the public intake form (intake.py). Both, or the
     # form asks for no check.
     turnstile_site_key: str | None = None

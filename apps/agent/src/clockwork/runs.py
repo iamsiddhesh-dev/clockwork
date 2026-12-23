@@ -17,6 +17,7 @@ carry on after the request has answered, and `record_step` writes a step in
 the caller's own transaction, for work that is one.
 """
 
+import logging
 from contextlib import contextmanager
 from typing import Any, Iterator
 from uuid import uuid4
@@ -24,6 +25,7 @@ from uuid import uuid4
 from .audit import log_event
 from .context import (
     current_job_id,
+    current_request_id,
     current_run_id,
     current_user_id,
     event_sequence,
@@ -32,6 +34,8 @@ from .context import (
 )
 from .db import Conn, connection
 from .repo import jobs, runs
+
+logger = logging.getLogger("clockwork.runs")
 
 
 class RunRecord:
@@ -152,12 +156,16 @@ def queue_run(
     one the screen is watching, and the worker closes it with the job.
     """
     run_id = str(uuid4())
+    # Kept on the job, so what it logs later can be traced to who asked.
+    if request_id := current_request_id():
+        payload = {**payload, "request_id": request_id}
     job_id = jobs.enqueue(
         conn, user_id=user_id, kind=kind, payload={**payload, "run_id": run_id},
         priority=priority, idempotency_key=idempotency_key,
     )
     if job_id is None:
         raise RuntimeError(f"job {idempotency_key} was already queued")
+    logger.info("queued a job", extra={"kind": kind, "job_id": job_id, "run_id": run_id})
     return runs.start(
         conn, user_id=user_id, trigger_type=trigger_type, trigger_ref=trigger_ref,
         run_id=run_id, job_id=job_id, outcome=label,

@@ -35,7 +35,7 @@ cd apps/agent
 cp .env.example .env        # DATABASE_URL, model keys
 python -m venv .venv && .venv/Scripts/activate
 pip install -r requirements.txt
-PYTHONPATH=src uvicorn clockwork.api:app --port 8000
+PYTHONPATH=src uvicorn app:app --port 8000   # app.py sets up the logs, then loads the api
 PYTHONPATH=src python -m clockwork.worker   # in a second terminal: runs due tasks and queued jobs
 ```
 
@@ -89,6 +89,19 @@ Without this, approving a message only records it, and no replies are read.
 ```bash
 cd apps/agent && PYTHONPATH=src python scripts/check_gmail.py --account <id>
 ```
+
+### Errors in Sentry (optional)
+
+Without this, errors are only in the host's log.
+
+1. Make a free account at [sentry.io](https://sentry.io) (the Developer plan: one user, 5,000 errors a month) and two projects in it, one for Python and one for Next.js.
+2. On the API, set `SENTRY_DSN` to the Python project's DSN. On the web app, set `NEXT_PUBLIC_SENTRY_DSN` to the other's and redeploy, since it is read at build time.
+
+An event carries the exception types, the stack and the request, run and job ids, and never an exception's message (in the web app, only the browser's own `TypeError` and the like keep theirs). For the words, look up the id: `job.last_error` for a job that gave up, the host's log otherwise (`docs/adr/0017-logs-errors-and-the-ops-page.md`).
+
+### The ops page (optional)
+
+Queue, model and approval numbers across every workspace, at `/ops`. Set `OWNER_USER_ID` on the API to your own workspace's id (`select id from account`, or the account id in your intake link). Only that sign-in gets the page and its link; anyone else gets a 404.
 
 ### Demo data
 
@@ -147,6 +160,8 @@ The API's database blocks run as the `clockwork_user` role that `015_row_level_s
 
 ## Implementation notes
 
+**Logs.** One JSON object a line, with `request_id`, `run_id` and `job_id` when there are any (`logs.py`). Pass values as arguments (`logger.info("... %s", x)`) or in `extra`, never in an f-string: the message as written is what an error report sends.
+
 **Database access.** The api talks to Postgres directly, through a pool. All SQL is in `repo/`, whose functions take a connection and a required `user_id`; `tests/test_data_access.py` fails on a query sent from anywhere else. Writes that belong together go through `db.transaction()`. Never call a model inside a transaction.
 
 **Rejecting a card.** Rejecting a quote or invoice card also voids its draft, so the deal can be quoted, or the quote invoiced, again. A voided invoice's number is not reused.
@@ -198,6 +213,9 @@ apps/agent/                FastAPI + the agent
     api.py                 HTTP routes
     audit.py               writes the run trace (agent_event)
     auth.py                checks supabase access tokens
+    logs.py                json lines, and an id for each request
+    reporting.py           what an error sends to sentry
+    ops.py                 the numbers on the owner's ops page
     delivery.py            delivers an approved letter from the outbox
     demo.py                the demo workspace's rows
     clock.py               virtual clock; every time read goes through it

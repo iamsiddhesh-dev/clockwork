@@ -61,12 +61,19 @@ from typing import Callable, Iterator
 
 import psycopg
 
-from . import delivery, inbox, intake, requested
+from . import delivery, inbox, intake, logs, reporting, requested
 from .config import settings
-from .context import event_sequence, job_context, next_event_seq, run_context, spending
+from .context import (
+    event_sequence,
+    job_context,
+    next_event_seq,
+    request_context,
+    run_context,
+    spending,
+)
 from .db import Conn, as_service, as_user, close_pool, connection, listen, transaction
 from .ledger import CACHE_DAYS
-from .repo import idempotency, jobs, llm_cache, runs, steps
+from .repo import idempotency, jobs, llm_cache, ops, runs, steps
 from .repo import llm as llm_repo
 from .retry import TryLater, root_rate_limit_error, transient_error
 from .runs import record_step
@@ -208,7 +215,10 @@ class _Lease:
         job = self.job
         while not self._done.wait(RENEW_EVERY_SECONDS):
             if time.monotonic() >= self._deadline:
-                logger.warning("job %s ran past its timeout; letting its lease run out", job["id"])
+                logger.warning(
+                    "job %s ran past its timeout; letting its lease run out", job["id"],
+                    extra={"job_id": job["id"]},
+                )
                 return
             try:
                 # A new thread starts with no database scope of its own.
@@ -218,10 +228,15 @@ class _Lease:
                         fence=job["attempts"], lease_seconds=LEASE_SECONDS,
                     )
             except Exception:
-                logger.exception("could not renew the lease on job %s; trying again", job["id"])
+                logger.exception(
+                    "could not renew the lease on job %s; trying again", job["id"],
+                    extra={"job_id": job["id"]},
+                )
                 continue
             if not held:
-                logger.warning("job %s: lease lost to another worker", job["id"])
+                logger.warning(
+                    "job %s: lease lost to another worker", job["id"], extra={"job_id": job["id"]}
+                )
                 self.lost.set()
                 return
 
@@ -289,8 +304,10 @@ def run_one(job: dict) -> dict:
     user_id, fence = job["user_id"], job["attempts"]
     report = {"job_id": job["id"], "job_kind": job["kind"], "attempt": fence}
     started = time.monotonic()
-    with as_user(user_id), job_context(job["id"], fence), _run_of(job) as run_id, \
-            spending(kind.spends), _Lease(job, kind.timeout_seconds):
+    # The request that queued it, and not the one that happens to be draining.
+    asked_by = job["payload"].get("request_id")
+    with as_user(user_id), request_context(asked_by), job_context(job["id"], fence), \
+            _run_of(job) as run_id, spending(kind.spends), _Lease(job, kind.timeout_seconds):
         try:
             result = kind.run(job)
         except Exception as exc:
@@ -324,8 +341,13 @@ def run_one(job: dict) -> dict:
                     _record_failure(conn, job, run_id, error, delay if status == "queued" else None)
                 if status == "dead":
                     _gave_up(conn, job, error)
-            log = logger.warning if status == "queued" else logger.error
-            log("job %s (%s) attempt %d failed, now %s: %s", job["id"], job["kind"], fence, status, error)
+            # A job that gave up is an error to report, with where it broke.
+            logger.log(
+                logging.WARNING if status == "queued" else logging.ERROR,
+                "job %s (%s) attempt %d failed, now %s: %s",
+                job["id"], job["kind"], fence, status, error,
+                exc_info=exc if status == "dead" else None,
+            )
             return report | {
                 "status": status or "lost",
                 "error": error,
@@ -335,12 +357,17 @@ def run_one(job: dict) -> dict:
             held = jobs.succeed(conn, job["id"], user_id=user_id, fence=fence)
             if held and run_id:
                 runs.complete(conn, run_id, user_id=user_id, outcome=result.get("outcome"))
-    if not held:
-        logger.warning("job %s finished after its lease was lost; its result was not recorded", job["id"])
-    return result | report | {
-        "status": "succeeded" if held else "lost",
-        "seconds": round(time.monotonic() - started, 3),
-    }
+        seconds = round(time.monotonic() - started, 3)
+        if held:
+            logger.info(
+                "job finished",
+                extra={"kind": job["kind"], "attempt": fence, "seconds": seconds},
+            )
+        else:
+            logger.warning(
+                "job %s finished after its lease was lost; its result was not recorded", job["id"]
+            )
+    return result | report | {"status": "succeeded" if held else "lost", "seconds": seconds}
 
 
 def _reap(conn: Conn) -> list[dict]:
@@ -353,10 +380,21 @@ def _reap(conn: Conn) -> list[dict]:
     return reaped
 
 
+def _count_expired(reaped: list[dict]) -> None:
+    """For the ops page: a later attempt writes over the job's own record of
+    it. As the service, because the counts are nobody's rows."""
+    if not reaped:
+        return
+    with as_service(), connection() as conn:
+        for job in reaped:
+            ops.tally(conn, name="job.lease_expired", label=job["kind"])
+
+
 def _upkeep() -> tuple[int, int, dict[str, float]]:
     """The cross-workspace part of a drain: reap, promote, forget, measure."""
     with as_service(), transaction() as conn:
         reaped = _reap(conn)
+    _count_expired(reaped)
     with as_service(), connection() as conn:
         promoted = jobs.promote_due_tasks(conn)
         jobs.promote_mail_checks(conn)
@@ -364,6 +402,7 @@ def _upkeep() -> tuple[int, int, dict[str, float]]:
         idempotency.forget_expired(conn)
         llm_cache.forget_expired(conn, days=CACHE_DAYS)
         llm_repo.forget_idle(conn, prefix=intake.PREFIX)
+        ops.forget_old(conn)
         measured = jobs.durations(conn, kinds=list(KINDS), last=SAMPLE_RUNS)
     for job in reaped:
         logger.warning("job %s (%s): lease ran out, now %s", job["id"], job["kind"], job["status"])
@@ -410,8 +449,10 @@ def drain(
     else:
         # Row level security keeps both to this workspace's rows.
         with as_user(user_id), transaction() as conn:
-            out.reaped = len(_reap(conn))
+            reaped = _reap(conn)
             out.promoted = jobs.promote_due_tasks(conn, user_id=user_id)
+        out.reaped = len(reaped)
+        _count_expired(reaped)
         expected = {}
     while stop is None or not stop.is_set():
         remaining = time_budget_s - (time.monotonic() - started)
@@ -491,7 +532,8 @@ def _lane(name: str, stop: threading.Event, max_priority: int | None) -> None:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logs.setup()
+    reporting.setup("worker")
     stop = threading.Event()
 
     def on_signal(signum: int, _frame: object) -> None:

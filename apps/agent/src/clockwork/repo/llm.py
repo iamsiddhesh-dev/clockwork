@@ -9,18 +9,30 @@ from psycopg.types.json import Jsonb
 
 from ..db import Conn
 
+#: One more of `name` for `label` this hour (db/025). A CTE, so that it costs
+#: no round trip of its own.
+_COUNT = """insert into ops_tally as t (hour, name, label, n)
+  {source}
+  on conflict (hour, name, label) do update set n = t.n + 1"""
+
 
 def reserve(
     conn: Conn, *, budget: str, limits: dict, day_zone: str | None, tokens: int, probe_seconds: int,
-    keep: float = 0.0,
+    keep: float = 0.0, refusal: str | None = None,
 ) -> dict:
     """Take one request and `tokens`, or nothing, leaving the share `keep` of
-    each day's limit behind.
+    each day's limit behind. With `refusal`, being refused is counted under
+    that name.
     Returns granted, wait_seconds, reason, probe."""
-    row = conn.execute(
-        "select * from llm_reserve(%s, %s, %s, %s, %s, p_keep => %s)",
-        [budget, Jsonb(limits), day_zone, tokens, probe_seconds, keep],
-    ).fetchone()
+    ask = "select * from llm_reserve(%s, %s, %s, %s, %s, p_keep => %s)"
+    params = [budget, Jsonb(limits), day_zone, tokens, probe_seconds, keep]
+    if refusal is not None:
+        count = _COUNT.format(
+            source="select date_trunc('hour', now()), %s, %s, 1 from asked where not granted"
+        )
+        ask = f"with asked as materialized ({ask}), counted as ({count}) select * from asked"
+        params += [refusal, budget]
+    row = conn.execute(ask, params).fetchone()
     assert row is not None
     return row
 
@@ -55,11 +67,16 @@ def settle(
     probe: bool,
     trip: int,
     open_seconds: int,
+    outcome: str,
 ) -> None:
-    """Give back `requests` and `tokens`, and note what the provider said."""
+    """Give back `requests` and `tokens`, note what the provider said, and
+    count what came of the call under `outcome`."""
+    count = _COUNT.format(source="values (date_trunc('hour', now()), %s, %s, 1)")
     conn.execute(
+        f"with counted as ({count}) "
         "select llm_settle(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         [
+            outcome, budget,
             budget, Jsonb(limits), day_zone, requests, tokens, Jsonb(observed), block_seconds,
             failed, probe, trip, open_seconds,
         ],

@@ -19,6 +19,9 @@ _run_id: ContextVar[str | None] = ContextVar("clockwork_run_id", default=None)
 #: it starts name it, and only its current attempt may add to their steps.
 _job: ContextVar[tuple[str, int] | None] = ContextVar("clockwork_job", default=None)
 
+#: The http request this work came from: for a job, the one that queued it.
+_request_id: ContextVar[str | None] = ContextVar("clockwork_request_id", default=None)
+
 # Numbers the events of the run being worked on. The worker starts each
 # attempt's from its own thousand; a manual run (runs.py) counts from 1.
 _event_seq: ContextVar["itertools.count[int] | None"] = ContextVar(
@@ -126,3 +129,22 @@ def current_spending() -> str:
 def current_job_id() -> str | None:
     job = _job.get()
     return job[0] if job else None
+
+
+@contextmanager
+def request_context(request_id: str | None):
+    token = _request_id.set(request_id)
+    try:
+        yield
+    finally:
+        _request_id.reset(token)
+
+
+def current_request_id() -> str | None:
+    return _request_id.get()
+
+
+def current_ids() -> dict[str, str]:
+    """The request, run and job ids in hand, for logs and error reports."""
+    ids = {"request_id": _request_id.get(), "run_id": _run_id.get(), "job_id": current_job_id()}
+    return {name: value for name, value in ids.items() if value}

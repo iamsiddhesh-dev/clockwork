@@ -9,6 +9,8 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@sentry/browser": "^11.29.0",
+    "@sentry/node": "^11.29.0",
     "@supabase/ssr": "^0.12.4",
     "@supabase/supabase-js": "^2.112.3",
     "next": "16.5.3",
