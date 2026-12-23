@@ -21,16 +21,16 @@ const PAGE_SIZE = 10;
 export default async function OpportunitiesPage() {
   const token = await requireToken();
 
-  // Deliberately NOT caught into an empty array: see ApiDown. Sources,
-  // stats and profile can fail softly (they only decorate), but the list
-  // itself must never render an empty state it did not actually read.
-  const first = await api.listOpportunities(token, { limit: PAGE_SIZE }).catch(() => null);
-  // `null` from these means the call FAILED; an empty list or an empty
+  // The list is deliberately NOT caught into an empty array: see ApiDown.
+  // Sources, stats and profile can fail softly (they only decorate), but the
+  // list itself must never render an empty state it did not actually read.
+  // `null` from any of them means the call FAILED; an empty list or an empty
   // profile means the answer really is "none". Collapsing those together
   // is what made this screen announce "No profile yet" over a workspace
   // that plainly had one, which is the same class of lie as an empty
   // state rendered from a failed fetch.
-  const [sources, profile, stats] = await Promise.all([
+  const [first, sources, profile, stats] = await Promise.all([
+    api.listOpportunities(token, { limit: PAGE_SIZE }).catch(() => null),
     api.listSources(token).catch(() => null),
     api.getProfile(token).catch(() => null),
     // Counted in the database over every row, not over the ten on

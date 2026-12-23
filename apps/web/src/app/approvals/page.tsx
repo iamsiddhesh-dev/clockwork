@@ -1,4 +1,5 @@
-import { api } from "@/lib/api";
+import { Suspense } from "react";
+import { api, type Approval } from "@/lib/api";
 import { requireToken } from "@/lib/account-server";
 import { ApiDown, PageHead } from "@/components/ui";
 import { ApprovalInbox } from "./approval-inbox";
@@ -8,14 +9,16 @@ export const dynamic = "force-dynamic";
 
 export const metadata = { title: "Approvals" };
 
+async function History({ decided }: { decided: Promise<Approval[]> }) {
+  return <ApprovalHistory decided={await decided} />;
+}
+
 export default async function ApprovalsPage() {
   const token = await requireToken();
-  const [approvals, decided] = await Promise.all([
-    api.listApprovals(token).catch(() => null),
-    // Decoration, not the point of the page: if history can't load, the
-    // inbox still must.
-    api.listApprovals(token, "decided").catch(() => []),
-  ]);
+  // Decoration, not the point of the page: asked for at the same time, sent
+  // to the browser when it arrives, and if it can't load the inbox still must.
+  const decided = api.listApprovals(token, "decided").catch(() => []);
+  const approvals = await api.listApprovals(token).catch(() => null);
   if (!approvals) return <ApiDown what="The approval inbox" />;
 
   return (
@@ -30,7 +33,9 @@ export default async function ApprovalsPage() {
         }
       />
       <ApprovalInbox initialApprovals={approvals} />
-      <ApprovalHistory decided={decided} />
+      <Suspense fallback={null}>
+        <History decided={decided} />
+      </Suspense>
     </>
   );
 }

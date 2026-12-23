@@ -1,0 +1,59 @@
+# pages
+
+date: 2026-12-23. a windows 10 laptop: a production build of the web app, the api and postgres in docker (`compose.load.yaml`), a fake sign-in, the demo's rows. script: `apps/agent/scripts/load/pages.py`. nothing here is measured on vercel.
+
+## how
+- lighthouse 12, its default mobile throttling. server times are the median of 20 plain requests.
+- the database is on the same machine. on vercel both projects and the database are already pinned to mumbai (`vercel.json`, `bom1`), so a near database is the truer stand-in: `docs/perf/baseline.md` had a laptop 30 ms from it.
+- before and after were built once each and measured in turns, three rounds, one run a round, median. measured one after the other an hour apart, the same code differed by 0.5 s of largest paint.
+- approvals and runs were given a stand-in that accepts the live connection.
+
+## before and after
+
+| page | lcp s | tbt ms | score | js kB | document ms |
+|---|---|---|---|---|---|
+| onboarding | none → 2.8 | none → 904 | none → 79 | 168 → 169 | 34 → 27 |
+| overview | 3.0 → 2.7 | 798 → 653 | 76 → 80 | 155 → 156 | 39 → 37 |
+| opportunities | 3.0 → 3.1 | 742 → 584 | 75 → 79 | 160 → 161 | 61 → 49 |
+| approvals | 3.2 → 3.0 | 606 → 539 | 77 → 82 | 204 → 222 | 31 → 31 |
+| threads | 3.1 → 3.2 | 891 → 438 | 73 → 82 | 154 → 155 | 25 → 35 |
+| one thread | 3.1 → 3.3 | 582 → 537 | 80 → 78 | 157 → 158 | 33 → 34 |
+| money | 3.5 → 2.9 | 981 → 625 | 69 → 75 | 159 → 160 | 47 → 50 |
+| runs | 2.9 → 2.9 | 703 → 1076 | 78 → 72 | 157 → 174 | 33 → 30 |
+| workflows | 2.9 → 2.8 | 832 → 372 | 76 → 85 | 153 → 154 | 32 → 34 |
+| settings | 3.2 → 2.9 | 1586 → 847 | 66 → 76 | 170 → 171 | 59 → 56 |
+
+first content paint stayed at 0.8 to 0.9 s and layout shift at 0.
+
+## what to read in it
+- **onboarding.** lighthouse found no largest paint: the form faded in from invisible behind a four-second intro. the form was usable at about 4 s and is now painted from the first frame, under an intro of 0.6 s on a first visit.
+- **settings.** half the blocked time was naming every time zone, over a thousand `Intl` formatters on load. the lists are now built when a picker is opened.
+- **elsewhere, no change that can be told from noise.** single runs of one build ranged about 0.3 s either way in largest paint and by half in blocked time.
+- **approvals and runs** carry the realtime library, 17 to 18 kB, fetched after the page has settled.
+
+## tried and dropped
+| tried | largest paint | so |
+|---|---|---|
+| no blur on the background | 3.4 → 3.3 s | within noise, the look is kept |
+| no fade on each page | 3.4 → 3.3 to 4.1 s | not it |
+| live connection opened as a page mounts | 2.8 → 3.4 s, one run after the other | opened 2 s after load |
+| live connection on every page, after load | overview 3.07 → 3.12 s, threads 3.08 → 3.32 s | only approvals and runs open it |
+
+## not changed, and why
+- **a cache for the profile and sources** (`revalidateTag`): they are read in parallel with the page's main read, so a cache would save no wall time, and a saved profile could be read stale.
+- **streaming every section:** each route already sends a skeleton at once, and with a near database the whole document arrives in under 60 ms. only the two side reads that could hold a page back are streamed (approvals history, the cost line on money).
+
+## function calls
+worked out from the intervals, not measured. one tab left visible around the clock:
+
+| page | calls a month before | after |
+|---|---|---|
+| approvals | 605,000 | 86,000 |
+| any other | 86,000 | 86,000 |
+
+each call also had a preflight most of the time, because its answer was kept for 5 s. it is now kept for 2 hours (checked: the api answers `access-control-max-age: 7200`). a hidden tab asks nothing.
+
+## not measured
+- anything on vercel: cold starts, latency, the effect on function counts.
+- inp.
+- a real supabase realtime connection. the database side is tested against a stand-in (`tests/integration/test_live_updates.py`) and the browser side was checked against another.

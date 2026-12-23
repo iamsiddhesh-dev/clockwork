@@ -6,7 +6,6 @@ import { api, type Profile, type Accepted, type LinkCheckReport, type ScoreRepor
 import { followResult } from "@/lib/follow-run";
 import { accessToken } from "@/lib/account";
 import { Logo } from "@/components/shell/icons";
-import { Preloader } from "@/components/shell/preloader";
 import {
   EMPTY_PROFILE,
   ProfileFields,
@@ -430,6 +429,24 @@ function StepBar({ index }: { index: number }) {
   );
 }
 
+/** The mark over the first screen. `data-preload`, set before the first
+ *  paint (NO_FLASH_SCRIPT), shows it and CSS lifts it. */
+function Intro() {
+  // Taken away afterwards, so coming back to this screen does not replay it.
+  useEffect(() => {
+    window.setTimeout(() => delete document.documentElement.dataset.preload, 1000);
+  }, []);
+
+  return (
+    <div className="cw-preloader" aria-hidden="true">
+      <div className="cw-preloader-lockup">
+        <Logo size={54} />
+        <span className="cw-preloader-word">Clockwork</span>
+      </div>
+    </div>
+  );
+}
+
 /**
  * Onboarding renders outside the app shell, so it brings its own — and
  * the brand sits at full size here rather than the 24px mark used in the
@@ -439,14 +456,8 @@ function StepBar({ index }: { index: number }) {
 function Frame({ children, intro }: { children: React.ReactNode; intro?: boolean }) {
   return (
     <>
-      {intro && <Preloader />}
-      <div
-        // Hidden by CSS until the intro lifts -- see globals.css. Only the
-        // first screen needs it; the rest are reached by clicking, long
-        // after the intro is gone.
-        className={intro ? "cw-reveal-target" : undefined}
-        style={{ width: "100%", maxWidth: 640, margin: "0 auto", padding: "48px 0" }}
-      >
+      {intro && <Intro />}
+      <div style={{ width: "100%", maxWidth: 640, margin: "0 auto", padding: "48px 0" }}>
         <div className="cw-row" style={{ gap: 14, marginBottom: 34, justifyContent: "center" }}>
           <Logo size={40} />
           <span style={{ fontSize: 30, fontWeight: 600, letterSpacing: "-0.04em" }}>Clockwork</span>

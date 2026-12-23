@@ -46,14 +46,16 @@ anyone can start the demo, so it is limited: 60 requests a day for all demo work
 
 **1. model requests.** at about 33 replies a day. it degrades and does not fail: jobs wait for the allowance to come back, spending no attempt, and the run says so (`docs/adr/0013-when-capacity-runs-low.md`).
 
-**2. vercel's function calls, through polling.** hobby includes 1,000,000 a month. the app asks `/summary` every 30 s on every signed-in page and `/approvals` every 5 s on the approvals page.
+**2. vercel's function calls, from tabs left open.** hobby includes 1,000,000 a month. a visible signed-in page asks `/summary` every 30 s. the approvals page asks `/summary` and `/approvals` every minute each. changes arrive on supabase realtime, which makes no function call until there is something to read (`docs/adr/0020-live-updates.md`). a hidden tab asks nothing.
 
 | one tab, left visible around the clock | calls a month | share |
 |---|---|---|
-| any page | 86,000 | 9% |
-| the approvals page | 605,000 | 60% |
+| any other page | 86,000 | 9% |
+| the approvals page | 86,000 | 9% |
 
-two approvals pages left on a screen exceed the month, and over the limit a hobby project waits or is paused. browsers slow a hidden tab's timers, which was not measured here. **not fixed:** the frontend work replaces this polling.
+without the live connection a page falls back to 30 s and 5 s, at most 605,000 a month for an approvals tab. over the limit a hobby project waits or is paused.
+
+**realtime's own limits** are far off: 200 tabs at once and 2,000,000 messages a month, one for each new or decided card and run status.
 
 **3. the database, after about a year.** 500 MB. a job added about 15 KB with the load test's short messages; real transcripts are about three times the tokens, so allow 40 KB. at 33 jobs a day that is 12,000 jobs in a year.
 
@@ -67,7 +69,7 @@ two approvals pages left on a screen exceed the month, and over the limit a hobb
 
 ## free terms used here
 
-checked 2026-12-23: [vercel hobby](https://vercel.com/docs/plans/hobby) (4 cpu hours, 360 GB-hours of memory, 1,000,000 calls, 300 s a call), [supabase free](https://supabase.com/pricing) (500 MB, 5 GB egress, paused after a week unused), [groq](https://console.groq.com/docs/rate-limits), [openrouter](https://openrouter.ai/docs/api-reference/limits).
+checked 2026-12-23: [supabase realtime](https://supabase.com/docs/guides/realtime/limits), [vercel hobby](https://vercel.com/docs/plans/hobby) (4 cpu hours, 360 GB-hours of memory, 1,000,000 calls, 300 s a call), [supabase free](https://supabase.com/pricing) (500 MB, 5 GB egress, paused after a week unused), [groq](https://console.groq.com/docs/rate-limits), [openrouter](https://openrouter.ai/docs/api-reference/limits).
 
 ## what would raise it
 

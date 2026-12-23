@@ -13,6 +13,8 @@ import {
   currencyOptions,
   currencySymbol,
   guessTimeZone,
+  currencyLabel,
+  timeZoneLabel,
   timeZoneOptions,
 } from "@/lib/reference";
 
@@ -209,8 +211,6 @@ export function ProfileFields({
   const inSettings = variant === "settings";
   const currency = String(form.rates?.currency ?? "USD");
   const symbol = currencySymbol(currency);
-  const zones = useMemo(() => timeZoneOptions(), []);
-  const currencies = useMemo(() => currencyOptions(), []);
 
   const nameId = useFieldId("name");
   const titleId = useFieldId("title");
@@ -261,7 +261,8 @@ export function ProfileFields({
               strict
               value={form.timezone ?? ""}
               onChange={(v) => set("timezone", v)}
-              options={zones}
+              options={timeZoneOptions}
+              labelOf={timeZoneLabel}
               placeholder="Search time zones"
             />
           </Field>
@@ -305,7 +306,8 @@ export function ProfileFields({
                 strict
                 value={currency}
                 onChange={(v) => set("rates", { ...form.rates, currency: v })}
-                options={currencies}
+                options={currencyOptions}
+                labelOf={currencyLabel}
               />
             </Field>
           </div>

@@ -6,12 +6,15 @@ import { useRouter } from "next/navigation";
 import { api, type Approval, type Delivery } from "@/lib/api";
 import { accessToken } from "@/lib/account";
 import { followRun } from "@/lib/follow-run";
+import { useLive } from "@/lib/live";
 import { Empty } from "@/components/ui";
 import { RichText } from "@/components/rich-text";
 import { approvalEffects, cleanText, runErrorText } from "@/lib/humanize";
 import { actionVerb, subjectOf, workflowOf } from "./labels";
 
+/** Without the live connection, and with it. */
 const POLL_MS = 5000;
+const LIVE_POLL_MS = 60_000;
 
 function timeOf(iso: string) {
   return new Date(iso).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
@@ -66,23 +69,33 @@ export function ApprovalInbox({ initialApprovals }: { initialApprovals: Approval
     return () => controller.abort();
   }, []);
 
-  // Don't clobber a card mid-edit out from under the user -- re-created
-  // (and the interval below re-subscribed) whenever editingId flips,
-  // which just resets the poll timer, not a real cost at a 5s cadence.
+  // Cards decided here. A list asked for before the decision was saved
+  // still holds them, and would put them back.
+  const decidedHere = useRef(new Set<string>());
+
+  // Don't clobber a card mid-edit out from under the user.
   const refresh = useCallback(() => {
     if (editingId !== null) return;
     accessToken()
       .then((token) => api.listApprovals(token, "pending"))
-      .then(setApprovals)
+      .then((list) => {
+        const next = list.filter((a) => !decidedHere.current.has(a.id));
+        setApprovals(next);
+        // The page's heading and the decided list are the server's: draw them
+        // again when the inbox stops matching what they were drawn with.
+        if (next.length !== initialApprovals.length) router.refresh();
+      })
       .catch(() => {
         /* transient poll failure -- keep stale data rather than blanking */
       });
-  }, [editingId]);
+  }, [editingId, initialApprovals.length, router]);
 
-  useEffect(() => {
-    const id = setInterval(refresh, POLL_MS);
-    return () => clearInterval(id);
-  }, [refresh]);
+  useLive(refresh, {
+    tables: ["approval"],
+    connects: true,
+    everyMs: POLL_MS,
+    liveEveryMs: LIVE_POLL_MS,
+  });
 
   // Derived, not synced via effect: clamp instead of storing an
   // out-of-range index when the list shrinks after approve/reject.
@@ -110,6 +123,7 @@ export function ApprovalInbox({ initialApprovals }: { initialApprovals: Approval
       // Optimistic: the card goes immediately, and is put back if the
       // call fails. Waiting on a round trip for every keypress makes the
       // keyboard flow feel broken.
+      decidedHere.current.add(approval.id);
       setApprovals((prev) => prev.filter((a) => a.id !== approval.id));
       try {
         const account = await accessToken();
@@ -124,7 +138,8 @@ export function ApprovalInbox({ initialApprovals }: { initialApprovals: Approval
         // the card vanish with nowhere on screen saying what became of it.
         router.refresh();
       } catch (err) {
-        setApprovals((prev) => [approval, ...prev]);
+        decidedHere.current.delete(approval.id);
+        setApprovals((prev) => [approval, ...prev.filter((a) => a.id !== approval.id)]);
         setError(`Couldn't ${verb}: ${(err as Error).message}`);
       } finally {
         setBusyId(null);

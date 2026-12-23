@@ -16,3 +16,27 @@ create or replace function auth.uid() returns uuid language sql stable as $$
   )::uuid
 $$;
 grant usage on schema auth to authenticated;
+
+-- minimal stand-in for supabase realtime: where a broadcast from the database lands, and the
+-- topic a subscriber's right to read it is checked against (see 027)
+create schema if not exists realtime;
+create table if not exists realtime.messages (
+  id uuid primary key default gen_random_uuid(),
+  topic text not null,
+  extension text not null,
+  payload jsonb,
+  event text,
+  private boolean,
+  inserted_at timestamptz not null default now()
+);
+alter table realtime.messages enable row level security;
+create or replace function realtime.topic() returns text language sql stable as $$
+  select nullif(current_setting('realtime.topic', true), '')
+$$;
+create or replace function realtime.send(payload jsonb, event text, topic text, private boolean default true)
+returns void language sql as $$
+  insert into realtime.messages (topic, extension, payload, event, private)
+  values (topic, 'broadcast', payload, event, private)
+$$;
+grant usage on schema realtime to authenticated;
+grant select on realtime.messages to authenticated;
