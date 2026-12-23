@@ -24,7 +24,7 @@ from . import gmail, mail_text, mailbox
 from .db import connection, transaction
 from .letters import LETTER_HEADER, clean_address
 from .repo import deals, jobs, mailboxes, outbox, threads
-from .runs import queue_conversation_run
+from .runs import queue_conversation_run, reply_prompt
 
 logger = logging.getLogger("clockwork.inbox")
 
@@ -168,12 +168,8 @@ def _keep(
         # Three emails in a row are one thing to answer.
         if not jobs.run_not_started(conn, user_id=user_id, kind="run_agent", trigger_ref=thread_id):
             deal_id = deals.for_thread(conn, thread_id, user_id=user_id)
-            deal_note = f" (deal {deal_id})" if deal_id else ""
             queue_conversation_run(
                 conn, user_id=user_id, thread_id=thread_id,
-                prompt=(
-                    f"The client just replied by email on thread {thread_id}{deal_note}. "
-                    "Read the whole conversation, qualify the lead, and draft a reply."
-                ),
+                prompt=reply_prompt(thread_id, deal_id, how=" by email"),
             )
     return True

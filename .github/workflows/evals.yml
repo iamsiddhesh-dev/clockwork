@@ -1,0 +1,48 @@
+name: evals
+
+# the scorecard for a prompt or model change. run by hand, because it spends
+# from the free models' daily allowance, the same one the live app uses unless
+# these secrets are other keys.
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "ask only this model, e.g. groq/openai/gpt-oss-20b (blank: as in production)"
+        required: false
+        default: ""
+      only:
+        description: "only scenarios whose name or category contains this"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  scorecard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: apps/agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: apps/agent/requirements.txt
+      - run: pip install -r requirements.txt
+      - name: start postgres, applying the migrations
+        run: |
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports=54322
+          touch .env
+          docker compose run --rm migrate
+      - run: python -m evals.run ${MODEL:+--model "$MODEL"} ${ONLY:+--only "$ONLY"}
+        env:
+          PYTHONPATH: src
+          MODEL: ${{ inputs.model }}
+          ONLY: ${{ inputs.only }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}

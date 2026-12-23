@@ -137,6 +137,30 @@ CI runs both, plus `ruff`, `mypy` (reported, not yet enforced) and the web typec
 - sending from Gmail: one email however the worker dies, the daily cap, opting out, connecting and disconnecting
 - reading replies: each stored once, other mail left unopened, and emails that give the agent orders getting nothing done
 - the intake form: the limits, Turnstile, and spam costing at most one model call
+- the eval harness itself, with a scripted model in place of a real one
+
+## Evals
+
+Whether the agent does the right thing, not whether the code works: 23 situations in `evals/scenarios.py` (a client replied or went quiet, asks for a quote, spam, attempts to give the agent orders, an overdue invoice), each with what should be left behind. Each is set off the way production does it and graded on the database afterwards.
+
+```bash
+docker compose run --rm migrate
+docker compose stop worker
+cd apps/agent && PYTHONPATH=src python -m evals.run            # --model <id>, --only <word>
+```
+
+It asks the real free models and spends about 80 requests of the day's allowance. Run it after changing a prompt, a tool's description or a model. On GitHub: Actions → evals → Run workflow, with `GROQ_API_KEY`, `GEMINI_API_KEY` and `OPENROUTER_API_KEY` as repository secrets.
+
+## Load tests
+
+`compose.load.yaml` is a stack of its own: its own database, one processor each for the API and the worker, and `scripts/load/fake.py` in place of every model provider and of Supabase sign-in. It reads no `.env`, so no real key is in it. k6 runs from its Docker image.
+
+```bash
+python apps/agent/scripts/load/run.py jobs --messages 240 --lanes 8    # how fast the queue drains
+python apps/agent/scripts/load/run.py reads --rates 10,20,40,80        # page reads a second
+```
+
+Each run starts from an empty database. Results and what limits them: `docs/perf/load.md` and `docs/capacity.md`.
 - the model gateway: what each provider's refusal means, which one is asked next, and the pre-filter before scoring
 - cleaning ids the model copies back with look-alike dashes
 - workflow counts and page-window arithmetic
