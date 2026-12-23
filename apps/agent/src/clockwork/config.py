@@ -47,6 +47,13 @@ class Settings(BaseSettings):
     # there to check access tokens. Unset means every signed-in route is 503.
     supabase_url: str | None = None
 
+    # How many jobs `python -m clockwork.worker` runs at once, at least 2: one
+    # lane is kept for jobs a person is waiting for. A job is mostly a wait on
+    # a model, so two left the processor idle with work queued. Each lane holds
+    # a database session to listen on, so 8 and the pool make 13
+    # (docs/perf/load.md). Not used where the worker is drained over http.
+    worker_lanes: int = 8
+
     # Shared secret for POST /internal/worker/drain, which pg_cron calls
     # because a serverless deployment has no process to run the worker in.
     # Unset means the endpoint refuses everything rather than running open.

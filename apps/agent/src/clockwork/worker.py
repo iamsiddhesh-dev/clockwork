@@ -9,8 +9,9 @@ One `drain(time_budget_s)`, three ways in:
 - `python -m clockwork.worker`, a long-running process (compose's `worker`
   service). It drains, then sleeps until a NOTIFY says a job was queued or
   its poll interval passes, whichever is first.
-  Two lanes drain side by side: one takes any job, the other only those a
-  person is waiting for, so a click never queues behind a minute-long run.
+  `WORKER_LANES` lanes drain side by side: one takes only jobs a person is
+  waiting for, so a click never queues behind a minute-long run, and the
+  others take any.
 - `/clock/advance`, which drains one workspace inside the request so the
   demo shows what fired.
 
@@ -544,13 +545,21 @@ def main() -> None:
     signal.signal(signal.SIGTERM, on_signal)
 
     me = worker_id()
-    logger.info("worker %s started", me)
-    urgent = threading.Thread(
-        target=_lane, args=(f"{me}:urgent", stop, jobs.SOMEONE_IS_WAITING), name="urgent"
-    )
-    urgent.start()
+    lanes = max(2, settings.worker_lanes)
+    logger.info("worker %s started, %d lanes", me, lanes)
+    others = [
+        threading.Thread(
+            target=_lane, args=(f"{me}:urgent", stop, jobs.SOMEONE_IS_WAITING), name="urgent"
+        )
+    ] + [
+        threading.Thread(target=_lane, args=(f"{me}:{n}", stop, None), name=f"lane-{n}")
+        for n in range(1, lanes - 1)
+    ]
+    for thread in others:
+        thread.start()
     _lane(me, stop, None)
-    urgent.join()
+    for thread in others:
+        thread.join()
     close_pool()
     logger.info("worker %s stopped", me)
 

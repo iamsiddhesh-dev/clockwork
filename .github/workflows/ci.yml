@@ -21,7 +21,7 @@ jobs:
           cache: pip
           cache-dependency-path: apps/agent/requirements-dev.txt
       - run: pip install -r requirements-dev.txt
-      - run: ruff check src tests scripts
+      - run: ruff check src tests scripts evals
       - run: mypy src
         continue-on-error: true
       - name: start postgres, applying the migrations

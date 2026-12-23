@@ -172,6 +172,16 @@ def queue_run(
     )
 
 
+def reply_prompt(thread_id: str, deal_id: str | None, *, how: str = "") -> str:
+    """What the agent is asked when a client answers. `how`: " by email". In
+    one place, so that the evals ask exactly what the app asks."""
+    deal = f" (deal {deal_id})" if deal_id else ""
+    return (
+        f"The client just replied{how} on thread {thread_id}{deal}. "
+        "Read the whole conversation, qualify the lead, and draft a reply."
+    )
+
+
 def queue_conversation_run(conn: Conn, *, user_id: str, thread_id: str, prompt: str) -> str:
     """Queue the agent to answer a client's message. The run is limited to
     that conversation (tools/conversation.py): the client wrote what it reads."""

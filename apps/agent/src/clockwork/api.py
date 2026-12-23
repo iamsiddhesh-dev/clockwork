@@ -152,6 +152,7 @@ from .runs import (
     queue_run,
     record_failure,
     record_step,
+    reply_prompt,
 )
 from .search import search as run_search
 from .sources import ensure_sources
@@ -1281,13 +1282,9 @@ def log_inbound(
         except NotFound as exc:
             raise HTTPException(404, "thread not found") from exc
         deal_id = deals.for_thread(conn, thread_id, user_id=user_id)
-        deal_note = f" (deal {deal_id})" if deal_id else ""
         run_id = queue_conversation_run(
             conn, user_id=user_id, thread_id=thread_id,
-            prompt=(
-                f"The client just replied on thread {thread_id}{deal_note}. "
-                "Read the whole conversation, qualify the lead, and draft a reply."
-            ),
+            prompt=reply_prompt(thread_id, deal_id),
         )
         return {"thread_id": thread_id, "run_id": run_id}
 
