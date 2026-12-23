@@ -175,10 +175,13 @@ def queue_run(
 def reply_prompt(thread_id: str, deal_id: str | None, *, how: str = "") -> str:
     """What the agent is asked when a client answers. `how`: " by email". In
     one place, so that the evals ask exactly what the app asks."""
-    deal = f" (deal {deal_id})" if deal_id else ""
+    said = f"The client just replied{how} on thread {thread_id}"
+    if not deal_id:  # nothing to price a quote against
+        return f"{said}. Read the whole conversation, qualify the lead, and draft a reply."
     return (
-        f"The client just replied{how} on thread {thread_id}{deal}. "
-        "Read the whole conversation, qualify the lead, and draft a reply."
+        f"{said} (deal {deal_id}). Read the whole conversation and qualify the lead. "
+        "If they ask what it will cost and the conversation already says what the work is, "
+        "draft a quote. Otherwise draft a reply."
     )
 
 

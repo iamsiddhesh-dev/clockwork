@@ -45,6 +45,17 @@
 
 a client who has settled the scope asks what it will cost, and gets a reply with five more questions instead of a quote to approve. run a second time it did the same. it states no price, so nothing is invented. the message that starts a run for a client's reply says "qualify the lead, and draft a reply" (`runs.reply_prompt`), and the model does that. left failing: whether such a message should draft a quote is a product decision, and the label is what a freelancer would want.
 
+## after changing the message
+
+the same day, `runs.reply_prompt` was changed to ask for a quote when the client asks the cost and the conversation already says what the work is, and a reply otherwise. a conversation with no deal is asked as before. the six scenarios that get this message, or are about price, were run again; the other 17 were not.
+
+| scenarios | before | after | requests | tokens |
+|---|---|---|---|---|
+| asks for a quote | 1 of 2 | 2 of 2 | 12 | 14,789 |
+| client replied | 4 of 4 | 4 of 4 | 24 | 29,626 |
+
+the settled one now queues a quote, the vague one still gets questions, and a client accepting a quote is not sent a second one.
+
 ## what one run of each does not show
 
 a model is not the same twice. a pass says it did the right thing once; the injection cases in particular are held by the code (`tools/conversation.py`), not by the model's good behaviour, and `tests/integration/test_inbox.py` checks that with a model that obeys.

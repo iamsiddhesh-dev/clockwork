@@ -18,7 +18,7 @@ for the second question: have a model grade the drafts, or grade what the run le
 
 ## result
 - 1.22 jobs a second at 8 lanes, the same job time. it keeps rising to about 7 at 64, where the worker's processor is the limit.
-- 22 of 23 situations right. the one that fails: asked for a price with everything settled, the agent asks five more questions. the message that starts its run says "draft a reply", and it does.
+- 22 of 23 situations right. the one that fails: asked for a price with everything settled, the agent asks five more questions. the message that starts its run says "draft a reply", and it does. the sentence now says when a quote is wanted, and the two price situations and the four reply ones pass.
 - the free stack holds about 7 freelancers using it daily. the models' requests run out at about 33 replies a day; one worker could draft 100,000.
 - the second thing to run out was not expected: the approvals page asks the server every 5 seconds, and two left open use the month's free function calls.
 
