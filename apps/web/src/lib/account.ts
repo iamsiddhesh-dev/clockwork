@@ -8,7 +8,10 @@
  * once, and again only if it stays open that long.
  */
 
-type Cached = { token: string; expiresAt: number };
+/** Where the live connection goes, and whose channel it joins. */
+export type LiveChannel = { url: string; key: string; userId: string };
+
+type Cached = { token: string; expiresAt: number; channel: LiveChannel };
 
 /** Ask again this long before the token expires, so a call never leaves
  *  with a token that dies on the way. */
@@ -29,8 +32,18 @@ async function fetchToken(): Promise<string> {
   const res = await fetch("/auth/token", { cache: "no-store" });
   if (res.status === 401) throw new SignedOut();
   if (!res.ok) throw new Error(`Couldn't check your sign-in (${res.status})`);
-  const body = (await res.json()) as { access_token: string; expires_at: number };
-  cached = { token: body.access_token, expiresAt: body.expires_at * 1000 };
+  const body = (await res.json()) as {
+    access_token: string;
+    expires_at: number;
+    user_id: string;
+    supabase_url: string;
+    supabase_key: string;
+  };
+  cached = {
+    token: body.access_token,
+    expiresAt: body.expires_at * 1000,
+    channel: { url: body.supabase_url, key: body.supabase_key, userId: body.user_id },
+  };
   return body.access_token;
 }
 
@@ -41,6 +54,12 @@ export async function accessToken(): Promise<string> {
     pending = null;
   });
   return pending;
+}
+
+export async function liveChannel(): Promise<LiveChannel> {
+  await accessToken();
+  if (!cached) throw new SignedOut();
+  return cached.channel;
 }
 
 /** Forget the token held in memory, after signing out or a 401. */

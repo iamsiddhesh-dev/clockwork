@@ -708,41 +708,12 @@ textarea::placeholder {
   }
 }
 
-/* -- preloader -------------------------------------------------------
-   Four seconds, three beats, and no cut.
-
-     0.00s  the mark travels in from the left
-     0.65s  the wordmark travels in from the right to meet it
-     1.60s  the finished lockup holds for a little under a second and a
-            half, because the hold IS the brand moment; everything
-            before it is arrival
-     3.00s  the whole panel slides up and off, uncovering the page
-     4.00s  done
-
-   It used to tear down the middle. Two halves sliding apart means there
-   is always an edge where they meet, and an edge in the middle of a
-   brand moment reads as damage however carefully it is drawn -- softened
-   it looked like a smudge, sharpened it looked like a cut. So the panel
-   leaves as one piece.
-
-   And it slides rather than fades. A fade spends its whole second
-   half-transparent, which is the one state where both layers are visible
-   at once and neither is readable -- it looks like a rendering fault
-   rather than a transition. A slide is unambiguous at every frame: the
-   panel is either over that pixel or it is not. It also gives the
-   moment a direction, and something moving off the top of the screen
-   reads as the app arriving from underneath rather than as a screen
-   being wiped.
-
-   Both halves of the lockup move only in `transform` and `opacity`, and
-   the lockup occupies its final layout from the first frame. An earlier
-   version grew the word's `max-width` from zero, which reflows on every
-   frame and cannot be composited -- that is what read as juddery.
-   Nothing here touches layout.
-
-   Easing is expo-out (0.16, 1, 0.3, 1) on the way in: leaves fast, lands
-   slow, which is what reads as physical. The exit is a plain ease-out,
-   because something receding does not need a flourish. */
+/* -- intro -----------------------------------------------------------
+   The mark and wordmark over the first screen of setting up: 600ms in
+   all, on a first visit only, and never with reduced motion (the head
+   script decides, see NO_FLASH_SCRIPT). The page is painted underneath
+   from the first frame, so it holds nothing back, and it ends by CSS
+   alone. The panel slides off as one piece rather than fading. */
 
 .cw-preloader {
   display: none;
@@ -756,65 +727,15 @@ textarea::placeholder {
   inset: 0;
   z-index: 100;
   pointer-events: none;
-  overflow: hidden;
   background-color: var(--page);
-  will-change: transform;
-  /* easeInOutQuart. A curtain that starts and ends at rest but covers
-     the middle fast: it reads as weight, where a linear slide reads as a
-     panel being dragged. */
-  animation: cw-preloader-out 1000ms cubic-bezier(0.76, 0, 0.24, 1) 3000ms forwards;
-}
-
-/* The content underneath stays invisible until just before the panel
-   moves, and is fully painted by the time any of it is uncovered. `both`
-   fill means it is already at opacity 0 at parse time, so there is
-   nothing to see before the delay elapses.
-
-   It finishes BEFORE the slide starts on purpose. A curtain reveals what
-   is already behind it; content fading in through the gap as the gap
-   opens is two transitions competing, and the eye reads the slower one
-   as lag. */
-[data-preload="on"] .cw-reveal-target {
-  animation: cw-reveal 420ms ease-out 2530ms both;
-}
-
-/* The same warm/cool wash the app itself sits on, carrying the same 80px
-   blur -- without it the gradients keep hard edges and the intro reads
-   as a different surface from the app it opens onto. */
-.cw-preloader-wash {
-  position: absolute;
-  /* Overdrawn past every edge so the blur has room and never fades to a
-     visible line at the boundary. */
-  inset: -20vh -20vw;
-  filter: blur(80px);
-  background-repeat: no-repeat;
-  background-size: 140vw 140vh, 140vw 140vh, 140vw 140vh;
-  background-image:
-    radial-gradient(42% 46% at 22% 40%, var(--l-warm), transparent 72%),
-    radial-gradient(42% 46% at 80% 58%, var(--l-cool), transparent 72%),
-    radial-gradient(32% 42% at 52% 16%, var(--l-white), transparent 70%);
-  pointer-events: none;
-}
-
-.cw-preloader-grain {
-  position: absolute;
-  inset: 0;
-  opacity: var(--grain);
-  mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
-  pointer-events: none;
+  animation: cw-preloader-out 250ms cubic-bezier(0.76, 0, 0.24, 1) 350ms forwards;
 }
 
 .cw-preloader-lockup {
-  position: relative;
   display: flex;
   align-items: center;
   gap: 18px;
-}
-
-.cw-preloader-mark {
-  flex: none;
-  animation: cw-mark-in 950ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: cw-lockup-in 250ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .cw-preloader-word {
@@ -822,65 +743,22 @@ textarea::placeholder {
   font-weight: 600;
   letter-spacing: -0.04em;
   white-space: nowrap;
-  animation: cw-word-in 950ms cubic-bezier(0.16, 1, 0.3, 1) 650ms both;
 }
 
-/* In from the left, with a touch of scale so it arrives rather than
-   simply appearing at a new coordinate. */
-@keyframes cw-mark-in {
+@keyframes cw-lockup-in {
   from {
     opacity: 0;
-    transform: translate3d(-90px, 0, 0) scale(0.86);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: translate3d(0, 10px, 0);
   }
 }
 
-/* In from the right, to meet it. */
-@keyframes cw-word-in {
-  from {
-    opacity: 0;
-    transform: translate3d(80px, 0, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
-}
-
-/* Up and away as one piece. 101% rather than 100% so a fractional
-   viewport height cannot leave a one-pixel band of the panel behind --
-   the same rounding that used to show a hairline between the two halves.
-
-   `visibility` is carried along so the element is genuinely gone for a
-   screen reader and for pointer events at the end, not merely parked off
-   screen and still eligible for a click. */
 @keyframes cw-preloader-out {
-  from {
-    transform: translate3d(0, 0, 0);
-    visibility: visible;
-  }
-  99% {
-    visibility: visible;
-  }
   to {
     transform: translate3d(0, -101%, 0);
     visibility: hidden;
   }
 }
 
-/* Opacity only. Anything that moves here moves behind a closed curtain,
-   where nobody can see it. */
-@keyframes cw-reveal {
-  from { opacity: 0; }
-  to   { opacity: 1; }
-}
-
-/* Reduced motion: the head script never sets the attribute, so none of
-   this runs. Belt and braces in case it is set another way. */
 @media (prefers-reduced-motion: reduce) {
   [data-preload="on"] .cw-preloader { display: none; }
-  [data-preload="on"] .cw-reveal-target { animation: none; }
 }

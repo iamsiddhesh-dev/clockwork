@@ -11,6 +11,7 @@ import {
 import { usePathname } from "next/navigation";
 import { api, type Summary } from "@/lib/api";
 import { accessToken } from "@/lib/account";
+import { useLive } from "@/lib/live";
 
 type Theme = "dark" | "light";
 
@@ -49,9 +50,11 @@ function write(key: string, value: string) {
   }
 }
 
-/** How often the chrome re-checks for new work. The backend's own poll
- *  runs every 30s, so anything faster just asks the same question twice. */
+/** How often the chrome re-checks for new work, and how often while a screen
+ *  has the live connection open, where the check is only for a lost message
+ *  and to move the clock on. */
 const SUMMARY_POLL_MS = 30_000;
+const SUMMARY_LIVE_POLL_MS = 60_000;
 
 export function ShellProvider({ children }: { children: React.ReactNode }) {
   // Initialised from what the no-flash script already put on <html>, so
@@ -98,15 +101,17 @@ export function ShellProvider({ children }: { children: React.ReactNode }) {
       .catch(() => {});
   }, []);
 
+  useLive(refreshSummary, {
+    tables: ["approval", "agent_run"],
+    everyMs: SUMMARY_POLL_MS,
+    liveEveryMs: SUMMARY_LIVE_POLL_MS,
+  });
+
   // Also on every page change: an approval or a run changes the badge and
-  // the spend, and waiting up to 30s for the poll made the box look stuck.
+  // the spend, and waiting for the next check made the box look stuck.
   const pathname = usePathname();
   useEffect(() => {
-    // Pages for signed-out visitors have no workspace to summarise.
-    if (["/signin", "/intake/", "/stop/"].some((open) => pathname.startsWith(open))) return;
     refreshSummary();
-    const id = window.setInterval(refreshSummary, SUMMARY_POLL_MS);
-    return () => window.clearInterval(id);
   }, [refreshSummary, pathname]);
 
   const value = useMemo<ShellValue>(
@@ -139,16 +144,10 @@ export const PRELOAD_KEY = "cw-preloaded";
 /**
  * Runs in <head>, before the browser paints anything.
  *
- * Theme and ambient were always decided here. The preloader now is too,
- * and for a sharper reason: it used to be switched on by a React effect,
- * which runs *after* the first paint -- so the onboarding form flashed
- * on screen for a frame before the panel dropped over it. An intro you
- * see the app behind is worse than no intro at all.
- *
- * Setting `data-preload` here means CSS can hide the content and show
- * the panel from the very first frame, with no JavaScript timing
- * involved. React only takes the attribute away when the animation is
- * done.
+ * Theme and ambient are decided here, and so is the intro: switched on
+ * from a React effect it would come after the first paint, and the form
+ * would flash before the panel dropped over it. `data-preload` lets CSS
+ * show and lift the panel with no JavaScript timing involved.
  */
 export const NO_FLASH_SCRIPT = `
 try {
@@ -161,26 +160,17 @@ try {
   document.documentElement.dataset.ambient = 'on';
 }
 try {
-  // Only on a fresh arrival at onboarding, which is the one page that
-  // renders the intro -- and so the one page that can switch it back off.
-  // This used to fire on whatever page loaded first, so opening the app at
-  // /settings set the flag with nothing on screen to clear it. It then sat
-  // there all session until deleting an account navigated into onboarding,
-  // where it replayed a five-second intro over a form held invisible.
+  // Only the first time this browser arrives at onboarding, which is the
+  // one page that renders the intro.
   var onboarding = location.pathname.indexOf('/onboarding') === 0;
   var reduced = window.matchMedia &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  var seen = sessionStorage.getItem('${PRELOAD_KEY}') === '1';
-  // A page opened in a background tab is not being watched, and browsers
-  // do not run CSS animations there -- so the intro would sit frozen at
-  // its first frame with the form hidden underneath. Skip it.
-  var visible = document.visibilityState === 'visible';
-  if (onboarding && visible && !reduced && !seen) {
+  var seen = localStorage.getItem('${PRELOAD_KEY}') === '1';
+  if (onboarding && !reduced && !seen) {
     document.documentElement.dataset.preload = 'on';
-    sessionStorage.setItem('${PRELOAD_KEY}', '1');
+    localStorage.setItem('${PRELOAD_KEY}', '1');
   }
 } catch (e) {
-  // Storage throws outright in private windows. Skipping the intro is
-  // the safe failure here -- a panel that never lifts would hide the app.
+  // Storage throws outright in private windows: no intro there.
 }
 `.trim();

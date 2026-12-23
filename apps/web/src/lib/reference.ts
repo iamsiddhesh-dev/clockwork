@@ -206,15 +206,20 @@ export type Option = {
   search?: string;
 };
 
+/** How a zone reads in the list, for the one a closed picker shows. */
+export function timeZoneLabel(zone: string, at = new Date()): string {
+  return zone ? `(${utcOffsetLabel(zone, at)}) ${zoneCity(zone)}` : "";
+}
+
 /**
  * Every real time zone, labelled the way every other site labels them:
  * the offset first, because that is what makes a long list scannable,
  * then the place. Ordered by offset rather than alphabetically, so the
  * list reads as a sweep around the world instead of an index.
  *
- * Kept for the hour. Naming every zone means building hundreds of `Intl`
- * formatters, on the server for each render and again in the browser, and
- * offsets only move when daylight saving does.
+ * Built when the picker is opened and kept for the hour. Naming every zone
+ * means building over a thousand `Intl` formatters, and offsets only move
+ * when daylight saving does.
  */
 export function timeZoneOptions(at = new Date()): Option[] {
   const hour = Math.floor(at.getTime() / 3_600_000);
@@ -247,7 +252,7 @@ function buildTimeZoneOptions(at: Date): Option[] {
     const offset = offsets.get(zone) ?? utcOffsetLabel(zone, at);
     return {
       value: zone,
-      label: `(${offset}) ${zoneCity(zone)}`,
+      label: timeZoneLabel(zone, at),
       hint: longName,
       group,
       search: [
@@ -334,6 +339,10 @@ export function currencySymbol(code: string): string {
 
 let currencies: Option[] | null = null;
 
+export function currencyLabel(code: string): string {
+  return `${code} — ${currencyName(code)}`;
+}
+
 export function currencyOptions(): Option[] {
   return (currencies ??= buildCurrencyOptions());
 }
@@ -345,7 +354,7 @@ function buildCurrencyOptions(): Option[] {
 
   const toOption = (code: string, group: string): Option => ({
     value: code,
-    label: `${code} — ${currencyName(code)}`,
+    label: currencyLabel(code),
     hint: currencySymbol(code),
     group,
   });

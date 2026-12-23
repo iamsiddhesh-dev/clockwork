@@ -280,6 +280,7 @@ export function Combobox({
   value,
   onChange,
   options,
+  labelOf,
   placeholder,
   strict = false,
   id,
@@ -287,7 +288,10 @@ export function Combobox({
 }: {
   value: string;
   onChange: (next: string) => void;
-  options: Option[];
+  /** A function for a list too costly to build until it is opened; it then
+   *  needs `labelOf` for what the closed box shows. */
+  options: Option[] | (() => Option[]);
+  labelOf?: (value: string) => string;
   placeholder?: string;
   strict?: boolean;
   id?: string;
@@ -300,15 +304,20 @@ export function Combobox({
   const menu = useRef<HTMLDivElement>(null);
   const listId = useId();
 
+  const list = useMemo(
+    () => (typeof options !== "function" ? options : open ? options() : []),
+    [options, open],
+  );
+
   // What the input shows: the committed value when closed, the search
   // term while open.
-  const selected = options.find((o) => o.value === value);
-  const shown = open ? draft : strict ? (selected?.label ?? "") : value;
+  const closed = () => labelOf?.(value) ?? list.find((o) => o.value === value)?.label ?? "";
+  const shown = open ? draft : strict ? closed() : value;
 
   const matches = useMemo(() => {
     const term = draft.trim().toLowerCase();
     const pool = term
-      ? options.filter((o) =>
+      ? list.filter((o) =>
           // `search` carries what someone actually types but the label
           // does not show: a country, a nearby city, an abbreviation.
           // Without it "India" matched nothing in a list of 418 time
@@ -317,9 +326,9 @@ export function Combobox({
             .filter(Boolean)
             .some((field) => field!.toLowerCase().includes(term)),
         )
-      : options;
+      : list;
     return pool.slice(0, maxVisible);
-  }, [draft, options, maxVisible]);
+  }, [draft, list, maxVisible]);
 
   useEffect(() => {
     if (!open) return;

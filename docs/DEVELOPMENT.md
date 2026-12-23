@@ -138,6 +138,7 @@ CI runs both, plus `ruff`, `mypy` (reported, not yet enforced) and the web typec
 - reading replies: each stored once, other mail left unopened, and emails that give the agent orders getting nothing done
 - the intake form: the limits, Turnstile, and spam costing at most one model call
 - the eval harness itself, with a scripted model in place of a real one
+- live updates: what the database sends, to whom, and who may join the channel
 
 ## Evals
 
@@ -164,6 +165,18 @@ Each run starts from an empty database. Results and what limits them: `docs/perf
 - the model gateway: what each provider's refusal means, which one is asked next, and the pre-filter before scoring
 - cleaning ids the model copies back with look-alike dashes
 - workflow counts and page-window arithmetic
+
+## Page speed
+
+```bash
+python apps/agent/scripts/load/pages.py            # --runs 3 --only <path>
+```
+
+A production build of the web app over the load stack, signed in with a fake token on the demo's rows, so no account or model is touched. For each page: the server's time to the first byte and to the whole document, then Lighthouse 12 with its mobile throttling. Needs Chrome and `npx lighthouse@12` once, and ports 3000, 8000 and 9000 free. Results: `docs/perf/pages.md`.
+
+## Live updates
+
+The database says when an approval or a run is made or changes status, on the workspace's private Supabase Realtime channel, and the page reads it through the API (`lib/live.ts`, `db/027`, `docs/adr/0020-live-updates.md`). Only the approvals and runs screens open that connection. Without it the pages poll. With a local database and the hosted sign-in the connection is made but nothing is sent, so a change takes up to a minute to show. A local database made before `027` lacks the stand-in for Realtime in `infra/init-roles.sql`; it needs that applied for the tests of this.
 
 ## Deploying to Vercel
 

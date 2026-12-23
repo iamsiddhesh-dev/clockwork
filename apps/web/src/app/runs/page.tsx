@@ -4,6 +4,7 @@ import { triggerLabel } from "@/lib/format";
 import { requireToken } from "@/lib/account-server";
 import { ApiDown, Empty, PageHead } from "@/components/ui";
 import { Pager } from "@/components/pager";
+import { LiveRefresh } from "@/components/live-refresh";
 import { offsetFor, PAGE_SIZE, pageFrom } from "@/lib/paging";
 import { cleanText, runErrorText } from "@/lib/humanize";
 import { LocalTime } from "@/components/local-time";
@@ -38,6 +39,7 @@ export default async function RunsPage({ searchParams }: PageProps<"/runs">) {
 
   return (
     <>
+      <LiveRefresh tables={["agent_run"]} />
       <PageHead
         kicker="Run trace"
         title="Every tool call, every cent"

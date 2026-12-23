@@ -187,6 +187,10 @@ app.add_middleware(
     # X-Total-Count it is not allowed to read -- pagination would then
     # silently believe every list is one page long.
     expose_headers=["X-Total-Count", REPLAYED],
+    # Every call from a page carries a token, so the browser asks first with
+    # an OPTIONS request and by default remembers the answer for 5 seconds:
+    # about two requests for every poll. 7200 is the longest Chrome keeps it.
+    max_age=7200,
 )
 # Added last so it is outermost: every request gets an id and a line, the
 # refused ones too.
