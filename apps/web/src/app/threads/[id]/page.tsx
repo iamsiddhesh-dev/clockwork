@@ -7,6 +7,7 @@ import { ContactEmail } from "./contact-email";
 import { ReplyBox } from "./reply-box";
 import { SpamNotice } from "./spam-notice";
 import { CHANNEL_LABELS } from "@/lib/humanize";
+import { MarkRead } from "@/components/mark-read";
 import { LocalTime } from "@/components/local-time";
 import { RichText } from "@/components/rich-text";
 
@@ -31,9 +32,13 @@ export default async function ThreadDetailPage(props: PageProps<"/threads/[id]">
 
   return (
     <>
+      <MarkRead
+        threadId={thread.id}
+        messageId={messages.findLast((message) => message.direction === "inbound")?.id}
+      />
       <header className="cw-page-head" style={{ display: "block" }}>
         <Link href="/threads" className="cw-mono" style={{ fontSize: 11, color: "var(--quiet)" }}>
-          ← All conversations
+          All conversations
         </Link>
         <div className="cw-row" style={{ alignItems: "flex-end", gap: 16 }}>
           <div style={{ flex: "1 1 260px", minWidth: 0 }}>

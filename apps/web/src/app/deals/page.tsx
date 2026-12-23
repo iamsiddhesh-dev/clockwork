@@ -8,7 +8,7 @@ import { offsetFor, PAGE_SIZE, pageFrom } from "@/lib/paging";
 
 export const dynamic = "force-dynamic";
 
-export const metadata = { title: "Pipeline" };
+export const metadata = { title: "Deals" };
 
 const STAGE_ORDER = ["new", "qualified", "quoted", "won", "lost"] as const;
 
@@ -42,8 +42,8 @@ export default async function DealsPage({ searchParams }: PageProps<"/deals">) {
   return (
     <>
       <PageHead
-        kicker="Pipeline"
-        title="Deals in flight"
+        kicker="What each client’s work is worth, and how far it is."
+        title="Deals"
         aside={
           <p
             className="cw-mono"

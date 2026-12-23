@@ -22,7 +22,7 @@ export default async function OnboardingPage() {
   // the whole setup against a workspace that already has leads in it.
   // Editing an existing profile lives in Settings, which is where the
   // rest of the workspace's knobs are.
-  if (profile?.name) redirect("/overview");
+  if (profile?.name) redirect("/today");
 
   return <OnboardingFlow initial={profile} />;
 }

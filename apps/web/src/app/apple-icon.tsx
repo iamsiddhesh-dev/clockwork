@@ -17,10 +17,10 @@ export default function AppleIcon() {
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          background: "#0b0a09",
+          background: "#d04800",
         }}
       >
-        <BrandMark size={150} />
+        <BrandMark size={112} />
       </div>
     ),
     size,

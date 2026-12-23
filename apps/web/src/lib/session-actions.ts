@@ -64,7 +64,7 @@ export async function startDemo(): Promise<FormState> {
     await supabase.auth.signOut();
     return { error: "The demo couldn't start just now. Try again in a minute." };
   }
-  redirect("/overview");
+  redirect("/today");
 }
 
 export async function signOut(): Promise<void> {

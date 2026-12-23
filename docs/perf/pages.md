@@ -57,3 +57,20 @@ each call also had a preflight most of the time, because its answer was kept for
 - anything on vercel: cold starts, latency, the effect on function counts.
 - inp.
 - a real supabase realtime connection. the database side is tested against a stand-in (`tests/integration/test_live_updates.py`) and the browser side was checked against another.
+
+## the redrawn frame, today, approvals and a letter
+date: 2026-12-24. same laptop and script. the first run read 3.5 to 3.7 s to the largest paint against 2.7 to 3.0 s the day before, so the old build was built again and the two measured in turns. lighthouse's chrome kept hanging, so this is one or two runs a cell and not three rounds.
+
+| page | lcp s, old | lcp s, new | tbt ms, old | tbt ms, new | js kB |
+|---|---|---|---|---|---|
+| overview → today | 3.1, 2.9, 3.3 | 3.3, 3.2 | 948, 662, 1101 | 290, 207 | 156 → 180 |
+| approvals | 3.9 | 3.4 | 2149 | 884 | 222 → 179 |
+| money (old page, new frame) | 3.1, 3.5, 3.8 | 3.4 | 2282, 731, 586 | 255 | 160 → 164 |
+
+a letter's page has no old one to compare with: 3.6 s, 440 ms, 227 kB (median of 3, not in turns).
+
+- the largest paint did not get worse: on the same evening the old build was as slow. the blocked time is lower in every pair but there are few of them.
+- layout shift stayed at 0. first paint went from about 0.85 to 1.0 s.
+- the first version sent two fonts of 114 kB before the first paint. they are now cut to latin letters, and the full serif is fetched only for a name that needs it.
+- today carries the realtime library, which overview did not.
+- to do again when the other pages are redrawn, with three full rounds.

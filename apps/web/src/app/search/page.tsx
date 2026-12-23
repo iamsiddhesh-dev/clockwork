@@ -15,7 +15,7 @@ export default async function SearchPage() {
 
   return (
     <>
-      <PageHead kicker="Search" title="Everything, in one list" />
+      <PageHead kicker="Everything, in one list." title="Search" />
       {/* useSearchParams needs a Suspense boundary to prerender. */}
       <Suspense fallback={null}>
         <SearchView />

@@ -5,7 +5,7 @@ import { OpportunityList } from "./opportunity-list";
 
 export const dynamic = "force-dynamic";
 
-export const metadata = { title: "Opportunities" };
+export const metadata = { title: "Leads" };
 
 const SOURCE_LABEL: Record<string, string> = {
   hacker_news: "hn",
@@ -48,8 +48,8 @@ export default async function OpportunitiesPage() {
   return (
     <>
       <PageHead
-        kicker="Opportunities"
-        title="Scored against your portfolio"
+        kicker="Scored against your work."
+        title="Leads"
         aside={
           <p
             className="cw-mono"

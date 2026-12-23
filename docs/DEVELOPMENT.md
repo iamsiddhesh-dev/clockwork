@@ -127,6 +127,7 @@ cd apps/agent && DB_TESTS=1 PYTHONPATH=src python -m unittest discover -s tests 
 
 CI runs both, plus `ruff`, `mypy` (reported, not yet enforced) and the web typecheck, lint and build. The tests cover:
 - approving, rejecting and paying: what each writes, that a failure part way writes nothing, and that simultaneous clicks act once
+- the hold on a yes: undoing it, and an undo and the worker meeting at the same moment
 - one workspace being unable to read or write another, through any route and, with row level security, through SQL that leaves out its `where`
 - what the dashboard and list routes return, and all table access staying in `repo/`
 - quote arithmetic, invoice numbering and payment-terms parsing
@@ -176,7 +177,7 @@ A production build of the web app over the load stack, signed in with a fake tok
 
 ## Live updates
 
-The database says when an approval or a run is made or changes status, on the workspace's private Supabase Realtime channel, and the page reads it through the API (`lib/live.ts`, `db/027`, `docs/adr/0020-live-updates.md`). Only the approvals and runs screens open that connection. Without it the pages poll. With a local database and the hosted sign-in the connection is made but nothing is sent, so a change takes up to a minute to show. A local database made before `027` lacks the stand-in for Realtime in `infra/init-roles.sql`; it needs that applied for the tests of this.
+The database says when an approval or a run is made or changes status, on the workspace's private Supabase Realtime channel, and the page reads it through the API (`lib/live.ts`, `db/027`, `docs/adr/0020-live-updates.md`). Only the Today, Approvals and Activity screens open that connection. Without it the pages poll: the frame asks for `/summary`, and Today and Approvals read their lists again only when that comes back different (`components/live-refresh.tsx`). With a local database and the hosted sign-in the connection is made but nothing is sent, so a change takes up to a minute to show. A local database made before `027` lacks the stand-in for Realtime in `infra/init-roles.sql`; it needs that applied for the tests of this.
 
 ## Deploying to Vercel
 
@@ -193,7 +194,7 @@ The API's database blocks run as the `clockwork_user` role that `015_row_level_s
    - Set `CRON_SECRET` (a long random string) on the API project.
    - In Supabase, store the drain URL and the secret in Vault and schedule the drain with pg_cron and pg_net: [`infra/supabase/worker-cron.sql`](../infra/supabase/worker-cron.sql) has the steps. Every minute it turns due tasks into jobs and, only if there is work, calls `POST /internal/worker/drain`, which runs jobs until its 240-second budget would not fit the next one.
    - As a backup, add repository secrets `AGENT_API_URL` and `CRON_SECRET` on GitHub; [`agent-tick.yml`](../.github/workflows/agent-tick.yml) calls the same endpoint now and then.
-   - The **+3d / +7d** controls in the app run due tasks immediately either way.
+   - The **Jump ahead** buttons in the app run due tasks immediately either way.
 
 ## Implementation notes
 
@@ -203,7 +204,7 @@ The API's database blocks run as the `clockwork_user` role that `015_row_level_s
 
 **Rejecting a card.** Rejecting a quote or invoice card also voids its draft, so the deal can be quoted, or the quote invoiced, again. A voided invoice's number is not reused.
 
-**Approving.** Everything an approval changes is one transaction, including a letter in the `outbox` and the job that delivers it. If it fails, nothing was written, the approval is still pending, and the failed attempt shows in Runs. The approval is `approved` until the letter is delivered, then `executed`, or `failed` if delivery gives up; its job can then be retried from Runs. Only `executor.py` adds letters.
+**Approving.** A yes is held for 10 seconds (`decisions.py`, `docs/adr/0021-hold-before-sending.md`): the card is `held` and a `carry_out` job is queued, and nothing else has changed, so undo only puts the card back. When the job runs, everything the approval changes is one transaction, including a letter in the `outbox` and the job that delivers it. If it fails, nothing was written and the card waits again with the reason on it. The approval is `approved` until the letter is delivered, then `executed`, or `failed` if delivery gives up; its job can then be retried from Activity. Only `executor.py` adds letters. To change what happens on a yes, change the executor, never the approve route.
 
 **Sending.** `letters.route` decides how a message goes, for the card and for the approval alike, and the approval fixes it on the letter: `gmail`, or `stub`, which only records it. `delivery.py` saves a Gmail draft, records its id and sends that draft, so an attempt after a crash can tell whether it went (`docs/adr/0014-gmail-send.md`). Only `gmail.py` talks to Google. Raise `retry.TryLater` for trouble that passes; with `free=True` the wait costs the job no attempt. In tests, `tests/fake_gmail.py` stands in for Google and can end the worker before or after any call.
 
@@ -256,6 +257,7 @@ apps/agent/                FastAPI + the agent
     delivery.py            delivers an approved letter from the outbox
     demo.py                the demo workspace's rows
     clock.py               virtual clock; every time read goes through it
+    decisions.py           a yes or a no, the hold, and undoing either
     db.py                  postgres pool and transactions
     gmail.py               google's oauth and the gmail calls
     evidence.py            evidence index, citation checks, score caps
@@ -279,6 +281,7 @@ apps/agent/                FastAPI + the agent
     retry.py               rate-limit retries
     runs.py                records button-started work as runs
     scheduler.py           what a due task does when its job runs
+    today.py               what needs you, and what comes next
     steps.py               the run's saved transcript, and a tool's answer with its writes
     sources/               one adapter per job feed, plus link checking
     tools/                 the 12 agent tools
@@ -290,9 +293,9 @@ apps/agent/                FastAPI + the agent
 apps/web/                  Next.js 16 (App Router)
   src/app/
     onboarding/            setup: profile, read work, find, check, score
-    overview/              dashboard
+    today/                 what needs you and what comes next; [id] is one letter
     opportunities/         leads ranked by fit, with evidence
-    approvals/             Approval Inbox and decided history
+    approvals/             letters waiting, going out and decided; [id] is one letter
     threads/               conversations; paste a client's reply
     money/                 quotes and invoices
     runs/                  run list and live Run Trace

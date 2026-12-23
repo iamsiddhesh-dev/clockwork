@@ -151,7 +151,7 @@ export default async function OpsPage() {
 
   return (
     <>
-      <PageHead kicker="Operations" title="How the deployment is doing" />
+      <PageHead kicker="How the service is doing. Only you, the owner, can see this page." title="Operations" />
       <Tiles ops={ops} />
 
       <Section title="Model calls" note={`last ${window.call_hours} hours`}>

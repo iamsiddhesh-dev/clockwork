@@ -41,8 +41,8 @@ export default async function MoneyPage() {
   return (
     <>
       <PageHead
-        kicker="Money"
-        title="Quote, invoice, chase"
+        kicker="What is quoted, owed and paid."
+        title="Money"
         aside={
           <Suspense fallback={null}>
             <AiCost summary={summary} />

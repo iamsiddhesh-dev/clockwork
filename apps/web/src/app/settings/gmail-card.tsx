@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, type MailboxState, type Suppression } from "@/lib/api";
 import { accessToken } from "@/lib/account";
+import { CheckReplies } from "@/components/check-replies";
 import { Card, SectionHead } from "@/components/ui";
 import { LocalTime } from "@/components/local-time";
 
@@ -56,7 +57,6 @@ export function GmailCard({
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [asked, setAsked] = useState(false);
   const mailbox = state?.mailbox ?? null;
   const notice = outcome ? OUTCOMES[outcome] : undefined;
 
@@ -68,20 +68,6 @@ export function GmailCard({
       window.location.assign(url); // stays busy: the page is leaving
     } catch (err) {
       setError((err as Error).message);
-      setBusy(false);
-    }
-  }
-
-  async function check() {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.checkMailbox(await accessToken());
-      setAsked(true);
-      router.refresh();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
       setBusy(false);
     }
   }
@@ -132,11 +118,6 @@ export function GmailCard({
               )}
             </p>
           )}
-          {asked && (
-            <p role="status" style={text}>
-              Checking. A new reply appears on its conversation, with a draft in Approvals.
-            </p>
-          )}
           <WhatIsRead />
         </>
       ) : demo ? (
@@ -164,9 +145,7 @@ export function GmailCard({
           </button>
         )}
         {mailbox?.status === "connected" && (
-          <button className="cw-btn" disabled={busy} onClick={check}>
-            Check for replies
-          </button>
+          <CheckReplies className="cw-btn" />
         )}
         {mailbox && (
           <button className="cw-btn" disabled={busy} onClick={disconnect}>
