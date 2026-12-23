@@ -5,7 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
 import { api } from "@/lib/api";
 import { Icon, Logo } from "./icons";
-import { activeItem, ALL_NAV } from "./nav-items";
+import { activeItem, ALL_NAV, OWNER_NAV } from "./nav-items";
 import { accessToken } from "@/lib/account";
 import { useShell } from "./shell-context";
 
@@ -282,7 +282,7 @@ export function TopBar() {
           borderBottom: "1px solid var(--rim)",
         }}
       >
-        {ALL_NAV.map((item) => (
+        {(summary?.owner ? [...ALL_NAV, OWNER_NAV] : ALL_NAV).map((item) => (
           <Link
             key={item.href}
             href={item.href}

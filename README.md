@@ -85,6 +85,7 @@ Costs are logged per run. A daily spend cap switches the orchestrator to the wri
 
 - **Arithmetic in code.** Quote totals, invoice numbers and due dates are calculated in Python, never by the model.
 - **The public form is guarded.** Limits per sender and per workspace, a size limit, a hidden field and Cloudflare Turnstile, then rules in code and one small model call before the agent sees anything ([why](docs/adr/0016-intake-protection.md)). What is judged spam is kept, and you can overrule it.
+- **Errors are reported without their words.** Every log line carries the request, run and job ids, and what goes to Sentry is rebuilt from a list, so a client's message cannot ride along in an exception ([why](docs/adr/0017-logs-errors-and-the-ops-page.md)). An owner-only page shows the queue, the free models' allowances and how long approvals take.
 - **Only a human records acceptance and payment.** No tool can mark a quote accepted or an invoice paid.
 - **Fewer model calls.** Postings with a dead link, a stated budget under your floor or none of your skills are set aside in code, and the rest are scored five to a call.
 - **Scores need evidence.** Citations are checked against a numbered list of the freelancer's real projects. Skills alone cap a score at 59; no valid evidence caps it at 40.
@@ -110,7 +111,7 @@ Run `apps/agent/db/*.sql` in the Supabase SQL editor, in order. Then, from the r
 ```bash
 # terminal 1 — agent API (fill in .env first)
 cd apps/agent && cp .env.example .env && pip install -r requirements.txt
-PYTHONPATH=src uvicorn clockwork.api:app --port 8000
+PYTHONPATH=src uvicorn app:app --port 8000
 
 # terminal 2 — worker (due tasks and queued jobs)
 cd apps/agent && PYTHONPATH=src python -m clockwork.worker

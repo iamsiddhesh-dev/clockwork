@@ -227,6 +227,20 @@ def _valid_uuid(value: object) -> bool:
         return False
 
 
+def is_owner(user_id: str) -> bool:
+    """Whether this workspace belongs to whoever runs the deployment."""
+    owner = (settings.owner_user_id or "").strip()
+    return bool(owner) and owner.lower() == user_id.lower()
+
+
+def owner_only(user_id: str = Depends(get_current_user_id)) -> str:
+    """FastAPI dependency for what counts across workspaces. 404 and not 403:
+    nobody else needs to know there is such a page."""
+    if not is_owner(user_id):
+        raise HTTPException(404, "Not Found")
+    return user_id
+
+
 async def intake_workspace(user_id: str) -> str:
     """FastAPI dependency for the public intake form: the workspace its link
     names, or 404. The rest of the request runs as that workspace, so what a

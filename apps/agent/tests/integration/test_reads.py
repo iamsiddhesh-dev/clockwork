@@ -120,7 +120,7 @@ class DashboardTest(ReadTest):
             body,
             {
                 "pending_approvals": 0, "running": False, "spent_today_usd": 0,
-                "daily_cap_usd": 5.0, "next_task": None, "pending_tasks": 0,
+                "daily_cap_usd": 5.0, "next_task": None, "pending_tasks": 0, "owner": False,
             },
         )
 

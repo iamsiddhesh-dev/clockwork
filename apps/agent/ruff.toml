@@ -2,4 +2,6 @@ target-version = "py314"
 line-length = 100
 
 [lint]
-select = ["E4", "E7", "E9", "F", "I"]
+# G004: a log message is what the code says, and what it is about goes in the
+# arguments, which error reports leave out (reporting.py).
+select = ["E4", "E7", "E9", "F", "G004", "I"]

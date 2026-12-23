@@ -14,6 +14,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
+from clockwork import logs, reporting  # noqa: E402
+
+# Before the api is made, so that both are in place for anything it says.
+logs.setup()
+reporting.setup("api")
+
 from clockwork.api import app  # noqa: E402
 
 __all__ = ["app"]

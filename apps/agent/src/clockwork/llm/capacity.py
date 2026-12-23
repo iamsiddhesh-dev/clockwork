@@ -47,6 +47,7 @@ def reserve(budget: Budget, tokens: int) -> Grant:
         row = llm_repo.reserve(
             conn, budget=budget.name, limits=budget.limits(), day_zone=budget.day_zone,
             tokens=tokens, probe_seconds=PROBE_SECONDS, keep=KEEP_BACK[current_spending()],
+            refusal="llm.skipped",
         )
     return Grant(tokens=tokens, **row)
 
@@ -54,7 +55,10 @@ def reserve(budget: Budget, tokens: int) -> Grant:
 def answered(budget: Budget, grant: Grant, reply: Reply) -> None:
     used = reply.input_tokens + reply.output_tokens
     # A reply that does not say what it used is taken to have used it all.
-    _settle(budget, grant, tokens=grant.tokens - used if used else 0, observed=reply.observed)
+    _settle(
+        budget, grant, outcome="llm.served",
+        tokens=grant.tokens - used if used else 0, observed=reply.observed,
+    )
 
 
 def failed(budget: Budget, grant: Grant, error: ProviderError) -> None:
@@ -62,7 +66,7 @@ def failed(budget: Budget, grant: Grant, error: ProviderError) -> None:
     # gemini counts a request that it answers with a 503.
     unspent = error.kind in ("limited", "too_large")
     _settle(
-        budget, grant,
+        budget, grant, outcome=f"llm.{error.kind}",
         requests=1 if unspent else 0,
         tokens=grant.tokens if unspent else 0,
         observed=error.observed,
@@ -78,6 +82,7 @@ def _settle(
     budget: Budget,
     grant: Grant,
     *,
+    outcome: str,
     requests: int = 0,
     tokens: int = 0,
     observed: dict,
@@ -91,6 +96,7 @@ def _settle(
                 conn, budget=budget.name, limits=budget.limits(), day_zone=budget.day_zone,
                 requests=requests, tokens=tokens, observed=observed, block_seconds=block_seconds,
                 failed=outage, probe=grant.probe, trip=trip, open_seconds=OPEN_SECONDS,
+                outcome=outcome,
             )
     except psycopg.Error:
         # The reply is paid for, and worth more than the count. What was

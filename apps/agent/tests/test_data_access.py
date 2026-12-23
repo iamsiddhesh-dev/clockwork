@@ -35,6 +35,16 @@ WITHOUT_USER_ID = {
     "llm.reserve",
     "llm.settle",
     "llm.forget_idle",  # the intake form's limits, which are nobody's rows either
+    # The ops page and the counts behind it, which are about every workspace.
+    "ops.tally",
+    "ops.forget_old",
+    "ops.tallies",
+    "ops.queue",
+    "ops.lag",
+    "ops.dead_jobs",
+    "ops.allowances",
+    "ops.spent_since",
+    "ops.approval_latency",
 }
 
 #: The only functions that may run as the table owner, past row level
@@ -47,6 +57,8 @@ AS_SERVICE = {
     "llm/capacity.py _settle",  # likewise
     "intake.py _take",  # the intake form's limits, kept in the same rows
     "auth.py delete_account",  # removes the sign-in from auth.users too
+    "ops.py report",  # the ops page, which only the owner's route calls
+    "worker.py _count_expired",  # counts in ops_tally, which is nobody's row
 }
 
 

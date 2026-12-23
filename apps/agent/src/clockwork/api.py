@@ -108,7 +108,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import clock, demo, letters, mailbox, worker
+from . import clock, demo, letters, logs, mailbox, ops, worker
 from . import intake as intake_guard
 from .auth import (
     Caller,
@@ -119,6 +119,8 @@ from .auth import (
     get_account,
     get_current_user_id,
     intake_workspace,
+    is_owner,
+    owner_only,
 )
 from .config import parse_origins, settings
 from .context import run_context
@@ -185,6 +187,9 @@ app.add_middleware(
     # silently believe every list is one page long.
     expose_headers=["X-Total-Count", REPLAYED],
 )
+# Added last so it is outermost: every request gets an id and a line, the
+# refused ones too.
+app.add_middleware(logs.RequestLog)
 
 
 # ── pagination ──────────────────────────────────────────────────────────
@@ -833,8 +838,9 @@ def get_search(q: str = "", user_id: str = Depends(get_current_user_id)) -> dict
 @app.get("/summary")
 def get_summary(user_id: str = Depends(get_current_user_id)) -> dict:
     """Polled by the app chrome every 30s for the approvals badge, the
-    spend-against-cap line and the next scheduled wake."""
-    return build_summary(user_id)
+    spend-against-cap line and the next scheduled wake. `owner`: whether to
+    offer the ops page."""
+    return build_summary(user_id) | {"owner": is_owner(user_id)}
 
 
 @app.get("/overview")
@@ -1356,6 +1362,16 @@ def retry_job(
         return job
 
     return once.do(act)
+
+
+# ── the ops page ────────────────────────────────────────────────────────
+
+
+@app.get("/ops")
+def get_ops(_: str = Depends(owner_only)) -> dict:
+    """Queue, model and approval numbers across every workspace. Whoever runs
+    the deployment only (OWNER_USER_ID); to anyone else it is not there."""
+    return ops.report()
 
 
 # ── the worker, for serverless hosting ──────────────────────────────────

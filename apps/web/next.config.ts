@@ -29,6 +29,10 @@ if (process.env.VERCEL) {
   }
 }
 
-const nextConfig: NextConfig = {};
+const nextConfig: NextConfig = {
+  // So that an error report's stack can be read: Sentry fetches the map beside
+  // each script. The source is public anyway. Only where errors are reported.
+  productionBrowserSourceMaps: Boolean(process.env.NEXT_PUBLIC_SENTRY_DSN),
+};
 
 export default nextConfig;

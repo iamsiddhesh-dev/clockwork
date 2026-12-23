@@ -360,6 +360,59 @@ export type Summary = {
   daily_cap_usd: number;
   pending_tasks: number;
   next_task: { kind: string; due_at: string; reason: string | null } | null;
+  /** Whether this workspace runs the deployment, and may open /ops. */
+  owner: boolean;
+};
+
+type Quota = { capacity: number; left: number } | null;
+
+/** What the ops page shows, across every workspace (apps/agent's ops.py).
+ *  Times are in seconds. A percentile is null when nothing was counted. */
+export type Ops = {
+  queue: {
+    kind: string;
+    due: number;
+    later: number;
+    running: number;
+    dead: number;
+    oldest_seconds: number | null;
+  }[];
+  lag: { waiting: boolean; n: number; p50: number; p95: number }[];
+  dead: {
+    id: string;
+    kind: string;
+    attempts: number;
+    finished_at: string | null;
+    error: string | null;
+  }[];
+  leases_expired: number;
+  calls: {
+    budget: string;
+    served: number;
+    limited: number;
+    failed: number;
+    skipped: number;
+    limited_rate: number | null;
+    served_share: number | null;
+  }[];
+  allowances: {
+    budget: string;
+    requests_day: Quota;
+    tokens_day: Quota;
+    paused_until: string | null;
+  }[];
+  spent_today: { model_id: string; requests: number; tokens: number }[];
+  approvals: {
+    decided: number;
+    decide_p50: number | null;
+    decide_p95: number | null;
+    sent: number;
+    send_p50: number | null;
+    send_p95: number | null;
+    pending: number;
+    oldest_pending_seconds: number | null;
+  };
+  window: { call_hours: number; lag_days: number; approval_days: number };
 };
 
 export type Workflow = {
@@ -725,6 +778,9 @@ export const api = {
     }),
   getRun: (token: string, id: string) =>
     apiFetch<AgentRun>(`/runs/${id}`, token, { cache: "no-store" }),
+
+  /** The deployment's own numbers. 404 to anyone but its owner. */
+  ops: (token: string) => apiFetch<Ops>(`/ops`, token, { cache: "no-store" }),
 
   /** Background jobs that gave up, newest first, each with why. */
   listDeadJobs: (token: string) =>

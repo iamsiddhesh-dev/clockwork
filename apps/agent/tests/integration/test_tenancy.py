@@ -101,6 +101,13 @@ PUBLIC = {
 }
 
 
+# Counts across every workspace, for the deployment's owner and nobody else
+# (test_ops.py).
+OWNER_ONLY = {
+    ("GET", "/ops"),
+}
+
+
 def served_routes() -> set[tuple[str, str]]:
     found = set()
     for route in app.routes:
@@ -112,7 +119,7 @@ def served_routes() -> set[tuple[str, str]]:
 
 class RouteTableTest(DatabaseTest):
     def test_every_route_is_classified(self):
-        classified = set(FOREIGN) | LISTS | OWN_WRITES | PUBLIC
+        classified = set(FOREIGN) | LISTS | OWN_WRITES | PUBLIC | OWNER_ONLY
         self.assertEqual(served_routes() - classified, set(), "classify new routes in ROUTES")
         self.assertEqual(classified - served_routes(), set(), "routes listed here are gone")
 

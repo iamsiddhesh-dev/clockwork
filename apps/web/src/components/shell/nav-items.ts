@@ -50,10 +50,13 @@ export const SECONDARY_NAV: NavItem[] = [
   { href: "/settings", label: "Settings", icon: "settings", title: "Settings", also: ["/profile"] },
 ];
 
+/** Shown to whoever runs the deployment, and nobody else (summary.owner). */
+export const OWNER_NAV: NavItem = { href: "/ops", label: "Ops", icon: "ops", title: "Operations" };
+
 export const ALL_NAV = [...PRIMARY_NAV, ...SECONDARY_NAV];
 
 /** Everything with a title, including screens the sidebar doesn't list. */
-const TITLED_NAV = [...ALL_NAV, ...UNLISTED_NAV];
+const TITLED_NAV = [...ALL_NAV, ...UNLISTED_NAV, OWNER_NAV];
 
 /** Longest match wins, so /runs/abc picks Runs rather than falling
  *  through to whichever item happens to be listed first. */
