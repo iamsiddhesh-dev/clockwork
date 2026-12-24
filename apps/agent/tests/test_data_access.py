@@ -28,6 +28,7 @@ WITHOUT_USER_ID = {
     "jobs.reap",
     "jobs.durations",
     "jobs.forget_finished",
+    "accounts.forget_idle_demos",  # idle demos of every visitor; only upkeep calls it
     "jobs.seconds_to_next",
     "idempotency.forget_expired",
     "llm_cache.forget_expired",

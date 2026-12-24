@@ -74,6 +74,8 @@ a page joins the private realtime channel `user:<id>`, and a policy on `realtime
 ## leaving
 deleting an account removes its row, everything that hangs from it, and the auth user, in one transaction. a token still in a browser is refused from then on, because its workspace no longer exists.
 
+a demo nobody has opened for 30 days goes the same way. the worker's upkeep deletes it, unless its sign-in has an email ([adr-0028](../adr/0028-idle-demos.md)).
+
 ## numbers
 from [measurements](../measurements.md#what-row-level-security-costs).
 
@@ -81,5 +83,5 @@ from [measurements](../measurements.md#what-row-level-security-costs).
 
 ## limits
 - foreign keys are checked without policies. a row could name another workspace's id, so the repo functions check who owns it before writing.
-- demo workspaces and their anonymous users never expire.
+- a visitor who signed in to the demo and never got a workspace stays in supabase's list of users. only demos with a workspace are cleaned up.
 - whoever holds the database password holds everything. row level security guards against our own mistakes, not against that.

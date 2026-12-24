@@ -28,6 +28,6 @@ the first thirty seconds still matter: a visitor must see a working product with
 - the api needs `SUPABASE_URL` again. the web app needs `SUPABASE_URL` and `SUPABASE_ANON_KEY`, read on its server only.
 - magic links need an smtp sender: supabase's built-in one only delivers to the project's team, two emails an hour.
 - the email templates are changed to send `token_hash` links to `/auth/callback`, so a link opened in another browser still works. the dashboard steps are in docs/DEVELOPMENT.md.
-- anonymous users never expire on their own. they need a cleanup job, and captcha on sign-in before the demo is promoted.
+- anonymous users never expire on their own. they need a cleanup job, and captcha on sign-in before the demo is promoted. ([0028](0028-idle-demos.md) added the cleanup.)
 - a deleted workspace's access token is still valid for up to an hour, but names no account, so every call gets 401.
 - row-level security can now use `auth.uid()`, because the workspace id is the auth user id.

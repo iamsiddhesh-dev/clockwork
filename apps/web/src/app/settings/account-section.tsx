@@ -104,7 +104,8 @@ function KeepWorkspace() {
   return (
     <>
       <p className="set-say">
-        You&rsquo;re in the demo. Add your email to keep this workspace and sign back in later.
+        You&rsquo;re in the demo, which is deleted after 30 days unopened. Add your email to keep this
+        workspace and sign back in later.
       </p>
       <form action={action} className="add-row">
         <input

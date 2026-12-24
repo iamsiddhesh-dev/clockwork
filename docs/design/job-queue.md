@@ -74,7 +74,7 @@ there is one function, `drain(budget)`. three things call it.
 | `python -m clockwork.worker` | anywhere a process can stay up. 8 lanes by default, one kept for jobs someone is waiting for |
 | the demo's jump ahead | in the request, for that workspace only |
 
-each drain first tidies up: expired leases, due tasks, due mail checks, old jobs. then it takes jobs until the budget is used. it only takes a kind of job whose p95 over recent runs fits the time left, so it does not start a long one that vercel would cut off.
+each drain first tidies up: expired leases, due tasks, due mail checks, old jobs, idle demos. then it takes jobs until the budget is used. it only takes a kind of job whose p95 over recent runs fits the time left, so it does not start a long one that vercel would cut off.
 
 **waking up.** nothing is running on vercel between requests, so the database makes the call. every minute pg_cron turns due tasks into jobs and calls the api only if there is work. a trigger calls it at once for a job with someone waiting (priority 10, background is 100). a github action every two hours covers pg_cron being off.
 

@@ -128,8 +128,8 @@ export default function Privacy() {
 
       <Clause title="How long, and deleting it">
         <p>
-          Your workspace is kept until you delete it. Nothing is removed for being unused, and that includes
-          a demo.
+          Your workspace is kept until you delete it. A demo is the exception: one nobody has opened for 30
+          days is deleted, with everything in it. Adding your email keeps it.
         </p>
         <p>
           Settings, Account, Delete account removes the workspace, everything in it and your sign-in, at
