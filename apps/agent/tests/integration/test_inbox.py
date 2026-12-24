@@ -266,6 +266,102 @@ class ReceiveTest(InboxTest):
         self.assertTrue(answer["Subject"].startswith("Re: "))
 
 
+class OutdatedDraftTest(InboxTest):
+    """A reply drafted before the client wrote again is not left to approve."""
+
+    def cards(self, status: str = "pending") -> list[dict]:
+        return [
+            card for card in self.rows("approval", user_id=self.me, status=status)
+            if card["action_type"] == "send_email"
+        ]
+
+    def paste(self, body: str = "Actually, make it June.") -> None:
+        res = self.post(f"/threads/{self.thread}/messages", json={"body": body})
+        self.assertEqual(res.status_code, 202, res.text)
+
+    def test_a_new_email_puts_the_earlier_draft_aside(self):
+        self.google.receive(self.on, "<a@client.example>", "Start Monday?")
+        self.answered()
+        [first] = self.cards()
+        self.google.receive(self.on, "<b@client.example>", "Actually, make it June.")
+        self.answered()
+        [waiting] = self.cards()
+        self.assertNotEqual(waiting["id"], first["id"])
+        [aside] = self.cards("rejected")
+        self.assertEqual(aside["id"], first["id"])
+        self.assertIn("wrote again", aside["last_error"])
+
+    def test_a_pasted_answer_does_too_and_it_cannot_be_approved(self):
+        card = self.card(body="Monday it is.")
+        self.paste()
+        res = self.post(f"/approvals/{card}/approve")
+        self.assertEqual(res.status_code, 409, res.text)
+        self.assertIn("wrote again", res.json()["detail"])
+
+    def test_an_email_already_kept_puts_nothing_aside(self):
+        self.google.receive(self.on)
+        self.answered()
+        with patch("clockwork.repo.threads.has_received", return_value=False):
+            self.db.execute("update mailbox set history_id = '0' where user_id = %s", [self.me])
+            self.answered()
+        self.assertEqual(len(self.cards()), 1)
+
+    def test_it_can_be_brought_back(self):
+        card = self.card(body="Monday it is.")
+        self.paste()
+        self.assertEqual(self.row("approval", id=card)["status"], "rejected")
+        res = self.post(f"/approvals/{card}/undo")
+        self.assertEqual(res.status_code, 200, res.text)
+        brought = self.row("approval", id=card)
+        self.assertEqual((brought["status"], brought["last_error"]), ("pending", None))
+
+    def test_a_no_of_their_own_has_no_reason_on_it(self):
+        card = self.card()
+        self.db.execute("update approval set last_error = 'old trouble' where id = %s", [card])
+        self.assertEqual(self.post(f"/approvals/{card}/reject").status_code, 200)
+        self.assertIsNone(self.row("approval", id=card)["last_error"])
+
+    def test_two_runs_that_both_saw_everything_leave_one_card(self):
+        """The second message queued its own run, and the first had not read
+        the conversation yet: both read both."""
+        self.paste("Start Monday?")
+        first = worker._lease_next(list(worker.KINDS), "first", self.me, None)
+        self.paste("And make it June.")
+        script = (
+            asks_for(call("draft_reply", {"thread_id": self.thread})),
+            says("Drafted a reply."),
+        )
+        with agent_model(*script, *script), patch(REPLIER, writes):
+            worker.run_one(first)
+            self.drain()
+        self.assertEqual(len(self.cards()), 1)
+
+    def test_a_draft_the_client_overtook_while_it_was_written_is_not_queued(self):
+        self.google.receive(self.on, "<a@client.example>", "Start Monday?")
+        pasted = []
+
+        def overtaken(role, prompt, **kw):
+            if kw.get("structured_output_model"):
+                return scored()
+            if not pasted:
+                pasted.append(True)
+                self.paste()
+                return "Monday it is."
+            return "June works."
+
+        script = (
+            asks_for(call("draft_reply", {"thread_id": self.thread})),
+            says("The client wrote again."),
+            asks_for(call("draft_reply", {"thread_id": self.thread})),
+            says("Drafted a reply."),
+        )
+        with agent_model(*script), patch(REPLIER, overtaken):
+            self.check()
+        [waiting] = self.cards()
+        self.assertEqual(waiting["payload"]["body"].splitlines()[-1], "June works.")
+        self.assertEqual(self.cards("rejected"), [])
+
+
 class ScheduleTest(InboxTest):
     def waiting(self) -> int:
         return len(self.rows("job", user_id=self.me, kind="check_mail", status="queued"))

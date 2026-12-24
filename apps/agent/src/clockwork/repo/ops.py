@@ -134,6 +134,8 @@ def approval_latency(conn: Conn, *, days: int) -> dict:
             select extract(epoch from decided_at - created_at)::float as to_decide,
                    extract(epoch from executed_at - decided_at)::float as to_send
             from approval where decided_at > now() - make_interval(days => %s)
+              -- put aside by a client's message, not decided by a person
+              and not (status = 'rejected' and last_error is not null)
         )
         select count(*) as decided,
                percentile_cont(0.5) within group (order by to_decide) as decide_p50,

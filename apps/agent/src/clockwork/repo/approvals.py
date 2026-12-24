@@ -209,10 +209,13 @@ def mark_failed(conn: Conn, approval_id: str, *, user_id: str) -> None:
 
 
 def mark_rejected(conn: Conn, approval_id: str, *, user_id: str) -> None:
+    """Turned down, by a person or because there is no longer anything to send.
+    No reason is kept: only a card put aside below has one, which is how the
+    two are told apart."""
     one(
         conn,
         """
-        update approval set status = 'rejected', decided_at = now()
+        update approval set status = 'rejected', decided_at = now(), last_error = null
         where id = %(id)s and user_id = %(user_id)s returning id
         """,
         {"id": approval_id, "user_id": user_id},
@@ -250,12 +253,59 @@ def reject_pending_chases(conn: Conn, *, user_id: str, invoice_id: str) -> list[
             for update
         )
         update approval a
-        set status = 'rejected', decided_at = now(), held_until = null, held_job = null
+        set status = 'rejected', decided_at = now(), held_until = null, held_job = null,
+            last_error = null
         from live where a.id = live.id and a.user_id = %(user_id)s
         returning a.id, a.action_type, live.held_job
         """,
         {"user_id": user_id, "invoice_id": invoice_id},
     ).fetchall()
+
+
+#: Why a reply was turned down without anyone turning it down.
+WRITTEN_SINCE = "The client wrote again after this was drafted, so it was put aside."
+
+
+def lock_pending_replies(conn: Conn, *, user_id: str, thread_id: str) -> None:
+    """Hold the replies waiting on this conversation. Before the conversation
+    itself is written to: a card's lock comes first (repo/__init__.py)."""
+    conn.execute(
+        """
+        select 1 from approval
+        where user_id = %s and status = 'pending' and action_type = 'send_email'
+          and payload->>'thread_id' = %s
+        order by created_at, id for update
+        """,
+        [user_id, thread_id],
+    )
+
+
+def put_aside_replies(conn: Conn, *, user_id: str, thread_id: str) -> None:
+    """The client has written, so no reply drafted before answers them. In the
+    transaction that saves their message, after `lock_pending_replies`. A card
+    put aside can be brought back like any turned down."""
+    conn.execute(
+        """
+        update approval set status = 'rejected', decided_at = now(), last_error = %s
+        where user_id = %s and status = 'pending' and action_type = 'send_email'
+          and payload->>'thread_id' = %s
+        """,
+        [WRITTEN_SINCE, user_id, thread_id],
+    )
+
+
+def pending_reply(conn: Conn, *, user_id: str, thread_id: str) -> dict | None:
+    """The reply waiting for a decision on this conversation, the newest if
+    more than one was brought back."""
+    return conn.execute(
+        """
+        select * from approval
+        where user_id = %s and status = 'pending' and action_type = 'send_email'
+          and payload->>'thread_id' = %s
+        order by created_at desc, id limit 1
+        """,
+        [user_id, thread_id],
+    ).fetchone()
 
 
 def lock_many(conn: Conn, ids: list[str], *, user_id: str) -> None:

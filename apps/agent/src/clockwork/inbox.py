@@ -23,7 +23,7 @@ from email.utils import parseaddr
 from . import gmail, mail_text, mailbox
 from .db import connection, transaction
 from .letters import LETTER_HEADER, clean_address
-from .repo import deals, jobs, mailboxes, outbox, threads
+from .repo import approvals, deals, jobs, mailboxes, outbox, threads
 from .runs import queue_conversation_run, reply_prompt
 
 logger = logging.getLogger("clockwork.inbox")
@@ -170,6 +170,7 @@ def _keep(
     sent_at = datetime.fromtimestamp(int(message.get("internalDate", 0)) / 1000, timezone.utc)
     body = mail_text.body_of(message)
     with transaction() as conn:
+        approvals.lock_pending_replies(conn, user_id=user_id, thread_id=thread_id)
         threads.lock(conn, thread_id, user_id=user_id)
         received = threads.add_received(
             conn, thread_id, user_id=user_id, body=body, gmail_message_id=gmail_id,
@@ -177,6 +178,7 @@ def _keep(
         )
         if received is None:
             return False
+        approvals.put_aside_replies(conn, user_id=user_id, thread_id=thread_id)
         # Three emails in a row are one thing to answer.
         if not jobs.run_not_started(conn, user_id=user_id, kind="run_agent", trigger_ref=thread_id):
             deal_id = deals.for_thread(conn, thread_id, user_id=user_id)

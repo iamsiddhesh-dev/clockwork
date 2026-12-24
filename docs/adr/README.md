@@ -19,6 +19,7 @@ each page says what forced the decision, what was chosen, what was rejected and 
 - [0010](0010-async-routes.md): slow work answers 202, a job does it, the screen follows the run
 - [0021](0021-hold-before-sending.md): a yes is held ten seconds before anything happens
 - [0022](0022-undo-paid.md): "mark as paid" keeps what it changed, so it can be taken back
+- [0027](0027-outdated-reply-drafts.md): a client's new message puts the waiting reply aside
 
 ## data
 - [0003](0003-direct-postgres.md): a direct postgres pool for writes that belong together

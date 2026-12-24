@@ -6,6 +6,7 @@ how a yes becomes one email. code: `decisions.py`, `executor.py`, `delivery.py`,
 - nothing is sent without an approval. `outbox.approval_id` is required and unique, and only the executor writes to the outbox.
 - one approval sends at most one email, though the job that sends it can run more than once. the one gap is under [limits](#limits).
 - a yes can be taken back for ten seconds.
+- a reply drafted before the client's last message is not left waiting for a yes.
 - if a letter could not go out, the freelancer is told. a letter meant for gmail is never quietly recorded instead.
 
 ## an approval's life
@@ -28,6 +29,7 @@ stateDiagram-v2
 - a held approval that cannot be carried out goes back to `pending`, with the reason.
 - marking an invoice as paid turns down its waiting reminder, pending or held. if the job finds the invoice already settled, the approval goes straight to `executed` with nothing sent.
 - a letter withdrawn before it was sent makes its approval `rejected`.
+- a client writing again turns down the reply waiting on that conversation, with the reason on the card. it can be brought back ([adr-0027](../adr/0027-outdated-reply-drafts.md)).
 
 **the hold.** approving writes `held` and queues a `carry_out` job for ten seconds later. nothing else has changed yet, so undo only has to delete that job. undo and the job both lock the job row first and the approval second, so one of them wins. an undo that comes too late gets a `409`.
 
