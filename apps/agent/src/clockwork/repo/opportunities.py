@@ -27,6 +27,22 @@ def mark_pitched(conn: Conn, opportunity_id: str, *, user_id: str) -> None:
     )
 
 
+def pitch_turned_down(conn: Conn, opportunity_id: str, *, user_id: str) -> None:
+    """The lead is open to another pitch. One put aside or won stays as it is,
+    and so does one that has another pitch."""
+    conn.execute(
+        """
+        update opportunity o set updated_at = now(),
+            status = case when o.fit_score is not null then 'scored' else 'new' end
+        where o.id = %s and o.user_id = %s and o.status = 'pitched'
+          and not exists (select 1 from approval a where a.user_id = o.user_id
+                          and a.action_type = 'send_pitch' and a.status <> 'rejected'
+                          and a.payload->>'opportunity_id' = o.id::text)
+        """,
+        [opportunity_id, user_id],
+    )
+
+
 def mark_converted(conn: Conn, opportunity_id: str, *, user_id: str, deal_id: str) -> None:
     one(
         conn,

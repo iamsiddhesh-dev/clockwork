@@ -158,9 +158,11 @@ def _take_back_no(conn: Conn, approval: dict) -> None:
         if approvals.has_live_reminder(conn, user_id=user_id, invoice_id=invoice["id"]):
             raise TooLate(replaced)
     elif action == "send_pitch":
-        opportunities.lock(conn, payload["opportunity_id"], user_id=user_id)
+        lead = opportunities.lock(conn, payload["opportunity_id"], user_id=user_id)
         if approvals.standing_pitch(conn, user_id=user_id, opportunity_id=payload["opportunity_id"]):
             raise TooLate(replaced)
+        if lead["status"] in ("new", "scored"):
+            opportunities.mark_pitched(conn, lead["id"], user_id=user_id)
     elif action == "send_email":
         threads.lock(conn, payload["thread_id"], user_id=user_id)
         if approvals.has_pending_reply(conn, user_id=user_id, thread_id=payload["thread_id"]):
@@ -186,12 +188,15 @@ def reject(conn: Conn, approval: dict) -> dict:
 
 def _close_draft(conn: Conn, approval: dict) -> None:
     """A rejected card leaves nothing to send, and a draft left open would
-    stop the deal being quoted, or the quote invoiced, again."""
+    stop the deal being quoted, or the quote invoiced, again. A lead would go
+    on saying its pitch is ready."""
     payload, user_id = approval["payload"], approval["user_id"]
     if approval["action_type"] == "send_quote" and payload.get("quote_id"):
         quotes.void_draft(conn, payload["quote_id"], user_id=user_id)
     elif approval["action_type"] == "send_invoice" and payload.get("invoice_id"):
         invoices.void_draft(conn, payload["invoice_id"], user_id=user_id)
+    elif approval["action_type"] == "send_pitch" and payload.get("opportunity_id"):
+        opportunities.pitch_turned_down(conn, payload["opportunity_id"], user_id=user_id)
 
 
 def _record(conn: Conn, run_id: str, approval: dict, outcome: str, *, verb: str) -> None:

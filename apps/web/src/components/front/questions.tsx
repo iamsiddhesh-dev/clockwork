@@ -19,7 +19,7 @@ const QUESTIONS: Question[] = [
   {
     ask: "Whose address do letters come from?",
     answer:
-      "Yours, once your Gmail is connected, each with a link to opt out. For now only Google accounts we have added by hand can connect. Everyone else approves a letter here and sends it themselves.",
+      "Yours, once your Gmail is connected, each with a link to opt out. On this site only its owner can connect one for now: opening that to everyone takes a security review by Google. Everyone else approves a letter here and sends it themselves.",
     Card: AddressCard,
   },
   {

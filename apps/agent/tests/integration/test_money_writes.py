@@ -199,6 +199,18 @@ class RejectedDraftTest(DatabaseTest):
         # the number a client may have been shown is not used twice
         self.assertEqual(again.json()["number"], "INV-0002")
 
+    def test_invoices_raised_at_the_same_moment_get_their_own_numbers(self):
+        quotes = []
+        for _ in range(4):
+            _, deal = self.conversation(self.me)
+            quotes.append(self.quote(self.me, deal, status="accepted", line_items=LINES))
+        answers = self.at_once(*(lambda q=q: self.post(f"/quotes/{q}/invoice") for q in quotes))
+        self.assertEqual([a.status_code for a in answers], [200] * 4)
+        self.assertEqual(
+            sorted(a.json()["number"] for a in answers),
+            ["INV-0001", "INV-0002", "INV-0003", "INV-0004"],
+        )
+
     def test_rejecting_leaves_what_was_already_sent_alone(self):
         quote = self.quote(self.me, self.deal, status="sent")
         card = self.approval(self.me, "send_quote", quote_id=quote)
