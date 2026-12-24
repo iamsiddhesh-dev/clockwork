@@ -11,14 +11,16 @@ import { ToastsProvider } from "./toasts";
 import { wayBetween } from "./way";
 import { arriveAt } from "../door/sweep";
 
-/** Pages without the frame. Setting up is a one-way corridor that ends in its
- *  own buttons, sign-in has no workspace yet, and the intake form and the
- *  opt-out page are read by someone else's client. */
-const BARE = ["/onboarding", "/signin", "/intake/", "/stop/"];
+/** Pages without the frame. The front page and the two legal ones are for
+ *  anyone, setting up is a one-way corridor that ends in its own buttons,
+ *  sign-in has no workspace yet, and the intake form and the opt-out page are
+ *  read by someone else's client. */
+const BARE = ["/welcome", "/privacy", "/terms", "/onboarding", "/signin", "/intake/", "/stop/"];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  if (BARE.some((prefix) => pathname.startsWith(prefix))) {
+  // The bare address shows the front page. Signed in, it only leads on to one.
+  if (pathname === "/" || BARE.some((prefix) => pathname.startsWith(prefix))) {
     return <div className="bare">{children}</div>;
   }
   return (

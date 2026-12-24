@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState } from "react";
 import { Door } from "@/components/door/door";
 import { sendMagicLink, startDemo } from "@/lib/session-actions";
@@ -73,6 +74,10 @@ export function SignInForm({ message }: { message?: string }) {
           <hr />
           <p>Or look around a workspace that is already in use.</p>
           {tryDemo("Try the demo")}
+          <p className="door-ends">
+            By going on you agree to the <Link href="/terms">terms</Link>. What is kept, and who sees it,
+            is under <Link href="/privacy">privacy</Link>.
+          </p>
         </>
       )}
     </Door>

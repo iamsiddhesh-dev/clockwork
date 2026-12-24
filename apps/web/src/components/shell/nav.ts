@@ -27,6 +27,14 @@ export const PAGES: NavPage[] = [
   { key: "settings", href: "/settings", label: "Settings" },
 ];
 
+const ROW = 42;
+const APART = 20;
+
+/** Where the block behind the current page sits: `at` is its place in PAGES. */
+export function slabTop(at: number): number {
+  return at * ROW + (PAGES.slice(0, at + 1).some((page) => page.apart) ? APART : 0);
+}
+
 function under(pathname: string, href: string): boolean {
   return pathname === href || pathname.startsWith(`${href}/`);
 }

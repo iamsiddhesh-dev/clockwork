@@ -5,7 +5,8 @@ import { requireToken } from "@/lib/account-server";
 export const dynamic = "force-dynamic";
 
 /**
- * Where a signed-in user actually lands.
+ * Where a signed-in user actually lands. Signed out, proxy.ts answers this
+ * address with the front page (app/welcome) instead.
  *
  * A brand-new account has no profile, so sending it straight to the
  * dashboard shows empty tiles with no explanation of what the product

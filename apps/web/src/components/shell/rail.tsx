@@ -4,12 +4,9 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { Mark } from "./logo";
-import { countOf, pageAt, PAGES, type NavPage } from "./nav";
+import { countOf, pageAt, PAGES, slabTop, type NavPage } from "./nav";
 import { useShell } from "./shell-context";
 import { initials } from "@/lib/words";
-
-const ROW = 42;
-const APART = 20;
 
 /** Half a turn for every move, one way down and the other way up. */
 function useTurn(at: number): number {
@@ -42,7 +39,6 @@ export function Rail({ onFind }: { onFind: () => void }) {
   const active = pageAt(usePathname());
   const at = PAGES.findIndex((page) => page === active);
   const turn = useTurn(at);
-  const top = at * ROW + (PAGES.slice(0, at + 1).some((page) => page.apart) ? APART : 0);
   const mailbox = summary && MAILBOX[summary.mailbox ?? "none"];
 
   return (
@@ -64,7 +60,7 @@ export function Rail({ onFind }: { onFind: () => void }) {
       </button>
       <nav className="nav" aria-label="Main">
         {at >= 0 && (
-          <div className="slab" style={{ transform: `translateY(${top}px)` }}>
+          <div className="slab" style={{ transform: `translateY(${slabTop(at)}px)` }}>
             <i style={{ transform: `rotate(${turn}deg)` }} />
           </div>
         )}

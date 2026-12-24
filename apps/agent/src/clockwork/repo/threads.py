@@ -131,16 +131,16 @@ def has_received(conn: Conn, gmail_message_id: str, *, user_id: str) -> bool:
     ).fetchone() is not None
 
 
-#: A stranger's own words about themselves: from their email, or typed into
-#: the intake form. Which models may read them is limited (context.note_email).
-_THEIRS = "(m.gmail_message_id is not null or (t.channel = 'intake_form' and m.direction = 'inbound'))"
+#: A stranger's own words, however they came: by email, from the intake form or
+#: pasted in. Which models may read them is limited (context.note_email).
+_THEIRS = "(m.gmail_message_id is not null or m.direction = 'inbound')"
 
 
 def holds_email(conn: Conn, thread_id: str, *, user_id: str) -> bool:
-    """Whether anything on the conversation came from Gmail or the intake form."""
+    """Whether the conversation holds anything a client wrote."""
     return conn.execute(
         f"""
-        select 1 from message m join thread t on t.id = m.thread_id and t.user_id = m.user_id
+        select 1 from message m
         where m.thread_id = %s and m.user_id = %s and {_THEIRS} limit 1
         """,
         [thread_id, user_id],
@@ -184,7 +184,6 @@ def closed_deals_hold_email(conn: Conn, *, user_id: str) -> bool:
         f"""
         select 1 from deal d
         join message m on m.thread_id = d.thread_id and m.user_id = d.user_id
-        join thread t on t.id = d.thread_id and t.user_id = d.user_id
         where d.user_id = %s and d.stage in ('won', 'lost') and {_THEIRS}
         limit 1
         """,

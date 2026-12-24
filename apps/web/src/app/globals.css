@@ -1707,6 +1707,13 @@ textarea.input {
   color: var(--faint);
   font-size: 13.5px;
 }
+.door-ends a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.door-ends a:hover {
+  color: var(--ink);
+}
 .door-lines {
   margin: 30px 0 0;
   padding: 0;
