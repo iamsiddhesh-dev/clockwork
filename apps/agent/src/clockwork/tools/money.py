@@ -131,7 +131,7 @@ def _price(draft: QuoteDraft) -> tuple[list[dict], float, float]:
     subtotal = round(sum(item["amount"] for item in line_items), 2)
     # No tax handling: VAT/sales tax depends on the freelancer's
     # jurisdiction and their client's, which is a real compliance
-    # question and not one to guess at in a hackathon. Total == subtotal,
+    # question and not one to guess at. Total == subtotal,
     # stated as separate columns so adding tax later doesn't require a
     # migration.
     return line_items, subtotal, subtotal

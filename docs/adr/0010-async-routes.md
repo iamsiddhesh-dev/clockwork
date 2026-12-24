@@ -14,7 +14,7 @@ eight clicks still called a model or the network inside the request: fetching le
 - **one job at a time for each thing.** the route locks the row the work is about and answers with the run already under way if there is one. the lock on the workspace is `for no key update`.
 - **every job is safe to run twice.** pitch, quote and reply look for what an earlier attempt queued, and check again under a lock just before writing. sync and verify write the same rows again. import saves nothing.
 - **scoring is one job that resumes.** it writes down which postings it chose, then scores them five at a time, saving each batch. run again, it scores what is left of the same choice.
-- **an agent run is retried from the top.** its tools find what was already written, so nothing is written twice, but the model calls are paid for again.
+- **an agent run was retried from the top.** its tools find what was already written, so nothing was written twice, but the model calls were paid for again. since [adr-0012](0012-agent-loop.md) a retried run carries on from its saved transcript instead.
 - **the intake form saves the message, the deal and the job in one transaction.** the sender is told it arrived, which is now true however long the model takes, or whether it answers at all.
 - **`/kickoff` is deleted.** onboarding calls the steps one by one and shows each.
 

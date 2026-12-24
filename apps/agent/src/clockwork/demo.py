@@ -202,7 +202,6 @@ OPPORTUNITIES: list[dict[str, Any]] = [
         "external_id": f"{DEMO_EXTERNAL_PREFIX}hn-billing-migration",
         "title": "Stripe Billing migration for a B2B SaaS",
         "author": "whitecliff_eng",
-        "url": "https://news.ycombinator.com/item?id=1",
         "body": (
             "We're looking for a contractor to move our subscription billing off a legacy "
             "processor and onto Stripe Billing. Proration and dunning are the hard parts. "
@@ -228,7 +227,6 @@ OPPORTUNITIES: list[dict[str, Any]] = [
         "external_id": f"{DEMO_EXTERNAL_PREFIX}remotive-payments-react",
         "title": "Contract React engineer, payments team",
         "author": "Nordlys",
-        "url": "https://remotive.com/remote-jobs/demo-1",
         "body": "Six-month contract on our payments squad. React and TypeScript, some Node.",
         "fit_score": 74,
         "fit_rationale": "Payments-adjacent front-end at the right seniority; six-month term fits stated availability.",
@@ -244,7 +242,6 @@ OPPORTUNITIES: list[dict[str, Any]] = [
         "external_id": f"{DEMO_EXTERNAL_PREFIX}remoteok-analytics",
         "title": "Subscription analytics dashboard build",
         "author": "Kestrel Labs",
-        "url": "https://remoteok.com/remote-jobs/demo-2",
         "body": "Build a churn and MRR dashboard. Mostly charting work on top of an existing API.",
         "fit_score": 38,
         "fit_rationale": "Relevant domain, but the brief is charting with no billing logic — thin evidence in the portfolio.",
@@ -260,7 +257,6 @@ OPPORTUNITIES: list[dict[str, Any]] = [
         "external_id": f"{DEMO_EXTERNAL_PREFIX}hn-filled-role",
         "title": "Senior Platform Engineer (contract)",
         "author": "closed_co",
-        "url": "https://news.ycombinator.com/item?id=2",
         "body": "Contract platform role, 3 months, remote.",
         "fit_score": 61,
         "fit_rationale": "Reasonable stack overlap, but the posting is no longer open.",

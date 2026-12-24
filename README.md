@@ -4,6 +4,10 @@
 
 **[Live site](https://clockwork-live.vercel.app)** · **[Design](docs/design/hld.md)** · **[Decisions](docs/adr)** · **[Measurements](docs/perf)**
 
+![A payment reminder is opened from Today and approved, an undo appears, and the next letter, a quote, comes up.](docs/images/approve.gif)
+
+The demo workspace: a reminder is read, approved and can still be taken back. Then the next letter.
+
 ## The problem
 
 Freelancers are paid for client work, but they also have to run the business around it: finding leads, keeping track of every conversation, following up, writing quotes, chasing invoices. A freelancer described what they need to me as "track, add reminders, plan invoices, and chase if overdue."
@@ -19,14 +23,18 @@ Most tools for this are a CRM that waits to be asked. Clockwork does the work, c
 5. **Follows up by itself.** Every pitch, reply, quote and invoice schedules a check-in. When it comes due, the agent looks at what happened and drafts a nudge only if one is needed.
 6. **Asks first.** Everything meant for a client waits in Approvals with the text and the reason. A yes can be taken back for ten seconds.
 
+| A client: the letter waiting for your yes | Leads, scored against your work |
+|---|---|
+| ![A client's page with a quote waiting to be approved, edited or rejected.](docs/images/client.png) | ![Four leads, each with a fit score out of 100.](docs/images/leads.png) |
+
 ## Try it
 
 No sign-up needed. A wide window is best.
 
 1. Open the **[live site](https://clockwork-live.vercel.app)** and press **Try the demo**. You get your own workspace with sample leads, clients, quotes and an overdue invoice.
 2. In **Leads**, open one and read the reasons behind its score. Press **Write a pitch**.
-3. In **Approvals**, read the pitch and approve it. The demo has no Gmail connected, so the pitch is recorded and not sent.
-4. In **Clients**, open a conversation, paste a made-up answer asking for a price, and press **Add reply**. The agent reads it and drafts an answer.
+3. In **Approvals**, read the pitch and approve it. The demo has no Gmail connected, so the pitch is recorded and not sent. It can take a minute to show under **Clients**.
+4. In **Clients**, open a conversation, press **Add a reply they sent elsewhere**, paste a made-up answer asking for a price, and press **Add reply**. The agent reads it and drafts an answer.
 5. Press **7 days** beside **Jump ahead**. Check-ins that come due in that week really run, and what they draft appears in **Approvals**.
 6. Open **Activity** to see what each run did, step by step.
 
