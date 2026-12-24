@@ -92,4 +92,5 @@ def parse_origins(raw: str | None) -> list[str]:
     return [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip()]
 
 
-settings = Settings()
+# The required ones come from the environment, which mypy cannot see.
+settings = Settings()  # type: ignore[call-arg]

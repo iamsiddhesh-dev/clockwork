@@ -125,7 +125,11 @@ docker compose stop worker   # it would run the tests' jobs for real; the tests 
 cd apps/agent && DB_TESTS=1 PYTHONPATH=src python -m unittest discover -s tests -t .
 ```
 
-CI runs both, plus `ruff`, `mypy` (reported, not yet enforced) and the web typecheck, lint and build. The tests cover:
+CI runs both, plus `ruff`, `mypy` and the web typecheck, lint, tests (`npm test`: whose token a tab uses) and build.
+
+`TEST_DATABASE` names another database on the same server, so parts of the suite can run side by side. Each needs its own, made with `infra/init-roles.sql` and then `scripts/migrate.py`.
+
+ The tests cover:
 - approving, rejecting and paying: what each writes, that a failure part way writes nothing, and that simultaneous clicks act once
 - the hold on a yes: undoing it, and an undo and the worker meeting at the same moment
 - one workspace being unable to read or write another, through any route and, with row level security, through SQL that leaves out its `where`
@@ -137,7 +141,8 @@ CI runs both, plus `ruff`, `mypy` (reported, not yet enforced) and the web typec
 - rate-limit and transient-error retry detection
 - the model gateway: what each provider's refusal means, which one is asked next, and the pre-filter before scoring
 - cleaning ids the model copies back with look-alike dashes
-- workflow counts and page-window arithmetic
+- page-window arithmetic
+- what an address somebody else gave may reach, and input no form of ours would send
 - sending from Gmail: one email however the worker dies, the daily cap, opting out, connecting and disconnecting
 - reading replies: each stored once, other mail left unopened, and emails that give the agent orders getting nothing done
 - the intake form: the limits, Turnstile, and spam costing at most one model call
@@ -294,6 +299,7 @@ apps/agent/                FastAPI + the agent
     steps.py               the run's saved transcript, and a tool's answer with its writes
     sources/               one adapter per job feed, plus link checking
     tools/                 the 12 agent tools
+    web.py                 reads pages at addresses others gave, on the public internet only
     worker.py              the job queue's worker: leases, retries, dead letter
   db/                      SQL migrations, applied in order
   scripts/                 migrations, demo data, measurements

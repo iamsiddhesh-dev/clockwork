@@ -317,13 +317,14 @@ def get(conn: Conn, job_id: str, *, user_id: str) -> dict | None:
 
 def run_not_started(conn: Conn, *, user_id: str, kind: str, trigger_ref: str) -> bool:
     """Whether such a run is queued and no attempt has begun, so it will see
-    whatever is saved now."""
+    whatever is saved now. No worker can begin it until this transaction ends:
+    one that did would read the conversation without what is being saved."""
     return conn.execute(
         """
         select 1 from job j join agent_run r on r.job_id = j.id
         where j.user_id = %s and j.status = 'queued' and j.attempts = 0 and j.kind = %s
           and r.trigger_ref = %s
-        limit 1
+        limit 1 for share of j
         """,
         [user_id, kind, trigger_ref],
     ).fetchone() is not None

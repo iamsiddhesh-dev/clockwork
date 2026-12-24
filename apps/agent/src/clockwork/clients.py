@@ -61,7 +61,7 @@ def _shown(row: dict, need: dict | None) -> dict:
     else:
         amount, currency = row["estimated_value"], None
     action = count = None
-    if state in ("letter", "undelivered"):
+    if need and state in ("letter", "undelivered"):
         action, count = need["action_type"], need["count"]
     elif state == "sending":
         action = row["sending_action"]

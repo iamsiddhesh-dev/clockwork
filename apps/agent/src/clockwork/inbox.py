@@ -128,7 +128,16 @@ def _replied_to(google: gmail.Gmail, headers: dict[str, str], ours: dict[str, st
     )[-1:]
     if not named:
         return None
-    return ours.get(google.thread_of(named[0]) or "")
+    try:
+        return ours.get(google.thread_of(named[0]) or "")
+    except gmail.Lapsed:
+        raise
+    except gmail.GmailError as exc:
+        # Anyone can write to this mailbox and name whatever they like. One
+        # that Google will not search for is not one of ours, and stopping
+        # here would stop every later answer too.
+        logger.warning("could not look up what a message replies to: %s", exc)
+        return None
 
 
 def _take(user_id: str, google: gmail.Gmail, ref: dict, ours: dict[str, str]) -> bool:

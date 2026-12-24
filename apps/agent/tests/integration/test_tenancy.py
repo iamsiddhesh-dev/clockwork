@@ -64,7 +64,6 @@ LISTS = {
     ("GET", "/search"),
     ("GET", "/summary"),
     ("GET", "/today"),
-    ("GET", "/overview"),
     ("GET", "/deals"),
     ("GET", "/quotes"),
     ("GET", "/invoices"),

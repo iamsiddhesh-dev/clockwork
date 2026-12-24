@@ -106,14 +106,16 @@ def qualify(
     intent: str,
 ) -> None:
     """Record a lead score. Only a new deal moves to qualified, and an intent
-    already written down is kept. Both are decided by the row as it is now,
-    not as it was before the model call."""
+    already written down is kept, and so is a value once there was a quote:
+    that is its total, and this is a guess. All are decided by the row as it is
+    now, not as it was before the model call."""
     one(
         conn,
         """
         update deal
         set score = %(score)s, score_rationale = %(rationale)s,
-            estimated_value = %(estimated_value)s,
+            estimated_value = case when stage in ('new', 'qualified')
+                then %(estimated_value)s else estimated_value end,
             stage = case when stage = 'new' then 'qualified' else stage end,
             intent = coalesce(nullif(intent, ''), %(intent)s), updated_at = now()
         where id = %(id)s and user_id = %(user_id)s returning id

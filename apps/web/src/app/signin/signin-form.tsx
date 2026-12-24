@@ -1,14 +1,19 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState } from "react";
+import { useActionState, useEffect } from "react";
 import { Door } from "@/components/door/door";
+import { forgetToken } from "@/lib/account";
 import { sendMagicLink, startDemo } from "@/lib/session-actions";
 
 export function SignInForm({ message }: { message?: string }) {
   const [link, sendLink, sending] = useActionState(sendMagicLink, null);
   const [demo, openDemo, opening] = useActionState(startDemo, null);
   const busy = sending || opening;
+
+  // Signing out leads here without loading the page afresh, so what this tab
+  // still holds is the last person's.
+  useEffect(forgetToken, []);
 
   const tryDemo = (label: string) => (
     <form action={openDemo}>

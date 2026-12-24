@@ -249,14 +249,15 @@ def intake_message(job: dict) -> dict:
     verdict = next((s["payload"]["triage"] for s in steps if "triage" in s["payload"]), None)
     if verdict is None:
         verdict = intake.judge(thread_id, user_id=user_id, honeypot=payload["honeypot"])
+        kind = "Looks like spam" if verdict["spam"] else "Looks like a real enquiry"
         with transaction() as conn:
             hold_run(conn, user_id=user_id)
             if verdict["spam"]:
                 threads.set_spam(conn, thread_id, user_id=user_id, reason=verdict["reason"])
             elif not deals.for_thread(conn, thread_id, user_id=user_id):
                 deals.create(conn, user_id=user_id, thread_id=thread_id, source="intake_form")
-        kind = "Looks like spam" if verdict["spam"] else "Looks like a real enquiry"
-        record.step(f"{kind}: {verdict['reason']}", payload={"triage": verdict})
+            # With what it changed: asked again, it could go the other way.
+            record.step_in(conn, f"{kind}: {verdict['reason']}", payload={"triage": verdict})
     if verdict["spam"]:
         outcome = f"Held as spam, nothing drafted: {verdict['reason']}"
         return _finish(job, outcome, tool="triage")

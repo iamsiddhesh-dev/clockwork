@@ -189,6 +189,36 @@ class SchedulerTest(ReadTest):
             self.tick()
         self.assertIn(thread, prompts[0])
 
+    def test_a_quote_decided_while_its_check_in_waited_is_not_chased(self):
+        """The task became a job, which can wait hours for a model."""
+        for decision in ("accepted", "declined"):
+            _, deal = self.conversation(self.me)
+            quote = self.quote(self.me, deal, status="sent")
+            task = self.task(self.me, "quote_chase", ago(hours=1), subject_type="quote",
+                             subject_id=quote)
+            with patch("clockwork.worker.KINDS", {}):
+                self.tick()
+            self.assertEqual(self.post(f"/quotes/{quote}/{decision}").status_code, 200)
+            with agent_that(error=AssertionError("must not run")):
+                [result] = self.tick()
+            self.assertEqual((result["status"], result["run_status"]), ("succeeded", "skipped"))
+            self.assertEqual(self.status(task)["status"], "done")
+
+    def test_a_check_in_moved_while_it_was_put_off_keeps_the_new_date(self):
+        thread, _ = self.conversation(self.me)
+        self.approval(self.me, "send_email", thread_id=thread, body="x")
+        task = self.task(self.me, "follow_up", ago(hours=1), subject_id=thread)
+        moved = ahead(days=9)
+
+        def moved_meanwhile(*_, **__):
+            self.db.execute(
+                "update task set due_at = %s, status = 'pending' where id = %s", [moved, task])
+            return True
+
+        with patch("clockwork.scheduler._has_pending_reply", moved_meanwhile):
+            self.tick()
+        self.assertEqual(self.status(task)["due_at"].isoformat(), moved)
+
     def test_a_check_in_waits_while_a_reply_is_unapproved(self):
         thread, deal = self.conversation(self.me)
         quote = self.quote(self.me, deal, status="sent")
@@ -325,6 +355,29 @@ class SourcingTest(ReadTest):
         self.assertEqual(row["fit_evidence"]["concerns"][0], "c")
 
 
+    def test_a_score_that_arrives_late_leaves_a_decided_lead_decided(self):
+        """The model takes seconds, and the person may decide meanwhile."""
+        self.insert("profile", user_id=self.me, name="Dana", skills="{python}")
+        leads = {
+            status: self.opportunity(self.me, title="python work")
+            for status in ("dismissed", "pitched", "converted")
+        }
+
+        def decided_meanwhile(*_, **__):
+            for status, lead in leads.items():
+                self.db.execute("update opportunity set status = %s where id = %s", [status, lead])
+            return SimpleNamespace(structured_output=BatchFitScores(scores=[
+                PostingScore(posting=n, score=90, rationale="fine") for n in (1, 2, 3)
+            ]))
+
+        with patch("clockwork.tools.sourcing.invoke_model", decided_meanwhile), as_user(self.me):
+            score_in_batches(choose_unscored(5)[0])
+        for status, lead in leads.items():
+            row = self.row("opportunity", id=lead)
+            self.assertEqual(row["status"], status)
+            self.assertIsNotNone(row["fit_score"])
+
+
 class ToolTest(ReadTest):
     def test_recall_and_get_thread_stay_in_the_workspace(self):
         self.insert("profile", user_id=self.me, name="Dana")
@@ -347,7 +400,8 @@ class ToolTest(ReadTest):
 
     def test_qualifying_a_lead_writes_the_score_and_keeps_a_later_stage(self):
         _, new = self.conversation(self.me)
-        _, quoted = self.conversation(self.me, stage="quoted", intent="already said")
+        _, quoted = self.conversation(
+            self.me, stage="quoted", intent="already said", estimated_value=1200)
         score = LeadScore(score="hot", rationale="r", estimated_value=900, intent="guessed")
         with patch("clockwork.tools.batch_a.invoke_model",
                    return_value=SimpleNamespace(structured_output=score)), as_user(self.me):
@@ -358,6 +412,8 @@ class ToolTest(ReadTest):
                          ("qualified", "guessed", "hot"))
         self.assertEqual((second["stage"], second["intent"]), ("quoted", "already said"))
         self.assertEqual(first["estimated_value"], 900)
+        # A quote's total is what the work is worth, not the model's guess.
+        self.assertEqual(second["estimated_value"], 1200)
         with as_user(self.other), self.assertRaises(NotFound):
             qualify_lead(new)
 

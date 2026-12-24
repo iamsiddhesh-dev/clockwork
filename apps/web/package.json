@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node --experimental-strip-types --test --test-force-exit tests/account.test.mts"
   },
   "dependencies": {
     "@sentry/browser": "^11.29.0",

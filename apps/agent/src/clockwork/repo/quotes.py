@@ -111,6 +111,13 @@ def newest_first(conn: Conn, *, user_id: str) -> list[dict]:
     ).fetchall()
 
 
+def status_of(conn: Conn, quote_id: str, *, user_id: str) -> str | None:
+    row = conn.execute(
+        "select status from quote where id = %s and user_id = %s", [quote_id, user_id]
+    ).fetchone()
+    return row["status"] if row else None
+
+
 def thread_of(conn: Conn, quote_id: str, *, user_id: str) -> str | None:
     """The conversation a quote belongs to, by way of its deal."""
     row = conn.execute(

@@ -65,6 +65,21 @@ class BodyTest(unittest.TestCase):
         self.assertEqual(said(), "(an email with no text)")
         self.assertEqual(said(part("text/plain", "a\0b")), "ab")
 
+    def test_a_charset_that_cannot_be_read_is_not_an_error(self):
+        """The sender names it, and python has some that are not for text."""
+        data = base64.urlsafe_b64encode(b"Yes \\ud800 +2AA- please").decode()
+        for charset in ("nonsense", "undefined", "idna", "punycode", "hex", "zlib",
+                        "unicode_escape", "raw_unicode_escape", "utf-7", "utf-16"):
+            with self.subTest(charset):
+                shaped = part("text/plain", charset=charset) | {"body": {"data": data}}
+                said(shaped).encode()  # what postgres is sent
+
+    def test_html_that_is_not_html_is_not_an_error(self):
+        for html in ("<![foo bar]>Yes", "<![if !x]>Yes<![endif]>", "<!DOCTYPE [<!x", "<a b=&#xD800;>Yes &#xD800;",
+                     "&#99999999999999999999;Yes", "<!-- Yes", "<![CDATA[Yes", "</ Yes", "<?php Yes"):
+            with self.subTest(html):
+                said(part("text/html", html)).encode()
+
 
 class WhoMayReadTest(unittest.TestCase):
     """The free tiers that train on what they are sent never see an email."""

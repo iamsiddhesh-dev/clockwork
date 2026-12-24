@@ -113,10 +113,15 @@ def firing(conn: Conn, task_id: str, *, user_id: str, due_at: str) -> dict | Non
     ).fetchone()
 
 
-def defer(conn: Conn, task_id: str, *, user_id: str, due_at: datetime) -> None:
+def defer(conn: Conn, task_id: str, *, user_id: str, due_at: str, until: datetime) -> None:
+    """Put off the firing that was due at `due_at`, unless it was cancelled or
+    moved meanwhile."""
     conn.execute(
-        "update task set status = 'pending', due_at = %s where id = %s and user_id = %s",
-        [due_at, task_id, user_id],
+        """
+        update task set status = 'pending', due_at = %s
+        where id = %s and user_id = %s and status = 'running' and due_at = %s::timestamptz
+        """,
+        [until, task_id, user_id, due_at],
     )
 
 

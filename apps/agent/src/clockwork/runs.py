@@ -3,10 +3,11 @@
 `run_agent()` records a run whenever the orchestrator decides what to do --
 a client message arrives, or a scheduled check-in fires. But most of what
 someone actually does in the product is direct: fetching leads, Score fit,
-Draft a pitch, Draft quote, Raise invoice, Chase now, and every approval. Those call the same tools and the same models, and used to open
-no run at all -- so a whole onboarding made twenty-odd model calls and left
-Runs, the Run Trace and the Overview activity feed completely empty. From
-the outside, the agent looked like it had done nothing.
+Draft a pitch, Draft quote, Raise invoice, Chase now, and every approval.
+Those call the same tools and the same models, and used to open no run at all
+-- so a whole onboarding made twenty-odd model calls and left the activity
+pages completely empty. From the outside, the agent looked like it had done
+nothing.
 
 `manual_run` gives that work the same audit trail: an `agent_run` row with
 trigger `manual`, the model calls it makes (written by the ledger), a step
@@ -49,13 +50,15 @@ class RunRecord:
 
     def step(self, text: str, *, tool: str | None = None, payload: dict | None = None) -> None:
         """Record something this run did, in order, in the trace."""
-        log_event(
-            run_id=self.id,
-            user_id=self.user_id,
-            seq=next_event_seq() or 0,
-            kind="decision",
-            tool_name=tool,
-            rationale=text,
+        with connection() as conn:
+            self.step_in(conn, text, tool=tool, payload=payload)
+
+    def step_in(
+        self, conn: Conn, text: str, *, tool: str | None = None, payload: dict | None = None
+    ) -> None:
+        """The same, in the transaction that did it."""
+        record_step(
+            conn, self.id, user_id=self.user_id, seq=next_event_seq() or 0, text=text, tool=tool,
             payload=payload,
         )
 

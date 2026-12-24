@@ -6,12 +6,14 @@ import unittest
 from unittest.mock import patch
 
 import httpx
+from psycopg import OperationalError
 
 from clockwork import intake, worker
 from clockwork.config import settings
 from clockwork.db import as_service, connection
 from clockwork.llm.client import Reply
 from clockwork.repo import llm as llm_repo
+from clockwork.repo import runs as run_repo
 from tests.integration.base import DatabaseTest
 from tests.scripted import agent_model, asks_for, call, says
 
@@ -331,6 +333,22 @@ class TriageTest(IntakeTest):
         self.assertEqual(len(sorter.requests), 1)
         self.assertEqual(self.row("job", user_id=self.me)["status"], "succeeded")
         self.assertEqual(len(self.rows("deal", user_id=self.me)), 1)
+
+    def test_a_verdict_is_saved_with_what_it_changed(self):
+        """Killed between the two, it would be sorted again, perhaps the other
+        way, and answered while held as spam."""
+        self.send(ADVERT)
+        real = run_repo.log_event
+
+        def lost(*a, **kw):
+            if "triage" in kw["payload"]:
+                raise OperationalError("connection lost")
+            real(*a, **kw)
+
+        with patch.object(run_repo, "log_event", lost):
+            self.sorted_by(Sorter(verdict(True)))
+        [thread] = self.rows("thread", user_id=self.me)
+        self.assertIsNone(thread["spam_reason"])
 
     def test_a_held_message_can_be_answered_after_all(self):
         thread = self.send(ADVERT).json()["thread_id"]

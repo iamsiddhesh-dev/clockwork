@@ -25,7 +25,7 @@ ROUTES = [
     "/profile",
     "/clock",
     "/summary",
-    "/overview",
+    "/today",
     "/opportunities",
     "/opportunities/stats",
     "/approvals",
@@ -49,7 +49,7 @@ def main() -> None:
     print("|---|---|---|---|---|")
     headers = local_headers(args.account)
     with TestClient(app, headers=headers) as c, RoundTrips() as trips:
-        c.get("/overview")  # open the connection before timing
+        c.get("/today")  # open the connection before timing
         for route in ROUTES:
             times, status, per_request = [], 0, 0
             for _ in range(args.n):

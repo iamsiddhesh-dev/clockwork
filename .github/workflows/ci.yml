@@ -23,7 +23,6 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: ruff check src tests scripts evals
       - run: mypy src
-        continue-on-error: true
       - name: start postgres, applying the migrations
         run: |
           # 54322 is a port linux also gives to outgoing connections, and the
@@ -55,6 +54,7 @@ jobs:
       - run: npx next typegen
       - run: npx tsc --noEmit
       - run: npm run lint
+      - run: npm test
       - run: npm run build
         env:
           NEXT_PUBLIC_API_URL: http://localhost:8000
