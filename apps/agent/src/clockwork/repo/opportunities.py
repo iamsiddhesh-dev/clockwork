@@ -277,7 +277,7 @@ def links_to_check(conn: Conn, *, user_id: str, limit: int) -> list[dict]:
     return conn.execute(
         """
         select id, url, link_status, link_checked_at from opportunity
-        where user_id = %s and status in ('new', 'scored')
+        where user_id = %s and status in ('new', 'scored') and url is not null
         order by link_checked_at nulls first, id limit %s
         """,
         [user_id, limit],

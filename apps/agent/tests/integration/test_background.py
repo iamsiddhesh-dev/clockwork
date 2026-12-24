@@ -336,6 +336,12 @@ class SourcingTest(ReadTest):
         self.assertEqual(result["checked"], 1)
         self.assertEqual(self.row("opportunity", id=new)["link_note"], "n")
 
+    def test_a_posting_without_a_link_is_left_as_it_was(self):
+        bare = self.opportunity(self.me, url=None, link_status="live", link_note="seen")
+        result = verify_opportunities(self.me, force=True)
+        self.assertEqual(result["checked"], 0)
+        self.assertEqual(self.row("opportunity", id=bare)["link_note"], "seen")
+
     def test_scoring_saves_onto_the_posting(self):
         with as_user(self.me):
             with self.assertRaises(ProfileMissingError):
