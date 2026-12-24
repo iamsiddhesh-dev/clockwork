@@ -9,14 +9,12 @@ export const metadata = { title: "Start a project" };
 type Freelancer = {
   name: string;
   title: string | null;
-  positioning: string | null;
   turnstile_site_key?: string;
 };
 
 /**
- * The public lead-capture form. No sign-in, no app chrome, no
- * sign-in -- the person filling this in is a stranger, which is the
- * entire point. proxy.ts exempts this path for that reason.
+ * The public lead-capture form. No sign-in and no app frame: the person filling
+ * this in is a stranger. proxy.ts exempts this path for that reason.
  */
 export default async function IntakePage(props: PageProps<"/intake/[account]">) {
   const { account } = await props.params;
@@ -25,9 +23,8 @@ export default async function IntakePage(props: PageProps<"/intake/[account]">) 
     () => null,
   );
 
-  // A 404 here means the link is wrong or the freelancer never finished
-  // onboarding. Either way there is nobody to write to, and an empty
-  // form that silently goes nowhere would be worse than saying so.
+  // A 404 means the link is wrong or the freelancer never set up. There is
+  // nobody to write to, and a form that goes nowhere would be worse.
   if (!response || !response.ok) notFound();
 
   const freelancer = (await response.json()) as Freelancer;

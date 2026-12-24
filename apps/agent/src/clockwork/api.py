@@ -106,13 +106,13 @@ import json
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import clients as client_book
 from . import clock, decisions, demo, letters, logs, mailbox, ops, payments, worker
@@ -537,6 +537,8 @@ def list_suppressions(user_id: str = Depends(get_current_user_id)) -> list[dict]
 
 class SuppressionBody(BaseModel):
     email: str
+    #: `opt_out` is for undoing the removal of someone who asked for it.
+    reason: Literal["manual", "opt_out"] = "manual"
 
 
 @app.post("/suppressions")
@@ -546,7 +548,7 @@ def add_suppression(
     email = _address(req.email)
 
     def act(conn: Conn) -> dict:
-        suppressions.add(conn, user_id=user_id, email=email, reason="manual")
+        suppressions.add(conn, user_id=user_id, email=email, reason=req.reason)
         return {"email": email.lower()}
 
     return once.do(act)
@@ -621,6 +623,35 @@ class ProfileBody(BaseModel):
     links: dict[str, Any] = {}
 
 
+class ProfilePatch(BaseModel):
+    """Some of a profile: the settings page saves a field as it is left. What
+    is not sent is not touched, and inside `rates` and `links` neither is a key
+    that is not sent. A value the column cannot hold is refused here."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(None, min_length=1, pattern=r"\S")
+    title: str | None = None
+    email: str | None = None
+    skills: list[str] = None
+    years_experience: int | None = Field(None, ge=0, le=60)
+    min_project_budget: float | None = Field(None, ge=0)
+    availability_hours: int | None = Field(None, ge=1, le=168)
+    rates: dict[str, Any] = None
+    positioning: str | None = None
+    portfolio: list[dict[str, Any]] = None
+    timezone: str | None = None
+    links: dict[str, Any] = None
+
+    @field_validator("rates")
+    @classmethod
+    def a_rate_is_above_zero(cls, rates: dict[str, Any]) -> dict[str, Any]:
+        hourly = rates.get("hourly")
+        if "hourly" in rates and not (isinstance(hourly, (int, float)) and hourly > 0):
+            raise ValueError("the hourly rate is a number above zero")
+        return rates
+
+
 class ImportRequest(BaseModel):
     github: str | None = None
     website: str | None = None
@@ -665,6 +696,26 @@ def put_profile(
     POST/PUT -- there is exactly one profile per user, and the caller
     shouldn't have to know whether it exists yet."""
     return once.do(lambda conn: profiles.save(conn, user_id=user_id, fields=body.model_dump()))
+
+
+@app.patch("/profile")
+def patch_profile(
+    body: ProfilePatch, once: Once = Depends(once), user_id: str = Depends(get_current_user_id)
+) -> Response:
+    """Save only what was sent. Two fields saved at the same moment, from one
+    screen or two, cannot put each other back."""
+    fields = body.model_dump(exclude_unset=True)
+    if not fields:
+        raise HTTPException(422, "Nothing to save")
+
+    def act(conn: Conn) -> dict:
+        # Or two first saves would each find no row and make one.
+        accounts.lock(conn, user_id=user_id)
+        if "name" not in fields and profiles.get(conn, user_id=user_id) is None:
+            raise HTTPException(409, "Add your name first")
+        return profiles.save(conn, user_id=user_id, fields=fields, merge=True)
+
+    return once.do(act)
 
 
 # ── opportunities (outbound sourcing) ───────────────────────────────────

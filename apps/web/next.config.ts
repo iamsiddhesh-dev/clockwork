@@ -39,6 +39,11 @@ const MOVED = [
   ["/runs", "/activity"],
   ["/runs/:id", "/activity/:id"],
   ["/workflows", "/activity"],
+  ["/ops", "/activity/operations"],
+  ["/profile", "/settings"],
+  ["/overview", "/today"],
+  // Ctrl K searches from every page.
+  ["/search", "/today"],
 ];
 
 const nextConfig: NextConfig = {

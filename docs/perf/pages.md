@@ -74,3 +74,28 @@ a letter's page has no old one to compare with: 3.6 s, 440 ms, 227 kB (median of
 - the first version sent two fonts of 114 kB before the first paint. they are now cut to latin letters, and the full serif is fetched only for a name that needs it.
 - today carries the realtime library, which overview did not.
 - to do again when the other pages are redrawn, with three full rounds.
+
+## the whole app redrawn
+date: 2026-12-24. same laptop and script, now with a time limit and one retry on each lighthouse run. every page against the last build before the redesign (`9e403d6`), in turns, three rounds of one run each, median.
+
+| page | lcp s, old | lcp s, new | tbt ms, old | tbt ms, new | score | js kB | document ms |
+|---|---|---|---|---|---|---|---|
+| onboarding | 2.7 | 2.9 | 568 | 532 | 81 → 82 | 169 → 163 | 32 → 39 |
+| overview → today | 2.9 | 2.8 | 672 | 326 | 78 → 88 | 156 → 179 | 40 → 62 |
+| opportunities → leads | 2.9 | 3.1 | 475 | 329 | 80 → 87 | 161 → 163 | 56 → 108 |
+| approvals | 3.0 | 3.4 | 1335 | 621 | 69 → 76 | 222 → 178 | 44 → 104 |
+| threads → clients | 3.1 | 3.4 | 381 | 524 | 85 → 79 | 155 → 179 | 30 → 49 |
+| one thread → one client | 3.2 | 3.4 | 499 | 1020 | 80 → 69 | 158 → 229 | 40 → 85 |
+| money | 3.3 | 3.5 | 2824 | 427 | 65 → 81 | 160 → 178 | 53 → 41 |
+| runs → activity | 2.9 | 3.1 | 1501 | 418 | 69 → 82 | 174 → 179 | 36 → 49 |
+| settings | 3.0 | 3.5 | 1242 | 1076 | 70 → 68 | 171 → 168 | 63 → 70 |
+
+two pages have no old one (median of 3, not in turns): a letter 3.5 s, 442 ms, 226 kB; the intake form 2.8 s, 394 ms, 162 kB.
+
+- **the largest paint is later on most pages, by 0.2 to 0.5 s.** today is the exception. it is in every round for approvals and settings. the earlier section read this as the laptop; in turns, it is not. first paint is unchanged at about 0.8 s and layout shift at 0.
+- what is timed differs too: on the old settings page it was a search box's placeholder, on the new one a paragraph of the page.
+- **the cause is not found.** the new pages send 10 kB more of fonts and styles before the first paint, which on lighthouse's connection is a twentieth of a second, not half of one.
+- **blocked time** is much lower on money, activity, approvals and today. single runs ranged by a factor of three or more, so smaller differences (settings, onboarding) say nothing.
+- **one client** blocks longer and sends 71 kB more: the page now holds the letter, the whole conversation and its markdown.
+- **document time** roughly doubled on the pages that now read more on the server. all are near 100 ms or under, with the database on the same machine.
+

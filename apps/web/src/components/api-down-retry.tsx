@@ -53,9 +53,10 @@ export function ApiDownRetry() {
   }, [attempts, auto, router]);
 
   return (
-    <div className="cw-row" style={{ marginTop: 18, gap: 12 }}>
+    <div className="set-act">
       <button
-        className="cw-btn cw-btn-primary"
+        type="button"
+        className="btn ink"
         onClick={() => {
           setAttempts(0);
           router.refresh();
@@ -64,7 +65,7 @@ export function ApiDownRetry() {
         Try again
       </button>
       {auto && (
-        <span style={{ fontSize: 12.5, color: "var(--quiet)" }}>Retrying automatically…</span>
+        <p>Trying again by itself</p>
       )}
     </div>
   );

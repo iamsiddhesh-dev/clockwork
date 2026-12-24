@@ -36,7 +36,7 @@ export function ActivityView({ activity, dead }: { activity: Activity; dead: Job
           <p className="say">What the agent did, what came of it and what it cost.</p>
         </div>
         {summary?.owner && (
-          <Link className="btn" href="/ops">
+          <Link className="btn" href="/activity/operations">
             Operations
           </Link>
         )}

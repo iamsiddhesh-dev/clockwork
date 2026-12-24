@@ -39,6 +39,12 @@ export function letterKind(action: string | null, chased?: number | null): strin
   return action === "send_payment_chase" && chased ? `${kind} ${chased + 1}` : kind;
 }
 
+export function initials(name: string | null | undefined): string {
+  const words = (name ?? "").trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return "";
+  return (words[0][0] + (words.length > 1 ? words.at(-1)![0] : "")).toUpperCase();
+}
+
 export function firstName(name: string | null): string {
   return name?.trim().split(/\s+/)[0] || "the client";
 }

@@ -13,6 +13,8 @@ COLUMNS = (
     "payment_terms", "timezone", "links",
 )
 JSON_COLUMNS = {"rates", "voice_samples", "portfolio", "links"}
+#: Objects whose keys can be saved one at a time.
+MERGED_COLUMNS = {"rates", "links"}
 
 
 def get(conn: Conn, *, user_id: str) -> dict | None:
@@ -28,15 +30,21 @@ def public_card(conn: Conn, *, user_id: str) -> dict | None:
     ).fetchone()
 
 
-def save(conn: Conn, *, user_id: str, fields: dict[str, Any]) -> dict:
-    """Update the profile, or create it. Call inside a transaction."""
+def save(conn: Conn, *, user_id: str, fields: dict[str, Any], merge: bool = False) -> dict:
+    """Update the profile, or create it. Call inside a transaction. With
+    `merge`, a key of `rates` or `links` that is not given stays as it is."""
     columns = [c for c in COLUMNS if c in fields]
     values: dict[str, Any] = {
         c: Jsonb(fields[c]) if c in JSON_COLUMNS and fields[c] is not None else fields[c]
         for c in columns
     }
     values["user_id"] = user_id
-    assignments = ", ".join(f"{c} = %({c})s" for c in columns)
+    assignments = ", ".join(
+        f"{c} = coalesce({c}, '{{}}'::jsonb) || %({c})s"
+        if merge and c in MERGED_COLUMNS
+        else f"{c} = %({c})s"
+        for c in columns
+    )
     row = conn.execute(
         f"update profile set {assignments}, updated_at = now() "
         "where user_id = %(user_id)s returning *",

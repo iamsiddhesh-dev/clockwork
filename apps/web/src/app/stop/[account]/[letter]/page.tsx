@@ -23,11 +23,5 @@ export default async function StopPage(props: PageProps<"/stop/[account]/[letter
     email: string;
     stopped: boolean;
   };
-  return (
-    <div style={{ width: "100%", maxWidth: 480, margin: "0 auto", padding: "48px 0" }}>
-      <div className="cw-card" style={{ padding: "clamp(24px, 4vw, 38px)" }}>
-        <StopButton path={path} name={name ?? "this sender"} email={email} stopped={stopped} />
-      </div>
-    </div>
-  );
+  return <StopButton path={path} name={name ?? "this sender"} email={email} stopped={stopped} />;
 }

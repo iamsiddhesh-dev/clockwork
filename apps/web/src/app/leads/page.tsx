@@ -1,6 +1,6 @@
 import { api } from "@/lib/api";
 import { requireToken } from "@/lib/account-server";
-import { ApiDown } from "@/components/ui";
+import { ApiDown } from "@/components/api-down";
 import { Pages } from "@/components/pages";
 import { offsetFor, PAGE_SIZE, pageFrom } from "@/lib/paging";
 import { LeadsView } from "./leads-view";

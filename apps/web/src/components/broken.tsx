@@ -2,7 +2,6 @@
 
 import { useEffect } from "react";
 import { report } from "@/lib/report";
-import { Empty } from "./ui";
 
 /** What an error boundary shows. `retry` renders the page again. */
 export function Broken({ error, retry }: { error: unknown; retry: () => void }) {
@@ -13,12 +12,12 @@ export function Broken({ error, retry }: { error: unknown; retry: () => void }) 
   }, [error]);
 
   return (
-    <Empty title="Something broke">
-      This page hit an error.
-      <br />
-      <button type="button" className="cw-btn cw-btn-primary" style={{ marginTop: 18 }} onClick={retry}>
+    <div className="empty">
+      <h2>Something broke</h2>
+      <p>This page hit an error.</p>
+      <button type="button" className="btn ink" onClick={retry}>
         Try again
       </button>
-    </Empty>
+    </div>
   );
 }

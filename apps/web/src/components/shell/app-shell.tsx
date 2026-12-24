@@ -5,11 +5,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Band } from "./band";
 import { DecisionsProvider } from "./decisions";
 import { Finder } from "./finder";
-import { redrawn } from "./nav";
 import { Rail, Tabs } from "./rail";
 import { ShellProvider } from "./shell-context";
 import { ToastsProvider } from "./toasts";
 import { wayBetween } from "./way";
+import { arriveAt } from "../door/sweep";
 
 /** Pages without the frame. Setting up is a one-way corridor that ends in its
  *  own buttons, sign-in has no workspace yet, and the intake form and the
@@ -19,11 +19,7 @@ const BARE = ["/onboarding", "/signin", "/intake/", "/stop/"];
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   if (BARE.some((prefix) => pathname.startsWith(prefix))) {
-    return (
-      <div className="bare">
-        <div>{children}</div>
-      </div>
-    );
+    return <div className="bare">{children}</div>;
   }
   return (
     <ShellProvider>
@@ -39,6 +35,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 function Frame({ children }: { children: React.ReactNode }) {
   const [finding, setFinding] = useState(false);
 
+  // In from outside: the door's orange panel becomes the band.
+  const frame = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const band = frame.current?.querySelector(".band");
+    if (band) arriveAt(band);
+  }, []);
+
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
@@ -51,7 +54,7 @@ function Frame({ children }: { children: React.ReactNode }) {
   }, []);
 
   return (
-    <div className="app">
+    <div className="app" ref={frame}>
       <Rail onFind={() => setFinding(true)} />
       <main>
         <Band />
@@ -77,9 +80,8 @@ function Page({ children }: { children: React.ReactNode }) {
     box.current.focus({ preventScroll: true });
   }, [pathname]);
 
-  const old = !redrawn(pathname);
   return (
-    <div className={old ? "page old" : "page"} key={pathname} ref={box} tabIndex={-1}>
+    <div className="page" key={pathname} ref={box} tabIndex={-1}>
       {children}
     </div>
   );

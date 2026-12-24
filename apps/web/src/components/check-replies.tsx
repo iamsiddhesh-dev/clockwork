@@ -40,7 +40,7 @@ export function CheckReplies({ className = "btn" }: { className?: string }) {
   // Nothing to look in. Settings is where one is connected.
   if (summary && summary.mailbox !== "connected") {
     return summary.demo ? null : (
-      <Link className={className} href="/settings">
+      <Link className={className} href="/settings#email">
         {summary.mailbox === "lapsed" ? "Reconnect Gmail" : "Connect Gmail"}
       </Link>
     );
