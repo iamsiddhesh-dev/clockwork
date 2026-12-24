@@ -6,6 +6,7 @@ first wins, and the other finds out: nothing is ever half undone.
 
 import threading
 import time
+import uuid
 from unittest.mock import patch
 
 from clockwork import decisions, worker
@@ -303,6 +304,32 @@ class NoTest(HoldTest):
                 self.reject(card)
                 self.approval(self.me, action, body="Hi again", **about)
                 self.assert_replaced(card)
+
+    def pitched(self, **lead) -> tuple[str, str]:
+        lead = self.insert(
+            "opportunity", user_id=self.me, external_id=str(uuid.uuid4()), title="T",
+            **({"status": "pitched", "fit_score": 80} | lead),
+        )
+        return lead, self.approval(self.me, "send_pitch", opportunity_id=lead, body="Hi")
+
+    def status_of(self, lead: str) -> str:
+        return self.row("opportunity", id=lead)["status"]
+
+    def test_a_no_to_a_pitch_leaves_the_lead_open_to_another(self):
+        for score, before in ((80, "scored"), (None, "new")):
+            with self.subTest(score=score):
+                lead, card = self.pitched(fit_score=score)
+                self.reject(card)
+                self.assertEqual(self.status_of(lead), before)
+                self.assertEqual(self.undo(card).json(), {"status": "pending"})
+                self.assertEqual(self.status_of(lead), "pitched")
+
+    def test_a_lead_put_aside_stays_there(self):
+        lead, card = self.pitched(status="dismissed")
+        self.reject(card)
+        self.assertEqual(self.status_of(lead), "dismissed")
+        self.assertEqual(self.undo(card).status_code, 200)
+        self.assertEqual(self.status_of(lead), "dismissed")
 
     def test_a_no_to_an_invoice_comes_back_unless_it_was_raised_again(self):
         quote = self.quote(self.me, self.deal, status="accepted")

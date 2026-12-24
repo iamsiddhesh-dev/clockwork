@@ -44,7 +44,7 @@ from ..ids import clean_id
 from ..ledger import invoke_model
 from ..llm.errors import ProvidersUnavailable
 from ..models import Role
-from ..repo import NotFound, approvals, deals, invoices, profiles, quotes, threads
+from ..repo import NotFound, accounts, approvals, deals, invoices, profiles, quotes, threads
 from ..retry import long_wait
 from ..runs import note
 from ..schemas import QuoteDraft
@@ -204,9 +204,9 @@ def _next_invoice_number_from(rows: list[dict]) -> str:
 
 
 def _next_invoice_number(conn: Conn, user_id: str) -> str:
-    """Sequential per freelancer, e.g. INV-0007. Two invoices raised at the
-    same instant can read the same highest number; the unique constraint on
-    (user_id, number) then refuses the second."""
+    """Sequential per freelancer, e.g. INV-0007. The caller holds the
+    workspace, or two raised at the same moment would read the same highest
+    number and the unique constraint would refuse the second."""
     return _next_invoice_number_from(invoices.numbers(conn, user_id=user_id))
 
 
@@ -383,6 +383,9 @@ def raise_invoice(conn: Conn, quote_id: str) -> dict:
     """`draft_invoice_for`, in the caller's transaction."""
     user_id = current_user_id()
     profile = _load_profile(conn, user_id)
+    # One invoice at a time in a workspace, for the number. Always before the
+    # quote, so that no two can wait on each other.
+    accounts.lock(conn, user_id=user_id)
     # Locked, so a second click waits and then finds the invoice below.
     quote = quotes.lock(conn, quote_id, user_id=user_id)
 
