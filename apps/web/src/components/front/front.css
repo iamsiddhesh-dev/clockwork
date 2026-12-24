@@ -192,13 +192,15 @@ html:has(.front) {
 /* ── the movement ────────────────────────────────────────────────── */
 
 .f-hero {
-  height: max(calc(100svh - var(--bar)), 660px);
+  display: flex;
+  min-height: max(calc(100svh - var(--bar)), 660px);
   overflow: clip;
 }
 .f-hero > .f-wrap {
   display: flex;
+  flex: 1;
   flex-direction: column;
-  height: 100%;
+  min-width: 0;
   padding-top: clamp(20px, 4.6vh, 52px);
 }
 .f-under {
@@ -214,10 +216,12 @@ html:has(.front) {
   font-size: 18.5px;
   line-height: 28px;
 }
+/* Never lower than the flattest set of wheels (wheels.ts), a fifth of the
+   page's width apart: in a short window the page grows instead. */
 .f-works {
   position: relative;
   flex: 1;
-  min-height: 0;
+  min-height: calc((100vw - 2 * var(--page)) * 0.234);
   margin-top: clamp(18px, 3.4vh, 40px);
 }
 .f-wheel {
@@ -1421,7 +1425,10 @@ html:has(.front) {
     display: none;
   }
   .f-hero {
-    height: max(calc(100svh - var(--bar)), 640px);
+    min-height: max(calc(100svh - var(--bar)), 640px);
+  }
+  .f-works {
+    min-height: 0;
   }
   .f-under > p,
   .f-head p,
