@@ -80,6 +80,18 @@ def find_message(
     ).fetchone()
 
 
+def written_since(conn: Conn, thread_id: str, *, user_id: str, read: list[str]) -> bool:
+    """Whether the client has said something that is not among these messages."""
+    return conn.execute(
+        """
+        select 1 from message
+        where thread_id = %s and user_id = %s and direction = 'inbound'
+          and id <> all(%s::uuid[]) limit 1
+        """,
+        [thread_id, user_id, read],
+    ).fetchone() is not None
+
+
 def remove_message(conn: Conn, message_id: str, *, user_id: str) -> None:
     """Take back a message that was recorded but never went out."""
     conn.execute("delete from message where id = %s and user_id = %s", [message_id, user_id])

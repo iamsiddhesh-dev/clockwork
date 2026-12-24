@@ -149,8 +149,10 @@ def qualify_lead(deal_id: str) -> dict:
 
 
 def _drafted_already(thread_id: str, conn: Conn | None = None) -> dict | None:
-    """The answer for a reply this run has already drafted on this thread,
-    when the model asks twice. One run, one card."""
+    """The answer when there is a reply already: this run's own, when the model
+    asks twice, or one still waiting on this thread. One conversation, one card:
+    a client's message puts the waiting one aside, so one that is left answers
+    everything they have said."""
     run_id = current_run_id()
     if run_id is None:
         return None
@@ -158,7 +160,7 @@ def _drafted_already(thread_id: str, conn: Conn | None = None) -> dict | None:
         card = approvals.made_by_run(
             open_conn, user_id=current_user_id(), run_id=run_id,
             action_type="send_email", thread_id=thread_id,
-        )
+        ) or approvals.pending_reply(open_conn, user_id=current_user_id(), thread_id=thread_id)
     if card is None:
         return None
     return {"approval_id": card["id"], "queued": True, "body": card["payload"].get("body")}
@@ -216,6 +218,15 @@ def draft_reply(thread_id: str) -> dict:
         threads.lock(conn, thread_id, user_id=current_user_id())
         if drafted := _drafted_already(thread_id, conn):
             return drafted
+        if threads.written_since(conn, thread_id, user_id=current_user_id(), read=citations):
+            # Their message queued a run of its own, which will see all of it.
+            skipped = {
+                "queued": False,
+                "reason": "The client wrote again while this was being drafted. Their new "
+                "message is answered separately, so leave this one.",
+            }
+            save_result(conn, skipped)
+            return skipped
         approval_id = create_approval(
             conn,
             action_type="send_email",

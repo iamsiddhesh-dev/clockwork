@@ -1350,7 +1350,9 @@ def _pending_approval(conn: Conn, approval_id: str, user_id: str) -> dict:
     except NotFound as exc:
         raise HTTPException(404, "approval not found") from exc
     if approval["status"] != "pending":
-        raise HTTPException(409, f"approval is {approval['status']}, not pending")
+        # A card still on a screen that the client has since overtaken says so.
+        put_aside = approval["status"] == "rejected" and approval["last_error"]
+        raise HTTPException(409, put_aside or f"approval is {approval['status']}, not pending")
     return approval
 
 
@@ -1538,10 +1540,12 @@ def log_inbound(
         raise HTTPException(422, "Paste the client's message first")
 
     def act(conn: Conn) -> dict:
+        approvals.lock_pending_replies(conn, user_id=user_id, thread_id=thread_id)
         try:
             threads.add_message(conn, thread_id, user_id=user_id, direction="inbound", body=body)
         except NotFound as exc:
             raise HTTPException(404, "thread not found") from exc
+        approvals.put_aside_replies(conn, user_id=user_id, thread_id=thread_id)
         deal_id = deals.for_thread(conn, thread_id, user_id=user_id)
         run_id = queue_conversation_run(
             conn, user_id=user_id, thread_id=thread_id,

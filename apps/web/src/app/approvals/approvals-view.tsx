@@ -42,6 +42,11 @@ export function ApprovalsView({
 }) {
   const { statusOf } = useDecisions();
 
+  // As the server has them: only a card the client overtook is turned down with a reason.
+  const aside = new Set(
+    decided.filter((card) => card.status === "rejected" && card.last_error).map((card) => card.id),
+  );
+
   // By what each is now, counting what was pressed a moment ago. The lists are
   // read one after the other, so a letter can be in two of them.
   const all = new Map<string, Approval>();
@@ -97,11 +102,12 @@ export function ApprovalsView({
         {done.length > 0 && <Group title="Decided" />}
         {done.map((card) => {
           const outcome = OUTCOMES[card.status]!;
+          const said = aside.has(card.id) && card.status === "rejected" ? "put aside" : outcome.text;
           const yours = card.status === "executed" && card.delivered_via === "stub";
           return line(
             card,
             outcome.mark,
-            `${named(card, null)}, ${yours ? "approved for you to send" : outcome.text}`,
+            `${named(card, null)}, ${yours ? "approved for you to send" : said}`,
             <When iso={card.decided_at} now={now} />,
           );
         })}

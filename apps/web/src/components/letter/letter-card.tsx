@@ -47,6 +47,8 @@ export function LetterCard({
   const router = useRouter();
   const { statusOf, approve, reject, undo } = useDecisions();
   const status = statusOf(approval);
+  // Turned down by the client writing again, not by a person, and says so.
+  const aside = status === "rejected" && approval.status === "rejected" ? approval.last_error : null;
 
   const body = typeof approval.payload.body === "string" ? approval.payload.body : "";
   const refresh = useCallback(() => router.refresh(), [router]);
@@ -59,6 +61,7 @@ export function LetterCard({
   const editing = draft !== null && status === "pending";
 
   const blocked = delivery?.blocked ?? null;
+  const note = error ?? (status === "pending" ? (blocked ?? approval.last_error) : aside);
   const yes = useRef<HTMLButtonElement>(null);
   const sayYes = useCallback(() => {
     if (blocked) return;
@@ -93,7 +96,7 @@ export function LetterCard({
       <div className="letter-to">
         <h2>
           {kind}
-          {HEADINGS[status]}
+          {aside ? ", put aside" : HEADINGS[status]}
         </h2>
         <span>{delivery?.to_email ? `To ${delivery.to_email}` : `To ${name}`}</span>
       </div>
@@ -111,9 +114,9 @@ export function LetterCard({
           <RichText text={body || "(nothing written)"} />
         </div>
       )}
-      {(error ?? (status === "pending" ? (blocked ?? approval.last_error) : null)) && (
+      {note && (
         <p className="letter-note" role="alert">
-          {error ?? blocked ?? approval.last_error}
+          {note}
         </p>
       )}
       <div className="letter-foot">
