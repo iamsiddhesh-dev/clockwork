@@ -43,7 +43,7 @@ at most 12 replies and 60,000 tokens. the 12th reply is asked for without tools,
 ## which tools it gets
 there are twelve. a run set off by a client's message or email gets five: read the thread, extract requirements, qualify the lead, draft a reply, draft a quote. the code checks that each id belongs to that conversation. none of the twelve can send, accept a quote or mark an invoice paid.
 
-this limit is the defence against instructions hidden in an email. the prompt also asks the model to ignore them, but nothing depends on it. with a stand-in model that does whatever ten such emails ask, all 11 of its calls were carried out when it had every tool, and none when it had the five ([gmail-receive](../perf/gmail-receive.md)).
+this limit is the defence against instructions hidden in an email. the prompt also asks the model to ignore them, but nothing depends on it. with a stand-in model that does whatever ten such emails ask, all 11 of its calls were carried out when it had every tool, and none when it had the five ([measured](../measurements.md#orders-hidden-in-a-clients-email)).
 
 the transcript also remembers that a client's words were read, so a resumed run keeps to the providers that may see them ([llm gateway](llm-gateway.md)).
 
@@ -54,7 +54,7 @@ the transcript also remembers that a client's words were read, so a resumed run 
 `agent_event` is a separate table: the trace a person reads. nothing resumes from it.
 
 ## numbers
-from [docs/perf/agent-loop.md](../perf/agent-loop.md), with a fake provider and a worker killed at each of a run's seven model calls.
+from [measurements](../measurements.md#a-run-killed-halfway), with a fake provider and a worker killed at each of a run's seven model calls.
 
 - extra model requests over the seven crashes: 26 before, 7 after, one for each.
 - packages 79 to 25, image 660 mb to 304 mb.

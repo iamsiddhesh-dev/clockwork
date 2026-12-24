@@ -3,7 +3,7 @@
 status: accepted · date: 2026-12-22
 
 ## context
-an agent run was a strands `Agent` call inside a job. its conversation lived in the worker's memory, so when a worker died the next one started from the prompt: it paid for every model reply again, and could choose differently the second time. replies and check-ins had their own guards against being written twice; other tools did not. a killed run took 1 to 6 extra model requests, on a free tier with 100 a day (`docs/perf/agent-loop.md`).
+an agent run was a strands `Agent` call inside a job. its conversation lived in the worker's memory, so when a worker died the next one started from the prompt: it paid for every model reply again, and could choose differently the second time. replies and check-ins had their own guards against being written twice; other tools did not. a killed run took 1 to 6 extra model requests, on a free tier with 100 a day (`docs/measurements.md`).
 
 two smaller problems came from the same place. strands catches whatever a tool raises and tells the model about it, so a tool that ran out of model allowance ended as "i could not draft a reply", in a run marked completed. and strands with litellm brought 54 packages and roughly half of the import time, to run a loop.
 

@@ -17,7 +17,7 @@ letters go out from the freelancer's gmail (adr-0014), and the answers land in t
 - **gmail push through pub/sub.** replies would arrive in seconds. it needs a google cloud topic and subscription, a public endpoint that verifies them, and a watch renewed weekly, and may need billing. a freelancer does not need a reply drafted within seconds.
 - **every free model, as for other work.** more capacity and no code. against google's policy and gemini's own terms, which say not to send personal information to the unpaid tier.
 - **no model on received mail.** safest, and it gives up the draft, which is the point.
-- **telling the model to ignore instructions in emails.** the prompt does say it, and it is not the guard. a real `gpt-oss-120b` still tried to open another conversation when an email asked (`docs/perf/gmail-receive.md`).
+- **telling the model to ignore instructions in emails.** the prompt does say it, and it is not the guard. a real `gpt-oss-120b` still tried to open another conversation when an email asked (`docs/measurements.md`).
 - **a second model that screens each email for injection.** another call per email from the same small allowance, and it can be talked round too.
 - **searching the inbox for each client's address.** asks gmail about mail that has nothing to do with us, and misses a colleague who answers.
 

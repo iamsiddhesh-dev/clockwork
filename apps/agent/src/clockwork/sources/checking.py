@@ -48,15 +48,11 @@ DELAY_BETWEEN_SAME_HOST_SECONDS = 0.6
 # page load would hammer three job boards for no new information.
 FRESH_FOR = timedelta(hours=6)
 
-# What the agent is allowed to act on. `unreachable` is included
-# deliberately: it means the *check* failed, not that the role did, and
-# refusing to pitch because a board rate-limited us would quietly throw
-# away good leads.
-ACTIONABLE = {"live", "unreachable", "unchecked"}
-
 
 def is_dead(link_status: str | None) -> bool:
-    """Whether a posting should not be pitched or scored."""
+    """Whether a posting should not be pitched or scored. `unreachable` is not
+    dead: it means the check failed, not that the role did, and a board that
+    rate limits us should not cost good leads."""
     return link_status in ("gone", "closed")
 
 

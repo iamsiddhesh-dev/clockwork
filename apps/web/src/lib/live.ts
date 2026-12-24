@@ -26,7 +26,7 @@ type Listener = (table: LiveTable | null) => void;
 const SETTLE_MS = 300;
 /** Joined this long after the page has loaded. The screen already has what
  *  the server sent, and fetching the library sooner made the largest paint
- *  half a second later (docs/perf/pages.md). */
+ *  half a second later. */
 const JOIN_AFTER_MS = 2000;
 
 const listeners = new Set<Listener>();

@@ -129,7 +129,7 @@ CI runs both, plus `ruff`, `mypy` and the web typecheck, lint, tests (`npm test`
 
 `TEST_DATABASE` names another database on the same server, so parts of the suite can run side by side. Each needs its own, made with `infra/init-roles.sql` and then `scripts/migrate.py`.
 
- The tests cover:
+The tests cover:
 - approving, rejecting and paying: what each writes, that a failure part way writes nothing, and that simultaneous clicks act once
 - the hold on a yes: undoing it, and an undo and the worker meeting at the same moment
 - one workspace being unable to read or write another, through any route and, with row level security, through SQL that leaves out its `where`
@@ -170,7 +170,7 @@ python apps/agent/scripts/load/run.py jobs --messages 240 --lanes 8    # how fas
 python apps/agent/scripts/load/run.py reads --rates 10,20,40,80        # page reads a second
 ```
 
-Each run starts from an empty database. Results and what limits them: `docs/perf/load.md` and `docs/capacity.md`.
+Each run starts from an empty database. Results: [measurements](measurements.md#how-much-it-takes) and [capacity](capacity.md).
 
 ## Page speed
 
@@ -178,7 +178,7 @@ Each run starts from an empty database. Results and what limits them: `docs/perf
 python apps/agent/scripts/load/pages.py            # --runs 3 --only <path>
 ```
 
-A production build of the web app over the load stack, signed in with a fake token on the demo's rows, so no account or model is touched. For each page: the server's time to the first byte and to the whole document, then Lighthouse 12 with its mobile throttling. Needs Chrome and `npx lighthouse@12` once, and ports 3000, 8000 and 9000 free. Results: `docs/perf/pages.md`.
+A production build of the web app over the load stack, signed in with a fake token on the demo's rows, so no account or model is touched. For each page: the server's time to the first byte and to the whole document, then Lighthouse 12 with its mobile throttling. Needs Chrome and `npx lighthouse@12` once, and ports 3000, 8000 and 9000 free.
 
 ## Live updates
 
@@ -201,51 +201,35 @@ The API's database blocks run as the `clockwork_user` role that `015_row_level_s
    - As a backup, add repository secrets `AGENT_API_URL` and `CRON_SECRET` on GitHub; [`agent-tick.yml`](../.github/workflows/agent-tick.yml) calls the same endpoint now and then.
    - The **Jump ahead** buttons in the app run due tasks immediately either way.
 
-## Implementation notes
+## Rules for changing the code
 
-**Logs.** One JSON object a line, with `request_id`, `run_id` and `job_id` when there are any (`logs.py`). Pass values as arguments (`logger.info("... %s", x)`) or in `extra`, never in an f-string: the message as written is what an error report sends.
+How the parts work is in [design](design/hld.md), and why in the [decisions](adr/README.md). These are the rules that are easy to break without noticing.
 
-**Database access.** The api talks to Postgres directly, through a pool. All SQL is in `repo/`, whose functions take a connection and a required `user_id`; `tests/test_data_access.py` fails on a query sent from anywhere else. Writes that belong together go through `db.transaction()`. Never call a model inside a transaction.
+**Database**
+- All SQL is in `repo/`, whose functions take a connection and a required `user_id`. `tests/test_data_access.py` fails on a query sent from anywhere else.
+- A block needs a scope: `db.as_user(user_id)`, or `db.as_service()` for the few places listed in `AS_SERVICE` in that test. One with neither raises `NoScope`.
+- Writes that belong together go through `db.transaction()`. Never call a model inside one.
+- Never edit a migration that has been applied. The runner refuses it.
 
-**Rejecting a card.** Rejecting a quote or invoice card also voids its draft, so the deal can be quoted, or the quote invoiced, again. A voided invoice's number is not reused.
+**Approving and sending**
+- To change what happens on a yes, change `executor.py`, never the approve route. Only the executor adds letters to the outbox, and only `gmail.py` talks to Google.
+- Raise `retry.TryLater` for trouble that passes. With `free=True` the wait costs the job no attempt.
 
-**Approving.** A yes is held for 10 seconds (`decisions.py`, `docs/adr/0021-hold-before-sending.md`): the card is `held` and a `carry_out` job is queued, and nothing else has changed, so undo only puts the card back. When the job runs, everything the approval changes is one transaction, including a letter in the `outbox` and the job that delivers it. If it fails, nothing was written and the card waits again with the reason on it. The approval is `approved` until the letter is delivered, then `executed`, or `failed` if delivery gives up; its job can then be retried from Activity. Only `executor.py` adds letters. To change what happens on a yes, change the executor, never the approve route.
+**Jobs**
+- A new one needs a handler that is safe to run twice, and a `Kind` in `worker.py` with its timeout and whose share of the models' day it spends (`spends`).
+- A route that calls a model or the network queues a job and answers `202` with a run (`runs.queue_run`). Only a route that is one transaction may take an `Idempotency-Key`.
 
-**Sending.** `letters.route` decides how a message goes, for the card and for the approval alike, and carrying the approval out fixes it on the letter: `gmail`, or `stub`, which only records it. `delivery.py` saves a Gmail draft, records its id and sends that draft, so an attempt after a crash can tell whether it went (`docs/adr/0014-gmail-send.md`). Only `gmail.py` talks to Google. Raise `retry.TryLater` for trouble that passes; with `free=True` the wait costs the job no attempt. In tests, `tests/fake_gmail.py` stands in for Google and can end the worker before or after any call.
+**Tools and models**
+- A new tool is a function that returns a dict, added to `ALL_TOOLS`. If it writes, it calls `save_result` last in its transaction and gets a case in `WritingToolTest`.
+- Runs a client set off get only the tools in `tools/conversation.py`. Before adding one, ask what an email could make it do, and add a case to `tests/injection_cases.py`.
+- Whatever reads a client's words calls `context.note_email()`, so they only go to providers in `MAY_READ_EMAIL`.
+- Only `models.py` and `llm/` name a provider. A new model needs a `Budget` there, with a limit left as `None` if it is not published.
+- Text written without a model, because none had room, says so.
 
-**Receiving.** `inbox.py` is the `check_mail` job: every 5 minutes for each connected mailbox (`mail_check_due` in `db/023`), it reads Gmail's history from a stored cursor, keeps the answers to letters sent from that account, and queues the agent. The hosted cron needs no change, since `job_work_waiting` counts a due mailbox. To try the runs against injected instructions: `python scripts/measure_inbox.py`, with `--real` for the free models (`docs/adr/0015-gmail-receive.md`).
+**Logs**
+- Pass values as arguments (`logger.info("... %s", x)`) or in `extra`, never in an f-string: the message as written is what an error report sends.
 
-**The intake form.** The route only admits and saves (`intake.admit`: size, sender limit, Turnstile, workspace limit). The `intake_message` job sorts the message (`intake.judge`) and runs the agent on what is not spam, as work nobody is waiting for. The limits are `llm_budget` rows named `intake/...`. To measure: `python scripts/measure_intake.py`, with `--real` for the free models (`docs/adr/0016-intake-protection.md`).
-
-**A client's words.** Whatever reads a client's email or form message calls `context.note_email()`, as `threads.messages` does; from then on the router only asks providers in `MAY_READ_EMAIL`. A new way to read a received message, or anything written from one, has to note it too.
-
-**Runs a client set off.** Queue them with `runs.queue_conversation_run`, which limits the run to that thread and the tools in `tools/conversation.py`. A new tool is not given to them unless it is added there; before adding one, ask what an email could make it do, and add a case to `tests/injection_cases.py`.
-
-**Repeating a write.** Routes that take `once` are one transaction and accept an `Idempotency-Key` header: the same request with the same key gets the first answer again. The web client sends a key with those and retries them. A route that calls a model or the network must not take one until it queues a job instead (`docs/adr/0009-idempotent-writes.md`).
-
-**Work behind a 202.** The route opens a run and queues a job naming it (`runs.queue_run`); the screen follows the run with `followRun` until it ends. Every attempt of the job writes to that run, and the worker closes both together. To add one: a handler in `requested.py` that returns `{"outcome": ...}` and is safe to run twice, and a `Kind` in `worker.py`.
-
-**Link checking.** Checks run in this order:
-1. the host answers
-2. the status isn't 404 or 410
-3. the page didn't redirect to the site root
-4. the page doesn't say the role is closed
-
-A 403 or 429 is recorded as "couldn't check", not "gone". Hacker News postings are checked through its item API, which exposes `deleted` and `dead` flags. Scraping its web pages got 429 on 19 of 28 checks; the API brought that to 1 and the run from 201s to 41s on an 84-posting workspace.
-
-**Paging.** Opportunities, runs, threads and deals are paged server-side with `?limit=&offset=`. The total is returned in an `X-Total-Count` header. Activity takes the same two and returns its counts in the body. Clients and Money come as one list, up to a limit.
-
-**Payment reminders.** Tone escalates by `invoice.chase_count`, which only increases when a reminder is approved. Marking an invoice paid cancels the pending reminder task, and a reminder approved but not yet delivered is withdrawn. An invoice has at most one reminder waiting or on its way, by a unique index. A scheduled payment check calls `chase_payment_for` directly rather than through the agent.
-
-**Check-ins.** A scheduled follow-up or quote check-in is pushed back 3 days, without a model call, while a drafted reply on that conversation is still waiting for approval. A pitch follow-up for a pitch that was never approved is skipped.
-
-**Model roles.** `models.py` and `llm/` are the only places a model provider is named. Every other call site passes a `Role`.
-
-**Agent runs.** A run's transcript is in `agent_step`, a message a row, and `loop.py` decides what to do next from its end. To read one: `select step, message from agent_step where run_id = '…' order by step`. A new tool is a function that returns a dict, added to `ALL_TOOLS`. If it writes, it calls `save_result` as the last thing in its transaction, and gets a case in `WritingToolTest`; see `docs/adr/0012-agent-loop.md`.
-
-**Model capacity.** What is left of each free allowance is in `llm_budget` and `llm_bucket`, shared by every instance. A call reserves its share first and settles up after (`docs/adr/0011-llm-gateway.md`). To see it: `select * from llm_bucket join llm_budget using (budget)`. `remaining` is as of `refilled_at`. Deleting a budget's row resets it. A new provider or model needs a `Budget` in `models.py`; leave a limit as `None` if it is not published.
-
-**When capacity runs low.** A `Kind` in `worker.py` says whose share of a day it spends (`spends`), and `capacity.KEEP_BACK` how much each share leaves behind. A `ProvidersUnavailable` costs a job no attempt for 48 hours. A stand-in that needs no model is used only when `retry.long_wait` says so, and says in what it writes that no model wrote it. `invoke_model(cache=True)` is for a question that only reads and has a schema (`docs/adr/0013-when-capacity-runs-low.md`).
+To read a run's transcript: `select step, message from agent_step where run_id = '…' order by step`. To see what is left of each model's allowance: `select * from llm_bucket join llm_budget using (budget)`.
 
 ## Code layout
 
@@ -302,7 +286,7 @@ apps/agent/                FastAPI + the agent
     web.py                 reads pages at addresses others gave, on the public internet only
     worker.py              the job queue's worker: leases, retries, dead letter
   db/                      SQL migrations, applied in order
-  scripts/                 migrations, demo data, measurements
+  scripts/                 migrations, demo data, the scripts behind docs/measurements.md
   evals/                   situations run against the real models, and their grading
   tests/                   unit tests; integration/ needs the local stack
 

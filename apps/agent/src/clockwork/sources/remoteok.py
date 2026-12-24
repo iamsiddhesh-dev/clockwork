@@ -2,7 +2,7 @@
 
 **Attribution is a licence condition of this feed, not a nicety** -- the
 backlink must appear wherever these results are displayed (see the
-Opportunities screen, which links every RemoteOK opportunity back to its
+Leads screen, which links every RemoteOK posting back to its
 posting).
 
 Unlike Remotive there is no structured job-type field: verified live on

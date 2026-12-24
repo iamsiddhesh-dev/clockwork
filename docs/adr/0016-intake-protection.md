@@ -3,7 +3,7 @@
 status: accepted · date: 2026-12-22
 
 ## context
-`/intake/{id}` takes a post from anyone. Before this, 100 of 100 messages from one address were accepted and queued, a 1,000,000 character message was saved whole, and an advertisement cost 5 model requests and left a drafted reply to the advertiser for approval (`docs/perf/intake-protection.md`). The models are free tiers counting about a hundred requests a day each, shared by every workspace.
+`/intake/{id}` takes a post from anyone. Before this, 100 of 100 messages from one address were accepted and queued, a 1,000,000 character message was saved whole, and an advertisement cost 5 model requests and left a drafted reply to the advertiser for approval (`docs/measurements.md`). The models are free tiers counting about a hundred requests a day each, shared by every workspace.
 
 ## decision
 - **In the request**, before anything is saved: a body of at most 32 kB, a limit per sender (3 a minute, 10 a day), Cloudflare Turnstile, then a limit per workspace (10 a minute, 40 a day). The order matters: a flood from one address, or one that fails Turnstile, never uses up the workspace's allowance.

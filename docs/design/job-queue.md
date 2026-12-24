@@ -84,7 +84,7 @@ each drain first tidies up: expired leases, due tasks, due mail checks, old jobs
 every transaction that takes more than one lock takes them in this order, so two cannot wait on each other: idempotency key, job, approval, quote or invoice, thread, deal, task, outbox. raising an invoice also locks the account, before the quote.
 
 ## numbers
-from [docs/perf/jobs.md](../perf/jobs.md) and [docs/perf/load.md](../perf/load.md).
+from [measurements](../measurements.md#waking-up-on-time).
 
 - github's cron was asked to run every 5 minutes and ran a median of 4.4 hours apart. pg_cron looks every minute, so a due check-in waits at most about that long. this is by design and was not timed on the live site.
 - a job queued on a local worker was done 0.21 seconds later, for one that calls no model.

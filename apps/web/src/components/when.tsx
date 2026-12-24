@@ -11,9 +11,11 @@ export function useInBrowser(): boolean {
 }
 
 /** When something was or will be, in the reader's own time zone. The server
- *  draws it in UTC, the only zone it knows. */
-export function When({ iso, now }: { iso: string | null; now: string }) {
+ *  draws it in UTC, the only zone it knows. `inline` is for the middle of a
+ *  sentence: "yesterday", where a list says "Yesterday". */
+export function When({ iso, now, inline }: { iso: string | null; now: string; inline?: boolean }) {
   const inBrowser = useInBrowser();
   if (!iso) return null;
-  return <time dateTime={iso}>{whenText(iso, now, inBrowser ? undefined : "UTC")}</time>;
+  const text = whenText(iso, now, inBrowser ? undefined : "UTC");
+  return <time dateTime={iso}>{inline ? text.replace(/^(Yesterday|Tomorrow)$/, (day) => day.toLowerCase()) : text}</time>;
 }

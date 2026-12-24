@@ -1,6 +1,6 @@
 # high-level design
 
-how clockwork is put together and why. each part with moving pieces has its own page: [job queue](job-queue.md), [llm gateway](llm-gateway.md), [agent loop](agent-loop.md), [outbox](outbox.md), [auth and rls](auth-and-rls.md). decisions with their rejected alternatives are in [docs/adr](../adr), measurements in [docs/perf](../perf).
+how clockwork is put together and why. each part with moving pieces has its own page: [job queue](job-queue.md), [llm gateway](llm-gateway.md), [agent loop](agent-loop.md), [outbox](outbox.md), [auth and rls](auth-and-rls.md). decisions with their rejected alternatives are in [docs/adr](../adr), results in [measurements](../measurements.md).
 
 ## what it has to do
 a freelancer finds leads, pitches, replies, quotes, invoices and chases payment. clockwork drafts all of it, comes back on its own when something is due, and sends nothing until the freelancer says yes.
@@ -135,7 +135,7 @@ email is narrower. only answers to letters clockwork sent are opened, matched by
 | postgres is down | everything stops. there is one database |
 
 ## how big it gets
-model requests run out long before anything else. 200 groq requests a day is about 33 client replies, or about 7 freelancers using it daily. that is arithmetic from an assumed day, not a measurement ([capacity](../capacity.md)). the api and the worker were load tested well past that ([load](../perf/load.md)).
+model requests run out long before anything else. 200 groq requests a day is about 33 client replies, or about 7 freelancers using it daily. that is arithmetic from an assumed day, not a measurement ([capacity](../capacity.md)). the api and the worker were load tested well past that ([load](../measurements.md#how-much-it-takes)).
 
 ## what would change with a budget
 - a paid model tier, before anything else. it moves the ceiling, and the gateway only needs new budget rows.

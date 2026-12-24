@@ -83,7 +83,7 @@ a response can be lost after the work was done, and the person clicks again. wri
 - only successes are saved, for 24 hours. a failed request can be tried again with its key.
 
 ## numbers
-from [docs/perf/gmail-send.md](../perf/gmail-send.md) and [docs/perf/idempotent-writes.md](../perf/idempotent-writes.md).
+from [measurements](../measurements.md#one-email-even-when-the-server-dies).
 
 - the worker killed after the send: 2 emails when sending directly, 1 through a draft. tests kill it at nine points and expect one email each time, against a stand-in gmail.
 - approving answered in 0.11 seconds on the hosted app, and the work was done in 0.96 (medians of 10). that was before the ten-second hold, which now comes on top.

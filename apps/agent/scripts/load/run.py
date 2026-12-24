@@ -6,7 +6,7 @@
 Each starts the stack with an empty database, seeds it, and prints what it
 measured. `jobs` posts client replies as fast as they are taken and times the
 queue draining. `reads` holds a rate of page reads, three times over, one rate
-after another: a single run on a laptop can be anyone's (docs/perf/load.md).
+after another: a single run on a laptop can be anyone's (docs/measurements.md).
 Docker only: the api and the worker have one processor each, and no model is
 asked (fake.py).
 """

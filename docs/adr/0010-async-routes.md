@@ -3,7 +3,7 @@
 status: accepted · date: 2026-12-22
 
 ## context
-eight clicks still called a model or the network inside the request: fetching leads, checking links, scoring, drafting a pitch, reading github and a portfolio, drafting a quote, logging a client's reply, and the public intake form. the longest held a request for 20 s (`docs/perf/async-routes.md`). a request that long is lost if the connection drops or the serverless function is stopped, nobody sees how far it got, and it cannot take an idempotency key, which needs the whole write in one transaction (adr-0009).
+eight clicks still called a model or the network inside the request: fetching leads, checking links, scoring, drafting a pitch, reading github and a portfolio, drafting a quote, logging a client's reply, and the public intake form. the longest held a request for 20 s (`docs/measurements.md`). a request that long is lost if the connection drops or the serverless function is stopped, nobody sees how far it got, and it cannot take an idempotency key, which needs the whole write in one transaction (adr-0009).
 
 `/kickoff` chained three of these for onboarding. the web app had stopped calling it.
 
@@ -29,6 +29,5 @@ eight clicks still called a model or the network inside the request: fetching le
 - the routes answer in 20 to 40 ms and make 9 to 12 database round trips, down from 16 to 85.
 - the work does not get faster. a queued job also waits to be picked up: about 0.1 s locally, about 0.8 s on the hosted app (adr-0009's measurements).
 - the worker is now needed for these clicks. with none running, the screen says the work is taking longer than usual and the job waits.
-- all of them share the "someone is waiting" priority with delivering an approved message. the local worker has two lanes for it, so two long jobs at once can delay a delivery. on the hosted app each queued job triggers its own call.
-- `POST /runs`, which runs the orchestrator on a prompt, is a job too. nothing in the web app calls it.
+- all of them share the "someone is waiting" priority with delivering an approved message. a local worker runs a fixed number at once (8, adr-0018), so enough long jobs together can delay a delivery. on the hosted app each queued job triggers its own call.
 - `POST /clock/advance`, the demo's time travel, still runs due jobs inside its request.

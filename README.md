@@ -1,44 +1,67 @@
+<p align="center">
+  <a href="https://clockwork-live.vercel.app"><img src="docs/images/front.png" width="100%" alt="Clockwork's front page: the business side of freelancing, run on your yes."></a>
+</p>
+
 # Clockwork
 
-**An agent that runs the business half of freelancing: finding work, pitching, replying, quoting, invoicing and chasing payment. It comes back on its own when something is due, and nothing reaches a client until you say yes.**
+**An AI agent that runs the business side of freelancing. It finds work, writes the pitches, quotes, invoices and reminders, and follows up by itself. Nothing reaches a client until you say yes.**
 
-**[Live site](https://clockwork-live.vercel.app)** · **[Design](docs/design/hld.md)** · **[Decisions](docs/adr)** · **[Measurements](docs/perf)**
+[![ci](https://github.com/iamsiddhesh-dev/clockwork/actions/workflows/ci.yml/badge.svg)](https://github.com/iamsiddhesh-dev/clockwork/actions/workflows/ci.yml)
+
+### [Try the live demo](https://clockwork-live.vercel.app)
+
+One click, no sign-up. You get your own workspace with clients, leads and an overdue invoice in it.
 
 ![A payment reminder is opened from Today and approved, an undo appears, and the next letter, a quote, comes up.](docs/images/approve.gif)
 
-The demo workspace: a reminder is read, approved and can still be taken back. Then the next letter.
+A reminder is read and approved, and can still be taken back. Then the next letter comes up.
 
-## The problem
+## Why it exists
 
-Freelancers are paid for client work, but they also have to run the business around it: finding leads, keeping track of every conversation, following up, writing quotes, chasing invoices. A freelancer described what they need to me as "track, add reminders, plan invoices, and chase if overdue."
+Freelancers are paid for client work, and lose hours to everything around it: finding leads, answering, quoting, invoicing, chasing. One described what they need to me as "track, add reminders, plan invoices, and chase if overdue."
 
-Most tools for this are a CRM that waits to be asked. Clockwork does the work, checks back by itself, and asks before anything goes out.
+Most tools for this wait to be used. Clockwork does the work, comes back when something is due, and asks before anything goes out.
 
-## What it does
+## From lead to paid
 
-1. **Finds work.** It pulls postings from Hacker News "Who is hiring", Remotive and RemoteOK, and checks that links are still open.
-2. **Scores each lead against your own work.** It reads your GitHub and portfolio, and every reason for a score must cite one of your projects or skills. Code drops citations that don't match and caps scores that have none.
-3. **Drafts the pitch, the reply and the quote.** Clients answer by email, through your public intake form, or you paste in what they said.
-4. **Invoices and chases.** Totals, invoice numbers and due dates are computed in Python, never by a model. Each reminder is firmer than the last.
-5. **Follows up by itself.** Every pitch, reply, quote and invoice schedules a check-in. When it comes due, the agent looks at what happened and drafts a nudge only if one is needed.
-6. **Asks first.** Everything meant for a client waits in Approvals with the text and the reason. A yes can be taken back for ten seconds.
+**1. It finds work and scores it against yours.** Postings come from Hacker News, Remotive and RemoteOK. A score has to point at your own projects and skills, and code drops the reasons that don't.
 
-| A client: the letter waiting for your yes | Leads, scored against your work |
-|---|---|
-| ![A client's page with a quote waiting to be approved, edited or rejected.](docs/images/client.png) | ![Four leads, each with a fit score out of 100.](docs/images/leads.png) |
+![A lead with a fit score of 74, the reasons it fits and what to watch for.](docs/images/lead.png)
 
-## Try it
+**2. It writes, and you decide.** Pitch, reply, quote, invoice: each one waits with its reason and what a yes will do. Totals and dates are worked out in code, never by a model.
 
-No sign-up needed. A wide window is best.
+![A client's page: a quote for $8,550 waiting to be approved, edited or rejected.](docs/images/client.png)
 
-1. Open the **[live site](https://clockwork-live.vercel.app)** and press **Try the demo**. You get your own workspace with sample leads, clients, quotes and an overdue invoice.
-2. In **Leads**, open one and read the reasons behind its score. Press **Write a pitch**.
-3. In **Approvals**, read the pitch and approve it. The demo has no Gmail connected, so the pitch is recorded and not sent. It can take a minute to show under **Clients**.
-4. In **Clients**, open a conversation, press **Add a reply they sent elsewhere**, paste a made-up answer asking for a price, and press **Add reply**. The agent reads it and drafts an answer.
-5. Press **7 days** beside **Jump ahead**. Check-ins that come due in that week really run, and what they draft appears in **Approvals**.
-6. Open **Activity** to see what each run did, step by step.
+**3. It comes back by itself.** A quiet client gets a nudge and a late invoice gets a firmer reminder, each waiting for your yes.
 
-The models run on free tiers and all demos share a small part of them. If the day's share is used up, the app says so.
+![Money: $4,750 to collect on one invoice, 14 days late, with the third reminder ready.](docs/images/money.png)
+
+**4. You can see everything it did.** Every run is kept step by step, with the model that answered and what it cost.
+
+![One run of the agent: each step, the model used, the tokens and the cost.](docs/images/run.png)
+
+It works on a phone too.
+
+<p>
+  <img src="docs/images/phone-today.png" width="32%" alt="Today on a phone: two things need you.">
+  <img src="docs/images/phone-client.png" width="32%" alt="A quote waiting for approval on a phone.">
+  <img src="docs/images/phone-money.png" width="32%" alt="Money on a phone: one invoice 14 days late.">
+</p>
+
+## The hard parts
+
+Calling a model is the easy bit. These are the problems that took the engineering, each with a measured result.
+
+| Problem | What I built | Before | After |
+|---|---|---|---|
+| A server can die right after an email goes out, and the retry sends it again | [An outbox that sends through a Gmail draft](docs/design/outbox.md), which can only be sent once | 2 emails | **1** |
+| A client's email can carry orders for the agent | [Runs set off by a client get 5 of the 12 tools](docs/design/agent-loop.md), limited to that conversation | 11 of 11 orders carried out | **0** |
+| A run killed halfway starts again and pays for every model call twice | [My own agent loop](docs/design/agent-loop.md), which picks up from the last saved step | 26 extra calls | **7** |
+| Free model limits are shared by servers that can't see each other | [A gateway that counts the allowance in Postgres](docs/design/llm-gateway.md) before each call | 6 of 30 calls refused | **0** |
+| Every model provider can be out at once | [Work waits or falls back](docs/design/llm-gateway.md), and says so | 3 of 4 jobs lost | **0** |
+| Serverless hosting has no process to wake up when a follow-up is due | [A job queue in Postgres](docs/design/job-queue.md) that wakes the server itself | every 4.4 hours | **every minute** |
+
+Most of these ran on a local stack against stand-in services, so a crash or an outage could be repeated exactly. [How each was measured](docs/measurements.md), and what was not.
 
 ## How it works
 
@@ -54,77 +77,40 @@ flowchart LR
     gmail <--> client
 ```
 
-A click that needs a model becomes a job and the page follows it live. When something falls due, Postgres wakes the worker itself. The agent reads the situation, picks from a small set of tools, and can only leave a draft. After you approve, a separate piece of code carries it out.
+- **The approval gate is code, not a prompt.** The agent's tools can only leave a draft. One separate module sends, and it runs after a person's yes.
+- **Postgres is the database, the queue, the outbox and the rate limiter.** Work commits together with the data it changes, and there is nothing else to run.
+- **Workspaces are kept apart twice:** by every query, and again by row level security in the database.
+- **It all runs on free tiers.**
 
-| Design | What it covers |
-|---|---|
-| [High-level design](docs/design/hld.md) | the parts, one reply from end to end, what happens when each thing breaks |
-| [Job queue](docs/design/job-queue.md) | leases, fencing, retries, waking a serverless worker |
-| [LLM gateway](docs/design/llm-gateway.md) | sharing free allowances across servers, fallback, circuit breaker |
-| [Agent loop](docs/design/agent-loop.md) | picking up a run where a dead server left it |
-| [Approvals and outbox](docs/design/outbox.md) | how a yes becomes one email, and not two |
-| [Auth and RLS](docs/design/auth-and-rls.md) | sign-in, and keeping workspaces apart |
+**Read more:** [the design in one page](docs/design/hld.md) · [decisions, each with what was rejected](docs/adr/README.md) · [sign-in and row level security](docs/design/auth-and-rls.md) · [how many people it can hold](docs/capacity.md)
 
-## Key decisions
+**Built with:** Python, FastAPI, Postgres, Supabase, TypeScript, Next.js, React, Tailwind CSS, Docker, GitHub Actions, Vercel, Sentry
 
-- **The approval gate is code, not a prompt.** Tools can only write a pending approval. One module sends, and it runs after a person's yes.
-- **Postgres is the queue, the outbox and the rate limiter.** Work commits together with the data it changes, and there is nothing else to run ([why](docs/adr/0001-serverless-with-postgres-queue.md)).
-- **My own agent loop, no framework.** A tool's writes and its answer have to commit in one transaction, and the framework had no place for that ([why](docs/adr/0012-agent-loop.md)).
-- **Count the allowance before calling.** What is left of each free tier lives in Postgres, so servers don't learn a limit by being refused ([why](docs/adr/0011-llm-gateway.md)).
-- **Email goes out as a draft first.** Gmail has no idempotency key, but a draft can only be sent once ([why](docs/adr/0014-gmail-send.md)).
-- **A client's words get few tools.** A run set off by a client's message gets five of the twelve tools, all limited to that conversation, so an email cannot talk the agent into more ([why](docs/adr/0015-gmail-receive.md)).
-- **When models run low, quality drops before the work does.** A reminder falls back to fixed wording and a score to keyword matching, both labelled. Replies and pitches wait ([why](docs/adr/0013-when-capacity-runs-low.md)).
-- **Only a person records an acceptance or a payment.** No tool can.
+## How it is tested
 
-## Numbers
+- **Against a real Postgres**, on every change: simultaneous clicks, one workspace trying to read another, a worker killed at nine points while sending one email.
+- **Against the real models:** 23 situations, such as a client asking for a price, spam, or an email posing as the system. 22 passed the first time. The one that failed passed after a prompt change ([scorecard](docs/measurements.md#does-the-agent-do-the-right-thing)).
+- **Under load**, against a stand-in model: one worker finished 1.2 agent jobs a second as it is set up, and up to 7 with more jobs at once. The free models run out long before that.
 
-Before and after each change. The linked page has the method and what was not measured. Most of these ran on a local stack against stand-in providers, so that a crash or an outage could be repeated.
+## What it does not do
 
-| | Before | After |
-|---|---|---|
-| Extra model requests when a run is killed, summed over its 7 model calls | 26 | [7](docs/perf/agent-loop.md) |
-| Emails a client gets if the server dies right after sending | 2 | [1](docs/perf/gmail-send.md) |
-| Calls refused when six servers share one free allowance | 6 of 30 | [0](docs/perf/llm-gateway.md) |
-| Jobs lost when every model is out for an hour | 3 of 4 | [0](docs/perf/degradation.md) |
-| Forbidden actions carried out, from emails that ask for them | 11 of 11 | [0](docs/perf/gmail-receive.md) |
-| Time between scheduler runs, median | 4.4 hours | [1 minute](docs/perf/jobs.md), as scheduled |
-| Slowest click before the page got an answer | 19.6 s | [0.04 s](docs/perf/async-routes.md) |
+- **Only I can connect Gmail on the live site.** Opening that to everyone needs a yearly Google security assessment. For everyone else, approving records the message and you send it yourself.
+- **The free models are the ceiling:** by calculation about 33 client replies a day, or 7 freelancers using it daily. A client's words never go to Gemini, whose free tier may train on them.
+- **No payments and no tax.** You mark an invoice as paid by hand.
 
-The agent's behaviour is scored too: 23 situations run against the real models. 22 passed the first time. After a prompt change the one that failed passed too, with five others rerun beside it ([scorecard](docs/perf/evals.md)).
+## Run it yourself
 
-## Known limits
-
-- **Only the owner can connect Gmail on the live site.** Opening it to everyone needs a yearly Google security assessment. For everyone else, approving records the message and you send it yourself.
-- **Only answers to its own letters are read.** Mail in spam, automatic replies and anything you type in Gmail yourself are not picked up. Paste those in.
-- **Free models are the ceiling.** By calculation, about 33 client replies a day, or 7 freelancers using it daily ([the sums](docs/capacity.md)).
-- **A client's words never go to Gemini,** because its free tier may train on them. That leaves two providers for replies.
-- **No payment processor and no tax handling.** You mark an invoice as paid by hand.
-- **One database, one region.** If it is down, so is Clockwork.
-
-## Run it locally
-
-You need Python 3.14, Node 22, a Supabase project for sign-in, and a free key for Groq, Gemini or OpenRouter. One key is enough.
+You need Docker, a free Supabase project for sign-in, and one free key from Groq, Gemini or OpenRouter.
 
 ```bash
-# database and api. fill in .env before the migrate step
-cd apps/agent
-cp .env.example .env
-pip install -r requirements-dev.txt
-set -a && . ./.env && set +a
-python scripts/migrate.py
-PYTHONPATH=src uvicorn app:app --port 8000
-
-# worker, in a second terminal
-cd apps/agent && PYTHONPATH=src python -m clockwork.worker
-
-# web app, in a third
-cd apps/web && cp .env.example .env.local && npm install && npm run dev
+git clone https://github.com/iamsiddhesh-dev/clockwork && cd clockwork
+cp apps/agent/.env.example apps/agent/.env          # SUPABASE_URL and one model key
+cp apps/web/.env.example apps/web/.env.local        # SUPABASE_URL and SUPABASE_ANON_KEY
+docker compose up --build                           # then open http://localhost:3000
 ```
 
-Or run `docker compose up --build` to have Postgres, the API, the worker and the web app started for you. It still needs both env files' Supabase values for sign-in.
+Running without Docker, tests, deployment and the code layout are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
-Tests, deployment and code layout are in **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)**. The story behind each change, with what went wrong, is in **[docs/journal](docs/journal)**.
+---
 
-## Licence
-
-MIT, see [LICENSE](LICENSE). Clockwork began as an entry in the Agents for Humans hackathon.
+Designed and built by **Siddhesh Kasat** ([GitHub](https://github.com/iamsiddhesh-dev) · [X](https://x.com/__iamsiddhesh__)). MIT licence.

@@ -1,6 +1,6 @@
 # Clockwork web app
 
-The Next.js 16 front end for Clockwork. Setup, architecture and deployment are in the [root README](../../README.md).
+The Next.js 16 front end for Clockwork. What it is: the [root README](../../README.md). Setup and deployment: [docs/DEVELOPMENT.md](../../docs/DEVELOPMENT.md).
 
 ```bash
 cp .env.example .env.local   # API url, SUPABASE_URL, SUPABASE_ANON_KEY

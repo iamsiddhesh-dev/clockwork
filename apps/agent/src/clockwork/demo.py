@@ -195,7 +195,7 @@ THREADS: list[dict[str, Any]] = [
     },
 ]
 
-# Cached postings, so the Opportunities screen has something to show
+# Cached postings, so the Leads screen has something to show
 # without three job boards having to be up.
 OPPORTUNITIES: list[dict[str, Any]] = [
     {
@@ -262,7 +262,7 @@ OPPORTUNITIES: list[dict[str, Any]] = [
         "fit_rationale": "Reasonable stack overlap, but the posting is no longer open.",
         "fit_evidence": {"evidence": ["Postgres and Node overlap"], "concerns": []},
         "status": "scored",
-        # The one dead posting, so the Opportunities screen demonstrates
+        # The one dead posting, so the Leads screen demonstrates
         # the refusal rather than only claiming it happens.
         "link_status": "gone",
         "link_note": "the comment was deleted",

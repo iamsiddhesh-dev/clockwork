@@ -122,7 +122,7 @@ export function RunView({ run, ids }: { run: ActivityRow; ids: string[] }) {
             {triggerLabel(run.trigger_type)}
             {summary && (
               <>
-                , <When iso={run.started_at} now={summary.now} />
+                , <When iso={run.started_at} now={summary.now} inline />
               </>
             )}
           </p>

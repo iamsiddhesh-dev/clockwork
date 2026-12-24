@@ -3,7 +3,7 @@
 status: accepted · date: 2026-12-22
 
 ## context
-adr-0002 gave each role a list of free providers and moved to the next one on a 429. what it knew about limits lived in one process, so every serverless instance found each limit by hitting it, and an outage was found again by every single call. with six processes making 30 calls between them, a limited provider refused 6 and a failing one was tried 30 times (`docs/perf/llm-gateway.md`). litellm, which carried the calls, took about 13 s to import before the first one.
+each model role had a list of free providers, and a call moved to the next one on a 429. what it knew about limits lived in one process, so every serverless instance found each limit by hitting it, and an outage was found again by every single call. with six processes making 30 calls between them, a limited provider refused 6 and a failing one was tried 30 times (`docs/measurements.md`). litellm, which carried the calls, took about 13 s to import before the first one.
 
 ## the providers, probed 2026-12-22
 
@@ -37,5 +37,4 @@ groq's numbers come from its reply headers and its limits page; the rest from re
 - a bucket allows a burst and then refills, so where a provider counts a sliding minute it can still refuse now and then. that refusal pauses the model for everyone.
 - a caller that dies mid-call leaves its reservation spent. it comes back as the bucket refills.
 - the api runs these two functions as the table owner, because no workspace owns the numbers. the workspace role is granted nothing on them.
-- strands and litellm stay installed until the agent loop is replaced, which adr-0012 does.
-- when nothing has room, work still waits or fails as before. putting off less urgent work is not built.
+- what happens when nothing has room is adr-0013.
