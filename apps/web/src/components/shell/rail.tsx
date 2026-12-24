@@ -47,11 +47,7 @@ export function Rail({ onFind }: { onFind: () => void }) {
 
   return (
     <aside className="rail">
-      <Link
-        href="/today"
-        className="logo"
-        data-whole={summary !== null && summary.pending_approvals === 0}
-      >
+      <Link href="/today" className="logo">
         <Mark />
         Clockwork
       </Link>
