@@ -55,6 +55,7 @@ Open `http://localhost:3000` and sign in. A new sign-in goes to onboarding. Loca
 - Sign-in uses the hosted Supabase project even when the data is local: the API checks tokens against that project's public keys (`SUPABASE_URL` in `apps/agent/.env`).
 - The workspace id is the auth user's id. The session cookies are httpOnly; the browser gets a short-lived access token from `/auth/token`. See `docs/adr/0006-supabase-sign-in.md`.
 - **Delete this account** removes the workspace, every row belonging to it, and the sign-in. All tables cascade from the account row.
+- A demo workspace nobody has opened for 30 days is deleted by the worker's upkeep (`KEEP_IDLE_DEMO_DAYS`).
 
 
 #### Supabase Auth setup (dashboard, once per project)

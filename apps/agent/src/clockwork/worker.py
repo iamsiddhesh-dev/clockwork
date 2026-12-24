@@ -74,7 +74,7 @@ from .context import (
 )
 from .db import Conn, as_service, as_user, close_pool, connection, listen, transaction
 from .ledger import CACHE_DAYS
-from .repo import idempotency, jobs, llm_cache, ops, runs, steps
+from .repo import accounts, idempotency, jobs, llm_cache, ops, runs, steps
 from .repo import llm as llm_repo
 from .retry import TryLater, root_rate_limit_error, transient_error
 from .runs import record_step
@@ -104,6 +104,9 @@ MIN_SAMPLES = 5
 SAMPLE_RUNS = 100
 #: Succeeded jobs are deleted after this long. Dead ones stay until retried.
 KEEP_SUCCEEDED_DAYS = 14
+#: A demo workspace nobody has opened for this long is deleted (docs/adr/0028).
+#: The privacy page and the settings screen say the same number.
+KEEP_IDLE_DEMO_DAYS = 30
 #: Attempts a dead job gets when a person retries it.
 RETRY_ATTEMPTS = 3
 #: The channel db/017's trigger notifies.
@@ -402,6 +405,19 @@ def _count_expired(reaped: list[dict]) -> None:
             ops.tally(conn, name="job.lease_expired", label=job["kind"])
 
 
+def _forget_idle_demos() -> None:
+    """A block of its own, and a failure is only logged: every job waits for
+    the upkeep, and none of them depends on this."""
+    try:
+        with connection() as conn:
+            gone = accounts.forget_idle_demos(conn, days=KEEP_IDLE_DEMO_DAYS)
+    except psycopg.Error:
+        logger.exception("could not delete idle demo workspaces")
+        return
+    if gone:
+        logger.info("deleted %d idle demo workspaces", gone)
+
+
 def _upkeep() -> tuple[int, int, dict[str, float]]:
     """The cross-workspace part of a drain: reap, promote, forget, measure."""
     with as_service(), transaction() as conn:
@@ -417,6 +433,8 @@ def _upkeep() -> tuple[int, int, dict[str, float]]:
         llm_repo.forget_idle(conn, prefix=demo_limit.PREFIX)
         ops.forget_old(conn)
         measured = jobs.durations(conn, kinds=list(KINDS), last=SAMPLE_RUNS)
+    with as_service():
+        _forget_idle_demos()
     for job in reaped:
         logger.warning("job %s (%s): lease ran out, now %s", job["id"], job["kind"], job["status"])
     expected = {kind: m["p95"] for kind, m in measured.items() if m["n"] >= MIN_SAMPLES}

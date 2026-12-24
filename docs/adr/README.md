@@ -29,6 +29,7 @@ each page says what forced the decision, what was chosen, what was rejected and 
 
 ## who gets in, and what a stranger can reach
 - [0006](0006-supabase-sign-in.md): sign in with supabase auth, verify tokens in the api
+- [0028](0028-idle-demos.md): a demo nobody opens for 30 days is deleted
 - [0007](0007-row-level-security.md): row level security on the api's own queries
 - [0015](0015-gmail-receive.md): reading a client's answer from gmail
 - [0016](0016-intake-protection.md): what stands between the public form and the agent

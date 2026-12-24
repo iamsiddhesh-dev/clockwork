@@ -66,6 +66,39 @@ def delete(conn: Conn, *, user_id: str) -> None:
     conn.execute("delete from auth.users where id = %s", [user_id])
 
 
+def forget_idle_demos(conn: Conn, *, days: int, batch: int = 20) -> int:
+    """Delete up to `batch` demo workspaces nobody has opened for `days`, with
+    everything in them and their sign-ins. Across workspaces: only the worker's
+    upkeep calls it. Returns how many went.
+
+    `anonymous` is as of the last visit, so the sign-in is asked too: one with
+    an email is somebody's, whatever the workspace still says. A workspace
+    being written to is passed over."""
+    row = conn.execute(
+        """
+        with idle as materialized (
+            select a.id from account a
+            where a.anonymous and a.last_seen_at < now() - make_interval(days => %s)
+              and not exists (
+                  select 1 from auth.users u
+                  where u.id = a.id and coalesce(to_jsonb(u)->>'email', '') <> ''
+              )
+            order by a.last_seen_at
+            limit %s
+            for update skip locked
+        ), gone as (
+            delete from account a using idle where a.id = idle.id returning a.id
+        ), signed_out as (
+            delete from auth.users u using gone where u.id = gone.id
+        )
+        select count(*) as n from gone
+        """,
+        [days, batch],
+    ).fetchone()
+    assert row is not None
+    return row["n"]
+
+
 def lock(conn: Conn, *, user_id: str) -> None:
     """Hold the workspace row until the transaction ends, so a second caller
     doing the same thing waits and then sees it done. `no key` so that rows
