@@ -4,7 +4,6 @@ import localFont from "next/font/local";
 import { AppShell } from "@/components/shell/app-shell";
 import { BEFORE_PAINT } from "@/components/shell/look";
 import "./globals.css";
-import "./legacy.css";
 
 const geist = Geist({ variable: "--font-geist", subsets: ["latin"] });
 
@@ -39,11 +38,11 @@ const geistSerifRest = localFont({
   ],
 });
 
-// Only on screens that are not redrawn yet, so never worth waiting for.
+// Only for code inside a message, so never worth waiting for.
 const geistMono = Geist_Mono({
   variable: "--font-geist-mono",
   subsets: ["latin"],
-  weight: ["400", "500"],
+  weight: ["400"],
   preload: false,
 });
 

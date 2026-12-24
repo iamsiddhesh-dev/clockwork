@@ -37,8 +37,8 @@ ROOT = Path(__file__).resolve().parents[4]
 WEB = ROOT / "apps" / "web"
 LIGHTHOUSE = "lighthouse@12"
 PAGES = [
-    "/onboarding", "/today", "/today/{letter}", "/opportunities", "/approvals", "/threads",
-    "/threads/{thread}", "/money", "/runs", "/workflows", "/settings",
+    "/onboarding", "/today", "/today/{letter}", "/approvals", "/clients", "/clients/{thread}",
+    "/leads", "/money", "/activity", "/settings", "/intake/{account}",
 ]
 #: Publishes what the browser and the web server have to reach.
 PORTS = 'services:\n  api:\n    ports: ["8000:8000"]\n  fake:\n    ports: ["9000:9000"]\n'
@@ -142,20 +142,40 @@ def server_times(path: str, cookie: str, requests: int = 20) -> dict[str, float]
     }
 
 
+#: A run takes about 20 s. One that is still going after this has hung.
+LIGHTHOUSE_SECONDS = 150
+
+
+def attempt(command: list[str], log: Path) -> None:
+    """Run it, and take down everything it started if it hangs."""
+    with log.open("w") as said:
+        process = subprocess.Popen(command, stdout=said, stderr=subprocess.STDOUT)
+    try:
+        process.wait(LIGHTHOUSE_SECONDS)
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            # ending npx alone leaves node and Chrome running
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True)
+        process.kill()
+        process.wait()
+
+
 def lighthouse(path: str, headers: Path, out: Path) -> dict[str, float | None]:
     out.unlink(missing_ok=True)
     # on Windows it can fail to delete Chrome's temporary folder after writing
     # the report, so the report is what says whether it worked
-    done = subprocess.run(
-        [
-            shutil.which("npx"), "--no-install", LIGHTHOUSE, f"http://localhost:3000{path}",
-            "--only-categories=performance", "--output=json", f"--output-path={out}",
-            f"--extra-headers={headers}", "--chrome-flags=--headless=new", "--quiet",
-        ],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )
-    if not out.exists():
-        sys.exit(f"lighthouse on {path} failed:\n{done.stderr[-3000:]}")
+    command = [
+        shutil.which("npx"), "--no-install", LIGHTHOUSE, f"http://localhost:3000{path}",
+        "--only-categories=performance", "--output=json", f"--output-path={out}",
+        f"--extra-headers={headers}", "--chrome-flags=--headless=new", "--quiet",
+    ]
+    log = out.with_suffix(".log")
+    for _ in range(2):
+        attempt(command, log)
+        if out.exists():
+            break
+    else:
+        sys.exit(f"lighthouse on {path} failed:\n{log.read_text(errors='replace')[-3000:]}")
     report = json.loads(out.read_text(encoding="utf-8"))
     audits = report["audits"]
     if not report["finalDisplayedUrl"].endswith(path):
@@ -210,7 +230,7 @@ def main() -> None:
         for page in PAGES:
             if args.only and not any(part in page for part in args.only):
                 continue
-            path = page.format(thread=thread, letter=letter)
+            path = page.format(thread=thread, letter=letter, account=seeded["user_id"])
             # setting up is only shown to a workspace that has no profile
             cookie = session_cookie(empty if page == "/onboarding" else seeded)
             headers.write_text(json.dumps({"Cookie": cookie}))

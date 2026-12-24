@@ -1,6 +1,6 @@
 import { api } from "@/lib/api";
 import { requireToken } from "@/lib/account-server";
-import { ApiDown } from "@/components/ui";
+import { ApiDown } from "@/components/api-down";
 import { MoneyView } from "./money-view";
 
 export const dynamic = "force-dynamic";

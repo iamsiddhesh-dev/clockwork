@@ -6,6 +6,7 @@ import { useState } from "react";
 import { Mark } from "./logo";
 import { countOf, pageAt, PAGES, type NavPage } from "./nav";
 import { useShell } from "./shell-context";
+import { initials } from "@/lib/words";
 
 const ROW = 42;
 const APART = 20;
@@ -28,12 +29,6 @@ function Count({ page }: { page: NavPage }) {
       {n > 99 ? "99+" : n}
     </span>
   );
-}
-
-function initials(name: string | null | undefined): string {
-  const words = (name ?? "").trim().split(/\s+/).filter(Boolean);
-  if (!words.length) return "";
-  return (words[0][0] + (words.length > 1 ? words.at(-1)![0] : "")).toUpperCase();
 }
 
 const MAILBOX = {

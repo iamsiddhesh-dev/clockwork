@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { api, ApiError } from "@/lib/api";
 import { requireToken } from "@/lib/account-server";
-import { ApiDown } from "@/components/ui";
+import { ApiDown } from "@/components/api-down";
 import { PAGE_SIZE } from "@/lib/paging";
 import { LeadView } from "./lead-view";
 

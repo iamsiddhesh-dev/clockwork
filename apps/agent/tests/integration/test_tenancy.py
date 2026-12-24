@@ -87,6 +87,8 @@ OWN_WRITES = {
     ("DELETE", "/accounts/me"),
     ("POST", "/profile/import"),
     ("PUT", "/profile"),
+    # test_profile.py writes as B and reads A's back.
+    ("PATCH", "/profile"),
     ("POST", "/opportunities/sync"),
     ("POST", "/opportunities/score"),
     ("POST", "/opportunities/verify"),

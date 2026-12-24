@@ -1,122 +1,80 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { api, type Profile, type Accepted, type LinkCheckReport, type ScoreReport, type SyncReport } from "@/lib/api";
-import { followResult } from "@/lib/follow-run";
+import { Box } from "@/components/box";
+import { Door } from "@/components/door/door";
 import { accessToken } from "@/lib/account";
-import { Mark } from "@/components/shell/logo";
 import {
-  EMPTY_PROFILE,
-  ProfileFields,
-  STEPS,
-  readLinks,
-  stepErrors,
-  usablePortfolio,
-  type ProfileDraft,
-  type StepKey,
-} from "@/app/profile/profile-form";
+  api,
+  type Accepted,
+  type LinkCheckReport,
+  type Profile,
+  type ScoreReport,
+  type SyncReport,
+} from "@/lib/api";
+import { followResult } from "@/lib/follow-run";
+import { merged, problem, profileOf, readLinks, valuesOf, type Field, type Values } from "@/lib/profile";
 import { guessTimeZone } from "@/lib/reference";
 import { saveSetupProblems } from "@/lib/setup-problems";
 
-type Stage = "form" | "working" | "error";
+type Step = { title: string; about: string; fields: Field[]; wide: Field[] };
 
-/** One heading per step. No paragraph underneath unless it says
- *  something the heading doesn't — most don't. */
-const HEADINGS: Record<StepKey, { title: string; note?: string }> = {
-  you: { title: "Who are you?" },
-  work: {
+const STEPS: Step[] = [
+  {
+    title: "Who are you?",
+    about: "This is how letters are signed.",
+    fields: ["name", "title"],
+    wide: ["name", "title"],
+  },
+  {
     title: "What do you do?",
-    note: "This is what leads get scored against.",
+    about: "Leads are scored against this, and quotes priced from it.",
+    fields: ["skills", "currency", "hourly", "availability_hours", "min_project_budget", "years_experience"],
+    wide: ["skills"],
   },
-  proof: {
-    title: "Where's your work?",
-    note: "Clockwork reads these to judge which leads fit you.",
+  {
+    title: "Where’s your work?",
+    about: "Read once, to judge which leads fit you. One link is enough.",
+    fields: ["github", "website"],
+    wide: ["github", "website"],
   },
+];
+
+const PLACEHOLDERS: Partial<Record<Field, string>> = {
+  name: "Maya Okonkwo",
+  title: "Backend engineer, payments and billing",
+  skills: "Python, PostgreSQL, Stripe",
+  hourly: "95",
+  github: "github.com/you",
+  website: "yoursite.dev",
 };
 
-/**
- * Setting up, as the steps it really is.
- *
- * This used to be one long request behind a bar frozen at a third, with no
- * way to tell whether anything was happening -- the part of onboarding
- * where people close the tab. Each phase is now its own call, the bar
- * moves as each one really finishes, and `until` is how far along the bar
- * sits once that phase is done.
- */
 const PHASES = [
-  { key: "save", label: "Saving your profile", until: 5, expectMs: 2_000 },
-  { key: "read", label: "Reading your GitHub and portfolio", until: 20, expectMs: 12_000 },
-  { key: "find", label: "Finding leads on three job boards", until: 34, expectMs: 10_000 },
-  { key: "check", label: "Checking each posting is still open", until: 50, expectMs: 14_000 },
-  { key: "score", label: "Scoring leads against your work", until: 100, expectMs: 55_000 },
-] as const;
+  "Saving your profile",
+  "Reading your GitHub and portfolio",
+  "Finding leads on three job boards",
+  "Checking each posting is still open",
+  "Scoring leads against your work",
+];
 
-/** Leads scored during setup. Each score is a model call on a shared
- *  per-minute token budget, so setup scores a first batch and the Score
- *  fit button does the rest -- ten here meant a minute of waiting at the
- *  end and, before the budget fix, most of them failing. */
+/** Leads scored during setup. Each score is a model call on a shared budget, so
+ *  setup scores a first batch and the Leads page does the rest. */
 const SETUP_SCORE_BATCH = 6;
 /** The longest one stage of setup is waited for before moving on. */
 const SETUP_WAIT_MS = 180_000;
 
-type PhaseKey = (typeof PHASES)[number]["key"];
+/** What a finished stage found, and whether it did what it set out to. */
+type Outcome = { said: string; ok: boolean };
 
-export function OnboardingFlow({ initial }: { initial: Profile | null }) {
+export function OnboardingFlow({ initial, email }: { initial: Profile | null; email: string | null }) {
   const router = useRouter();
-
-  const [stage, setStage] = useState<Stage>("form");
-  const [stepIndex, setStepIndex] = useState(0);
-  const [form, setForm] = useState<ProfileDraft>(() => ({
-    ...EMPTY_PROFILE,
-    ...(initial ?? {}),
-  }));
-
-  // The browser's zone is only knowable in the browser. Seeding it in
-  // the initial state made the server render "UTC" into an input the
-  // client then rendered as "Asia/Calcutta", which is the hydration
-  // mismatch this effect exists to fix. The rule below is right about
-  // the general case and wrong about this one: one extra render at
-  // mount is the price of the markup agreeing with itself.
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setForm((f) => (f.timezone ? f : { ...f, timezone: guessTimeZone() }));
-  }, []);
-  const [touched, setTouched] = useState(false);
+  const [values, setValues] = useState<Values>(() => valuesOf(initial));
+  const [wrong, setWrong] = useState<Partial<Record<Field, string>>>({});
+  const [step, setStep] = useState(0);
+  const [outcomes, setOutcomes] = useState<Outcome[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // The email typed here already belongs to another workspace.
-  const [phase, setPhase] = useState<PhaseKey>("save");
-  const [progress, setProgress] = useState(0);
-
-  const errors = useMemo(() => stepErrors(form), [form]);
-  const step = STEPS[stepIndex];
-  const stepError = errors[step.key];
-  const isLast = stepIndex === STEPS.length - 1;
-
-  // While a phase runs, the bar eases toward (but never reaches) where
-  // that phase ends, so it is visibly moving without claiming progress
-  // that hasn't happened. Finishing the phase is what takes it the rest
-  // of the way.
-  //
-  // Paced by how long the phase usually takes. A fixed rate reached each
-  // phase's ceiling in a few seconds and then sat there, so a slow phase --
-  // scoring takes most of a minute -- showed a bar frozen at 98%, which is
-  // exactly what reads as "stuck". Easing over the expected duration keeps
-  // it visibly creeping for as long as the work really runs.
-  const target = useRef({ until: 0, expectMs: 1 });
-  useEffect(() => {
-    if (stage !== "working") return;
-    const TICK_MS = 120;
-    const id = window.setInterval(() => {
-      setProgress((p) => {
-        const ceiling = target.current.until - 1;
-        if (p >= ceiling) return p;
-        const rate = TICK_MS / (target.current.expectMs * 0.6);
-        return p + Math.max(0.01, (ceiling - p) * rate);
-      });
-    }, TICK_MS);
-    return () => window.clearInterval(id);
-  }, [stage]);
+  const { title, about, fields, wide } = STEPS[step];
 
   // Stops following if the page is left. The work goes on without it.
   const leaving = useRef<AbortController | null>(null);
@@ -126,77 +84,88 @@ export function OnboardingFlow({ initial }: { initial: Profile | null }) {
     return () => controller.abort();
   }, []);
 
-  const begin = (key: PhaseKey) => {
-    setPhase(key);
-    const next = PHASES.find((p) => p.key === key)!;
-    target.current = { until: next.until, expectMs: next.expectMs };
-  };
-  const finish = (key: PhaseKey) => {
-    const until = PHASES.find((p) => p.key === key)!.until;
-    setProgress((p) => Math.max(p, until));
-  };
+  function set(field: Field, value: string) {
+    setValues((now) => ({ ...now, [field]: value }));
+    setWrong((all) => ({ ...all, [field]: undefined }));
+  }
 
-  async function next() {
-    if (stepError) {
-      setTouched(true);
-      return;
-    }
-    setTouched(false);
-    if (!isLast) {
-      setStepIndex((i) => i + 1);
-      return;
-    }
+  function next(event: React.FormEvent) {
+    event.preventDefault();
+    const found = Object.fromEntries(fields.map((field) => [field, problem(field, values) ?? undefined]));
+    setWrong(found);
+    if (Object.values(found).some(Boolean)) return;
+    if (step < STEPS.length - 1) setStep(step + 1);
+    else void run();
+  }
 
-    setStage("working");
+  async function run() {
     setError(null);
-    setProgress(0);
+    setOutcomes([]);
     const signal = leaving.current?.signal;
-
     const problems: string[] = [];
+    const done = (said: string, ok = true) => setOutcomes((all) => [...(all ?? []), { said, ok }]);
+    // Not asked for here: the address they signed in with and this browser's
+    // zone. Both can be changed in Settings.
+    const filled: Values = {
+      ...values,
+      email: values.email || email || "",
+      timezone: values.timezone || guessTimeZone(),
+    };
+    const profile = profileOf(filled, initial);
 
-    // 1. The profile, first and on its own. Everything after this can fail
-    //    without losing what the person just typed.
+    // The profile first and on its own: everything after this can fail without
+    // losing what was just typed.
     let account: string;
     try {
-      begin("save");
       account = await accessToken();
-      await api.saveProfile(account, { ...form, portfolio: usablePortfolio(form) });
-      finish("save");
+      await api.saveProfile(account, profile);
+      done("");
     } catch (err) {
       setError((err as Error).message);
-      setStage("error");
+      setOutcomes(null);
       return;
     }
 
-    // 2. Their work. readLinks never throws -- an unreadable link must not
-    //    stop anyone finishing -- so a failure here only means less to score with.
-    begin("read");
-    const { form: enriched } = await readLinks(account, form, signal);
+    // Their work. An unreadable link must not stop anyone finishing.
+    const read = await readLinks(account, filled, signal);
     if (signal?.aborted) return;
-    setForm(enriched);
-    try {
-      await api.saveProfile(account, { ...enriched, portfolio: usablePortfolio(enriched) });
-    } catch {
-      problems.push("Couldn't save what was read from your links.");
+    if (read.read) {
+      const found = merged(
+        {
+          title: filled.title,
+          skills: filled.skills,
+          positioning: profile.positioning,
+          portfolio: profile.portfolio,
+        },
+        read.read,
+      );
+      try {
+        await api.saveProfile(
+          account,
+          profileOf(
+            { ...filled, title: found.title, skills: found.skills },
+            { ...profile, positioning: found.positioning, portfolio: found.portfolio },
+          ),
+        );
+        done(`${read.pages} ${read.pages === 1 ? "link" : "links"} read`);
+      } catch {
+        problems.push("Couldn't save what was read from your links.");
+        done("Not saved", false);
+      }
+    } else {
+      done("Not read", false);
     }
-    finish("read");
 
-    // 3–5. Leads. Each stage is best-effort: a board that's down or a
-    //      rate-limited scorer leaves the rest of the setup intact, and
-    //      Today says which part didn't finish.
-    /** Follow one stage's run. What it reported, or null with a line in
-     *  `problems` saying which part didn't finish. */
-    const follow = async <T,>(
+    // Leads. Each stage is best effort: a board that's down or a rate-limited
+    // scorer leaves the rest intact, and Today says which part didn't finish.
+    async function follow<T>(
       queue: () => Promise<Accepted>,
       failed: string,
       waiting: string,
-    ): Promise<T | null> => {
+    ): Promise<T | null> {
       try {
         const { run_id } = await queue();
-        const { run, result } = await followResult<T>(run_id, {
-          signal,
-          giveUpAfterMs: SETUP_WAIT_MS,
-        });
+        const { run, result } = await followResult<T>(run_id, { signal, giveUpAfterMs: SETUP_WAIT_MS });
         if (run.status === "running") problems.push(waiting);
         else if (!result) problems.push(failed);
         return result;
@@ -204,231 +173,114 @@ export function OnboardingFlow({ initial }: { initial: Profile | null }) {
         problems.push(failed);
         return null;
       }
-    };
+    }
 
-    begin("find");
-    await follow<SyncReport>(
+    const sync = await follow<SyncReport>(
       () => api.syncOpportunities(account),
-      "The job boards didn't answer. Try Fetch leads on Leads.",
+      "The job boards didn't answer. Try Look for more on Leads.",
       "Leads are still coming in. They'll show up on Leads.",
     );
-    finish("find");
+    const fetched = sync?.sources.reduce((total, source) => total + (source.fetched ?? 0), 0);
+    done(sync ? `${fetched} found` : "Not finished", Boolean(sync));
 
-    begin("check");
-    await follow<LinkCheckReport>(
+    const checked = await follow<LinkCheckReport>(
       () => api.verifyLinks(account, 30),
       "Link checking didn't finish.",
       "Links are still being checked.",
     );
-    finish("check");
+    done(checked ? `${checked.closed + checked.gone} closed` : "Not finished", Boolean(checked));
 
-    begin("score");
     const scoring = await follow<ScoreReport>(
       () => api.scoreOpportunities(account, SETUP_SCORE_BATCH),
-      "Scoring didn't finish. Try Score fit on Leads.",
+      "Scoring didn't finish. Try Look for more on Leads.",
       "Leads are still being scored. Scores will show up on Leads.",
     );
     if (scoring && scoring.failed > 0) {
-      problems.push(`${scoring.failed} lead${scoring.failed === 1 ? "" : "s"} couldn't be scored yet. Try Score fit on Leads.`);
+      problems.push(
+        `${scoring.failed} lead${scoring.failed === 1 ? "" : "s"} couldn't be scored yet. Try again on Leads.`,
+      );
     }
-    finish("score");
+    done(scoring ? `${scoring.scored} scored` : "Not finished", Boolean(scoring));
     if (signal?.aborted) return;
 
-    // Let 100% actually be seen before moving on.
-    await new Promise((resolve) => setTimeout(resolve, 450));
+    // Let the last line be seen before moving on.
+    await new Promise((resolve) => setTimeout(resolve, 500));
     saveSetupProblems(problems);
     router.push("/today");
     router.refresh();
   }
 
-  if (stage === "form") {
-    return (
-      <Frame intro>
-        <StepBar index={stepIndex} />
-
-        <div className="cw-label" style={{ marginTop: 22 }}>
-          Step {stepIndex + 1} of {STEPS.length}
-        </div>
-        <h1 className="cw-h1" style={{ marginTop: 10 }}>
-          {HEADINGS[step.key].title}
-        </h1>
-        {HEADINGS[step.key].note && (
-          <p style={{ margin: "10px 0 0", fontSize: 14, color: "var(--dim)" }}>
-            {HEADINGS[step.key].note}
-          </p>
-        )}
-
-        <div style={{ marginTop: 26 }}>
-          <ProfileFields
-            form={form}
-            setForm={setForm}
-            only={step.key}
-            variant="onboarding"
-          />
-        </div>
-
-        <div className="cw-row" style={{ marginTop: 28 }}>
-          {stepIndex > 0 && (
-            <button
-              className="cw-btn"
-              onClick={() => {
-                setTouched(false);
-                setStepIndex((i) => i - 1);
-              }}
-            >
-              Back
-            </button>
+  return (
+    <Door
+      wide
+      panel={{
+        lines: ["Three questions,", "then it starts", "looking."],
+        marks: ["You", "Your work", "Proof"],
+        at: Math.min(step, 2),
+      }}
+    >
+      {outcomes === null ? (
+        <>
+          <h1 className="title">{title}</h1>
+          <p>{about}</p>
+          {error && (
+            <p className="set-say bad" role="alert">
+              That didn&rsquo;t save. {error}
+            </p>
           )}
-          <button className="cw-btn cw-btn-primary" onClick={next}>
-            {isLast ? "Find me work" : "Continue"}
-          </button>
-          {touched && stepError && (
-            <span style={{ fontSize: 13, color: "var(--bad)", flex: "1 1 100%" }}>{stepError}</span>
-          )}
-        </div>
-
-      </Frame>
-    );
-  }
-
-  if (stage === "working") {
-    const current = PHASES.findIndex((p) => p.key === phase);
-    const percent = Math.min(100, Math.round(progress));
-    return (
-      <Frame>
-        <div className="cw-row" style={{ gap: 12 }}>
-          <span className="cw-label">Setting up</span>
-          <span className="cw-mono" style={{ marginLeft: "auto", fontSize: 12, color: "var(--dim)" }}>
-            {percent}%
-          </span>
-        </div>
-        <h1 className="cw-h1" style={{ marginTop: 10 }} aria-live="polite">
-          {percent >= 100 ? "All set." : `${PHASES[current].label}…`}
-        </h1>
-
-        <div
-          role="progressbar"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={percent}
-          style={{ marginTop: 22, height: 6, borderRadius: 6, background: "var(--rim)", overflow: "hidden" }}
-        >
-          <div
-            style={{
-              height: "100%",
-              width: `${percent}%`,
-              borderRadius: 6,
-              background: "var(--orange)",
-              transition: "width 240ms ease-out",
-            }}
-          />
-        </div>
-
-        <ol style={{ listStyle: "none", margin: "24px 0 0", padding: 0, display: "flex", flexDirection: "column", gap: 11 }}>
-          {PHASES.map((p, i) => {
-            const done = i < current || percent >= 100;
-            const active = i === current && percent < 100;
-            return (
-              <li key={p.key} className="cw-row" style={{ gap: 12, fontSize: 14 }}>
-                <span
-                  aria-hidden="true"
-                  style={{
-                    width: 18,
-                    height: 18,
-                    flex: "none",
-                    borderRadius: "50%",
-                    display: "grid",
-                    placeItems: "center",
-                    fontSize: 11,
-                    border: `1px solid ${done ? "var(--ok)" : active ? "var(--orange)" : "var(--rim2)"}`,
-                    color: done ? "var(--ok)" : "var(--orange)",
-                    background: done ? "rgba(78, 208, 138, 0.12)" : "transparent",
+          <form onSubmit={next} noValidate>
+            <div className="fields">
+              {fields.map((field) => (
+                <Box
+                  key={field}
+                  field={field}
+                  value={values[field]}
+                  currency={values.currency}
+                  wide={wide.includes(field)}
+                  optional={step === 1 ? undefined : false}
+                  placeholder={PLACEHOLDERS[field]}
+                  wrong={wrong[field]}
+                  onType={(value) => set(field, value)}
+                  autoFocus={field === fields[0]}
+                />
+              ))}
+            </div>
+            <div className="door-actions">
+              <button className="btn ink">{step < STEPS.length - 1 ? "Continue" : "Find my first leads"}</button>
+              {step > 0 && (
+                <button
+                  type="button"
+                  className="btn quiet"
+                  onClick={() => {
+                    setWrong({});
+                    setStep(step - 1);
                   }}
                 >
-                  {done ? "✓" : active ? <span className="cw-dot cw-dot-live" style={{ background: "var(--orange)" }} /> : ""}
-                </span>
-                <span style={{ color: done || active ? "var(--ink)" : "var(--quiet)", fontWeight: active ? 600 : 400 }}>
-                  {p.label}
-                </span>
-              </li>
-            );
-          })}
-        </ol>
-      </Frame>
-    );
-  }
-
-  return (
-    <Frame>
-      <div className="cw-label">Didn&rsquo;t save</div>
-      <h1 className="cw-h1" style={{ marginTop: 10 }}>
-        That didn&rsquo;t go through.
-      </h1>
-      <p style={{ margin: "10px 0 0", fontSize: 14, color: "var(--bad)" }}>{error}</p>
-      <div className="cw-row" style={{ marginTop: 24 }}>
-        <button className="cw-btn cw-btn-primary" onClick={() => setStage("form")}>
-          Back to the form
-        </button>
-      </div>
-    </Frame>
-  );
-}
-
-function StepBar({ index }: { index: number }) {
-  return (
-    <div className="cw-row" style={{ gap: 6 }}>
-      {STEPS.map((s, i) => (
-        <span
-          key={s.key}
-          title={s.label}
-          style={{
-            height: 3,
-            flex: 1,
-            borderRadius: 3,
-            background: i <= index ? "var(--orange)" : "var(--rim)",
-            transition: "background var(--t)",
-          }}
-        />
-      ))}
-    </div>
-  );
-}
-
-/** The mark over the first screen. `data-preload`, set before the first
- *  paint (NO_FLASH_SCRIPT), shows it and CSS lifts it. */
-function Intro() {
-  // Taken away afterwards, so coming back to this screen does not replay it.
-  useEffect(() => {
-    window.setTimeout(() => delete document.documentElement.dataset.preload, 1000);
-  }, []);
-
-  return (
-    <div className="cw-preloader" aria-hidden="true">
-      <div className="cw-preloader-lockup">
-        <Mark size={54} />
-        <span className="cw-preloader-word">Clockwork</span>
-      </div>
-    </div>
-  );
-}
-
-/**
- * Onboarding renders outside the app shell, so it brings its own — and
- * the brand sits at full size here rather than the 24px mark used in the
- * sidebar. This is the only screen where nobody knows what the product
- * is called yet, which is exactly where a wordmark earns its space.
- */
-function Frame({ children, intro }: { children: React.ReactNode; intro?: boolean }) {
-  return (
-    <>
-      {intro && <Intro />}
-      <div style={{ width: "100%", maxWidth: 640, margin: "0 auto", padding: "48px 0" }}>
-        <div className="cw-row" style={{ gap: 14, marginBottom: 34, justifyContent: "center" }}>
-          <Mark size={40} />
-          <span style={{ fontSize: 30, fontWeight: 600, letterSpacing: "-0.04em" }}>Clockwork</span>
-        </div>
-        <div className="cw-card" style={{ padding: "clamp(24px, 4vw, 38px)" }}>{children}</div>
-      </div>
-    </>
+                  Back
+                </button>
+              )}
+            </div>
+          </form>
+        </>
+      ) : (
+        <>
+          <h1 className="title">Finding your first leads</h1>
+          <p>About a minute and a half. Your profile is saved first.</p>
+          <ol className="door-lines" role="status">
+            {PHASES.map((phase, i) => {
+              const outcome = outcomes[i];
+              const mark = outcome ? (outcome.ok ? "done" : "bad") : i === outcomes.length ? "agent" : "next";
+              return (
+                <li className={mark === "next" ? "entry ahead" : "entry"} key={phase}>
+                  <i className={`mark ${mark}`} />
+                  <span className="entry-main">{phase}</span>
+                  <span className="entry-note">{outcome?.said}</span>
+                </li>
+              );
+            })}
+          </ol>
+        </>
+      )}
+    </Door>
   );
 }

@@ -73,7 +73,7 @@ export function FirstDay({
             what={
               start.mailbox_connected ? "Connected" : "Connect it, so letters go out from your address"
             }
-            href="/settings"
+            href="/settings#email"
           />
         )}
         <Line
@@ -81,7 +81,7 @@ export function FirstDay({
           mark="you"
           name="Intake link"
           what="Share it, and enquiries arrive here"
-          href="/settings"
+          href="/settings#intake"
         />
       </Lines>
     </>

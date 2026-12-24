@@ -12,9 +12,12 @@ type Hit = { key: string; href: string; title: string; about: string };
 
 const PLACES: Hit[] = [
   ...PAGES.map((page) => ({ key: page.href, href: page.href, title: page.label, about: "Page" })),
-  { key: "intake", href: "/settings", title: "Intake link", about: "Settings" },
-  { key: "gmail", href: "/settings", title: "Gmail", about: "Settings" },
-  { key: "look", href: "/settings", title: "Light or dark", about: "Settings" },
+  { key: "profile", href: "/settings#profile", title: "Profile", about: "Settings" },
+  { key: "intake", href: "/settings#intake", title: "Intake link", about: "Settings" },
+  { key: "email", href: "/settings#email", title: "Email and Gmail", about: "Settings" },
+  { key: "stops", href: "/settings#stops", title: "Don’t email", about: "Settings" },
+  { key: "look", href: "/settings#look", title: "Light or dark", about: "Settings" },
+  { key: "account", href: "/settings#account", title: "Account", about: "Settings" },
 ];
 
 const KINDS: Record<SearchHit["kind"], string> = {

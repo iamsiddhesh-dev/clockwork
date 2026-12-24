@@ -172,6 +172,10 @@ export type EvidenceItem = {
   url: string | null;
 };
 
+export type ProfilePatch = Partial<
+  Omit<Profile, "id" | "user_id" | "links"> & { links: { github?: string; website?: string } }
+>;
+
 export type Profile = {
   id?: string;
   user_id?: string;
@@ -914,8 +918,9 @@ export const api = {
   /** Who is not to get email. */
   listSuppressions: (token: string) =>
     apiFetch<Suppression[]>(`/suppressions`, token, { cache: "no-store" }),
-  addSuppression: (token: string, email: string) =>
-    write<{ email: string }>(`/suppressions`, token, "POST", { email }),
+  /** `reason` is for putting one back as it was. */
+  addSuppression: (token: string, email: string, reason: Suppression["reason"] = "manual") =>
+    write<{ email: string }>(`/suppressions`, token, "POST", { email, reason }),
   removeSuppression: (token: string, id: string) =>
     write<{ removed: boolean }>(`/suppressions/${id}`, token, "DELETE"),
 
@@ -1000,6 +1005,9 @@ export const api = {
     apiFetch<Profile | null>(`/profile`, token, { cache: "no-store" }),
   saveProfile: (token: string, profile: Omit<Profile, "id" | "user_id">) =>
     write<Profile>(`/profile`, token, "PUT", profile),
+  /** Save only these. Inside `rates` and `links` a key not sent is kept. */
+  patchProfile: (token: string, patch: ProfilePatch) =>
+    write<Profile>(`/profile`, token, "PATCH", patch),
 
   getRun: (token: string, id: string) =>
     apiFetch<AgentRun>(`/runs/${id}`, token, { cache: "no-store" }),

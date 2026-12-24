@@ -48,7 +48,7 @@ function needLine(need: Need, now: string) {
         mark: "bad" as LineMark,
         name: "Gmail",
         what: "Stopped working. Connect it again",
-        href: "/settings",
+        href: "/settings#email",
       };
     case "gave_up":
       return {

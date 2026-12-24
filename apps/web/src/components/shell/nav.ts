@@ -13,8 +13,6 @@ export type NavPage = {
   key: PageKey;
   href: string;
   label: string;
-  /** Other addresses that belong to this page. */
-  also?: string[];
   /** A little space above it. */
   apart?: boolean;
 };
@@ -25,8 +23,8 @@ export const PAGES: NavPage[] = [
   { key: "clients", href: "/clients", label: "Clients" },
   { key: "leads", href: "/leads", label: "Leads" },
   { key: "money", href: "/money", label: "Money" },
-  { key: "activity", href: "/activity", label: "Activity", also: ["/ops"], apart: true },
-  { key: "settings", href: "/settings", label: "Settings", also: ["/profile"] },
+  { key: "activity", href: "/activity", label: "Activity", apart: true },
+  { key: "settings", href: "/settings", label: "Settings" },
 ];
 
 function under(pathname: string, href: string): boolean {
@@ -35,17 +33,7 @@ function under(pathname: string, href: string): boolean {
 
 /** The page an address belongs to: one client is still Clients. */
 export function pageAt(pathname: string): NavPage | null {
-  return (
-    PAGES.find((page) => [page.href, ...(page.also ?? [])].some((href) => under(pathname, href))) ??
-    null
-  );
-}
-
-/** Pages drawn in the new look. The others bring their own parts. */
-export function redrawn(pathname: string): boolean {
-  return ["/today", "/approvals", "/clients", "/leads", "/money", "/activity"].some((href) =>
-    under(pathname, href),
-  );
+  return PAGES.find((page) => under(pathname, page.href)) ?? null;
 }
 
 /** What is waiting on a page. Only letters to approve are the

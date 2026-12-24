@@ -1,398 +1,148 @@
 "use client";
 
-import { useActionState, useState, useSyncExternalStore } from "react";
-import { api, type AccountRecord, type Profile } from "@/lib/api";
-import { accessToken, forgetToken } from "@/lib/account";
-import { keepWorkspace, signOut } from "@/lib/session-actions";
-import { ProfileForm } from "@/app/profile/profile-form";
-import { Card, SectionHead } from "@/components/ui";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useLook } from "@/components/shell/shell-context";
+import type { Look } from "@/components/shell/look";
+import { Title } from "@/components/title";
+import type { AccountRecord, MailboxState, Profile, Suppression } from "@/lib/api";
+import { AccountSection } from "./account-section";
+import { EmailSection } from "./email-section";
+import { ProfileSections } from "./profile-sections";
+import { Entry, Section } from "./section";
+import { StopsSection } from "./stops-section";
 
-/** The page origin does not change without a navigation, so there is
- *  genuinely nothing to subscribe to. */
+/** The page origin does not change without a navigation, so there is nothing
+ *  to subscribe to. */
 const subscribeNever = () => () => {};
 const readOrigin = () => window.location.origin;
 const readNothing = () => "";
 
-function Row({
-  title,
-  blurb,
-  children,
-}: {
-  title: string;
-  /** Only when it says something the title doesn't. */
-  blurb?: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 20,
-        padding: "18px 0",
-        borderTop: "1px solid var(--rim)",
-      }}
-    >
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontSize: 14, fontWeight: 600 }}>{title}</div>
-        {blurb && (
-          <p style={{ margin: "4px 0 0", fontSize: 13, lineHeight: 1.5, color: "var(--dim)" }}>
-            {blurb}
-          </p>
-        )}
-      </div>
-      <div style={{ flex: "none" }}>{children}</div>
-    </div>
-  );
-}
-
-function Toggle({
-  on,
-  onClick,
-  locked,
-  label,
-}: {
-  on: boolean;
-  onClick?: () => void;
-  locked?: boolean;
-  label: string;
-}) {
-  return (
-    <button
-      onClick={locked ? undefined : onClick}
-      disabled={locked}
-      role="switch"
-      aria-checked={on}
-      aria-label={label}
-      title={locked ? "Enforced in code — not switchable" : undefined}
-      style={{
-        width: 42,
-        height: 24,
-        borderRadius: 999,
-        border: `1px solid ${on ? "var(--orange-bd)" : "var(--rim2)"}`,
-        background: on ? "var(--orange-bg)" : "transparent",
-        cursor: locked ? "default" : "pointer",
-        padding: "0 2px",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: on ? "flex-end" : "flex-start",
-        transition: "background var(--t)",
-        opacity: locked ? 0.75 : 1,
-      }}
-    >
-      <span
-        style={{
-          width: 18,
-          height: 18,
-          borderRadius: "50%",
-          background: on ? "var(--orange)" : "var(--quiet)",
-          display: "block",
-        }}
-      />
-    </button>
-  );
-}
-
 export function SettingsView({
   profile,
   account,
+  mailbox,
+  people,
   dailyCapUsd,
-  children,
+  outcome,
 }: {
   profile: Profile | null;
-  /** Null when the API could not be reached -- not the same as having no
-   *  account, so the card says so rather than showing blanks. */
+  /** These three are null when the API could not be reached, which is not the
+   *  same as having nothing, so each says so. */
   account: AccountRecord | null;
+  mailbox: MailboxState | null;
+  people: Suppression[] | null;
   dailyCapUsd: number;
-  /** More cards, between the intake link and the account. */
-  children?: React.ReactNode;
+  outcome?: string;
 }) {
-  const [look, setLook] = useLook();
-  const [copied, setCopied] = useState(false);
-
-  // Built on the client so it carries whatever origin the app is
-  // actually being served from -- a hard-coded localhost would be wrong
-  // the moment this is deployed, and wrong in exactly the way nobody
-  // notices until a client clicks it. The server has no origin to offer,
-  // so it says so with an empty snapshot rather than rendering a link
-  // that is wrong for one frame.
-  //
-  // The workspace id comes from the account the page already fetched.
-  const origin = useSyncExternalStore(subscribeNever, readOrigin, readNothing);
-  const intakeUrl = origin && account?.id ? `${origin}/intake/${account.id}` : null;
+  // A link to one part arrives while the skeleton is still up, which has no
+  // such part to scroll to.
+  useEffect(() => {
+    document.getElementById(window.location.hash.slice(1))?.scrollIntoView();
+  }, []);
 
   return (
     <>
-      <Card pad={26} style={{ maxWidth: 760 }}>
-        <SectionHead title="Profile" />
-        <div style={{ height: 18 }} />
-        <ProfileForm initial={profile} submitLabel="Save changes" />
-      </Card>
-
-      <Card pad={26} style={{ maxWidth: 760 }}>
-        <SectionHead title="Operation" />
-        <div style={{ marginTop: 18, display: "flex", flexDirection: "column" }}>
-          <Row
-            title="Approve before sending"
-            blurb="Always on — nothing is sent without you."
-          >
-            <Toggle on locked label="Approve before sending (enforced in code)" />
-          </Row>
-
-          <Row
-            title="Daily spend cap"
-            blurb="Past this, it switches to a cheaper model."
-          >
-            <span className="cw-mono" style={{ fontSize: 14, fontWeight: 500 }}>
-              ${dailyCapUsd.toFixed(2)}
-            </span>
-          </Row>
-
-          <Row
-            title="Wake schedule"
-          >
-            <span className="cw-mono" style={{ fontSize: 14, fontWeight: 500 }}>
-              every 5 min
-            </span>
-          </Row>
-
-          <Row title="Dark">
-            <Toggle
-              on={look === "dark"}
-              onClick={() => setLook(look === "dark" ? "light" : "dark")}
-              label="Dark"
-            />
-          </Row>
+      <header className="head">
+        <div>
+          <Title>Settings</Title>
+          <p className="say">Changes save by themselves.</p>
         </div>
-      </Card>
+      </header>
 
-      <Card pad={26} style={{ maxWidth: 760 }}>
-        <SectionHead title="Your intake link" />
-        <p
-          style={{
-            margin: "8px 0 0",
-            fontSize: 13.5,
-            lineHeight: 1.6,
-            color: "var(--dim)",
-            maxWidth: "62ch",
-          }}
-        >
-          Share it with clients. Every enquiry gets a drafted reply for you to approve.
-        </p>
-        <div className="cw-row" style={{ marginTop: 16, gap: 10 }}>
-          <code
-            className="cw-mono cw-scroll-x"
-            style={{
-              flex: "1 1 340px",
-              minWidth: 0,
-              border: "1px solid var(--rim)",
-              borderRadius: "var(--r-ctl)",
-              padding: "10px 13px",
-              fontSize: 12,
-              whiteSpace: "nowrap",
-              color: "var(--sub)",
-            }}
-          >
-            {intakeUrl ?? "—"}
-          </code>
-          <button
-            className="cw-btn"
-            disabled={!intakeUrl}
-            onClick={() => {
-              if (!intakeUrl) return;
-              navigator.clipboard?.writeText(intakeUrl).then(
-                () => setCopied(true),
-                // Clipboard access is refused in some contexts; the URL
-                // is on screen and selectable either way.
-                () => setCopied(false),
-              );
-            }}
-          >
-            {copied ? "Copied" : "Copy"}
-          </button>
-          {intakeUrl && (
-            <a className="cw-btn" href={intakeUrl} target="_blank" rel="noopener noreferrer">
-              Open
-            </a>
-          )}
-        </div>
-        {!profile?.name && (
-          <p style={{ margin: "12px 0 0", fontSize: 12.5, color: "var(--warn)" }}>
-            Needs a name on your profile first.
-          </p>
-        )}
-      </Card>
+      <ProfileSections initial={profile} />
+      <IntakeSection account={account} named={Boolean(profile?.name)} />
+      <EmailSection state={mailbox} demo={account?.anonymous ?? false} outcome={outcome} />
+      <StopsSection people={people} />
 
-      {children}
+      <Section id="agent" title="The agent" about="It never sends without your yes. That can’t be turned off.">
+        <Entry mark="done" note="Always">
+          Asks before sending
+        </Entry>
+        <Entry mark="done" note="Every 5 minutes">
+          Looks for replies
+        </Entry>
+        <Entry mark="done" note={`$${dailyCapUsd.toFixed(2)} a day, then cheaper models`}>
+          Spends at most
+        </Entry>
+      </Section>
 
-      <AccountCard account={account} />
+      <LookSection />
+      <AccountSection account={account} />
     </>
   );
 }
 
-/**
- * Who this workspace belongs to, and the two ways out of it. Logging out
- * keeps everything for the next sign-in; deleting removes the workspace and
- * the sign-in with it, and nobody can undo it.
- */
-function AccountCard({ account }: { account: AccountRecord | null }) {
-  const [confirming, setConfirming] = useState(false);
-  const [typed, setTyped] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const demo = account?.anonymous ?? false;
-
-  async function logOut() {
-    forgetToken();
-    await signOut();
-  }
-
-  async function remove() {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.deleteAccount(await accessToken());
-      // Only after the server confirms: signing out first and then failing
-      // would leave the workspace alive with nobody signed in to it.
-      forgetToken();
-      await signOut();
-    } catch (err) {
-      setError((err as Error).message);
-      setBusy(false);
-    }
-  }
+function IntakeSection({ account, named }: { account: AccountRecord | null; named: boolean }) {
+  // Built in the browser so it carries whatever origin the app is served from:
+  // a hard-coded one would be wrong the moment this is deployed.
+  const origin = useSyncExternalStore(subscribeNever, readOrigin, readNothing);
+  const url = origin && account?.id ? `${origin}/intake/${account.id}` : "";
+  const [copied, setCopied] = useState(false);
 
   return (
-    <Card pad={26} style={{ maxWidth: 760 }}>
-      <SectionHead title="Your account" />
-
-      {!account ? (
-        <p style={{ margin: "8px 0 0", fontSize: 13.5, color: "var(--warn)" }}>
-          Couldn&rsquo;t read your account — the agent API didn&rsquo;t answer.
-        </p>
-      ) : demo ? (
-        <KeepWorkspace />
-      ) : (
-        <p style={{ margin: "8px 0 0", fontSize: 13.5, lineHeight: 1.6, color: "var(--dim)" }}>
-          Signed in as <strong style={{ color: "var(--ink)" }}>{account.email}</strong>. Sign in
-          again any time with a link sent to that address.
-        </p>
-      )}
-
-      <div style={{ marginTop: 20, display: "flex", flexDirection: "column" }}>
-        <Row
-          title="Log out"
-          blurb={
-            demo
-              ? "The demo has no email to sign back in with, so its workspace is left behind."
-              : "Sign back in anytime with your email."
+    <Section
+      id="intake"
+      title="Intake link"
+      about={
+        <>
+          Send it to anyone who asks to work with you. Their answers become a new client here.{" "}
+          {url && (
+            <a href={url} target="_blank" rel="noopener noreferrer">
+              See the form
+            </a>
+          )}
+        </>
+      }
+    >
+      <div className="copy-row">
+        <input className="input" readOnly value={url} aria-label="Your intake link" onFocus={(e) => e.target.select()} />
+        <button
+          type="button"
+          className="btn"
+          disabled={!url}
+          onClick={() =>
+            navigator.clipboard?.writeText(url).then(
+              () => {
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1800);
+              },
+              // Refused in some places; the link is on screen and selectable.
+              () => {},
+            )
           }
         >
-          <button className="cw-btn" onClick={logOut}>
-            Log out
-          </button>
-        </Row>
-
-        <Row
-          title="Delete this account"
-          blurb="Permanently removes your profile and everything in it."
-        >
-          {confirming ? null : (
-            <button
-              className="cw-btn"
-              style={{ borderColor: "var(--bad)", color: "var(--bad)" }}
-              onClick={() => setConfirming(true)}
-            >
-              Delete
-            </button>
-          )}
-        </Row>
-
-        {confirming && (
-          <div
-            className="cw-card-sm"
-            style={{ padding: 16, borderColor: "var(--bad)", marginBottom: 4 }}
-          >
-            <p style={{ margin: 0, fontSize: 13, lineHeight: 1.6, color: "var(--sub)" }}>
-              This cannot be undone. Type <strong>delete</strong> to confirm.
-            </p>
-            <div className="cw-row" style={{ marginTop: 12, gap: 10 }}>
-              <input
-                className="cw-input"
-                style={{ flex: "0 1 180px" }}
-                value={typed}
-                autoFocus
-                aria-label="Type delete to confirm"
-                onChange={(event) => setTyped(event.target.value)}
-              />
-              <button
-                className="cw-btn"
-                style={{ borderColor: "var(--bad)", color: "var(--bad)" }}
-                disabled={typed.trim().toLowerCase() !== "delete" || busy}
-                onClick={remove}
-              >
-                {busy ? "Deleting…" : "Delete everything"}
-              </button>
-              <button
-                className="cw-btn"
-                disabled={busy}
-                onClick={() => {
-                  setConfirming(false);
-                  setTyped("");
-                  setError(null);
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-            {error && (
-              <p style={{ margin: "10px 0 0", fontSize: 12.5, color: "var(--bad)" }}>{error}</p>
-            )}
-          </div>
-        )}
+          {copied ? "Copied" : "Copy"}
+        </button>
       </div>
-    </Card>
+      {!named && <p className="set-say bad">The form needs your name before it works.</p>}
+    </Section>
   );
 }
 
+const LOOKS: { key: Look; label: string }[] = [
+  { key: "light", label: "Light" },
+  { key: "dark", label: "Dark" },
+];
 
-/** The demo is an anonymous sign-in. Adding an email keeps its workspace:
- *  Supabase sends a link, and once it is clicked this is an ordinary
- *  account with the same id. */
-function KeepWorkspace() {
-  const [state, action, pending] = useActionState(keepWorkspace, null);
-  if (state?.sent) {
-    return (
-      <p style={{ margin: "8px 0 0", fontSize: 13.5, lineHeight: 1.6, color: "var(--dim)" }}>
-        Sent a link to <strong style={{ color: "var(--ink)" }}>{state.sent}</strong>. Open it to
-        keep this workspace.
-      </p>
-    );
+function LookSection() {
+  const [look, setLook] = useLook();
+
+  function change(next: Look) {
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (document.startViewTransition && !still) document.startViewTransition(() => setLook(next));
+    else setLook(next);
   }
+
   return (
-    <form action={action} style={{ marginTop: 8 }}>
-      <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.6, color: "var(--dim)" }}>
-        You&rsquo;re in the demo. Add your email to keep this workspace and sign back in later.
-      </p>
-      <div className="cw-row" style={{ marginTop: 12, gap: 10 }}>
-        <input
-          className="cw-input"
-          style={{ flex: "0 1 260px" }}
-          name="email"
-          type="email"
-          autoComplete="email"
-          required
-          placeholder="you@studio.com"
-          aria-label="Email"
-        />
-        <button type="submit" className="cw-btn cw-btn-primary" disabled={pending}>
-          {pending ? "Sending…" : "Keep this workspace"}
-        </button>
+    <Section id="look" title="Look">
+      <div className="seg" role="group" aria-label="Look">
+        <i aria-hidden="true" />
+        {LOOKS.map(({ key, label }) => (
+          <button key={key} type="button" aria-pressed={look === key} onClick={() => change(key)}>
+            {label}
+          </button>
+        ))}
       </div>
-      {state?.error && (
-        <p style={{ margin: "10px 0 0", fontSize: 12.5, color: "var(--bad)" }}>{state.error}</p>
-      )}
-    </form>
+    </Section>
   );
 }

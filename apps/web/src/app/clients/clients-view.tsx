@@ -62,7 +62,7 @@ export function ClientsView({ rows, now }: { rows: ClientRow[]; now: string }) {
       {rows.length === 0 && (
         <div className="empty">
           <p>People who fill in your intake link or answer a pitch appear on this page.</p>
-          <Link className="btn" href="/settings">
+          <Link className="btn" href="/settings#intake">
             Get your intake link
           </Link>
         </div>

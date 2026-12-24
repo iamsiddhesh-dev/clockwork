@@ -1,18 +1,15 @@
 "use client";
 
 import { useState } from "react";
+import { Door } from "@/components/door/door";
 import { API_URL } from "@/lib/api";
-import { Mark } from "@/components/shell/logo";
+import { firstName } from "@/lib/words";
 import { Turnstile } from "./turnstile";
 
-type Stage = "form" | "sending" | "sent" | "error";
+type Stage = "form" | "sending" | "sent";
 
 /**
- * The public side of the second trigger.
- *
- * Everything else in Clockwork is the freelancer's own screens. This is
- * the one page a stranger sees, so it carries none of the app chrome and
- * says nothing about the pipeline behind it.
+ * The one page a stranger sees. It says nothing about what happens behind it.
  *
  * Sending saves the message and answers at once; the agent reads it
  * afterwards, on the freelancer's side. How that goes is theirs to see, not
@@ -24,7 +21,7 @@ export function IntakeForm({
   siteKey,
 }: {
   account: string;
-  freelancer: { name: string; title: string | null; positioning: string | null } | null;
+  freelancer: { name: string; title: string | null };
   /** Set when the api asks for Cloudflare's check. */
   siteKey?: string;
 }) {
@@ -35,16 +32,11 @@ export function IntakeForm({
   const [referral, setReferral] = useState("");
   const [token, setToken] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
-
-  const invalid =
-    !form.contact_name.trim() ||
-    !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(form.contact_email.trim()) ||
-    form.message.trim().length < 20 ||
-    (siteKey !== undefined && token === null);
+  const first = firstName(freelancer.name);
+  const sent = stage === "sent";
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (invalid) return;
     setStage("sending");
     setError(null);
     try {
@@ -57,112 +49,116 @@ export function IntakeForm({
       setStage("sent");
     } catch (err) {
       setError((err as Error).message);
-      setStage("error");
+      setStage("form");
       // The token is spent whether or not the message was taken.
       setToken(null);
       setAttempt((n) => n + 1);
     }
   }
 
-  if (stage === "sent") {
-    return (
-      <Frame freelancer={freelancer}>
-        <div className="cw-label">Received</div>
-        <h1 className="cw-h1" style={{ marginTop: 12 }}>
-          That&rsquo;s with {freelancer?.name?.split(" ")[0] ?? "them"} now.
-        </h1>
-        <p style={{ margin: "14px 0 0", fontSize: 14.5, lineHeight: 1.6, color: "var(--dim)", maxWidth: "50ch" }}>
-          Your message is saved. Nothing is answered automatically:{" "}
-          {freelancer?.name?.split(" ")[0] ?? "they"} will read it and get back to you.
-        </p>
-      </Frame>
-    );
-  }
+  const set = (key: keyof typeof form) => (event: { target: { value: string } }) =>
+    setForm({ ...form, [key]: event.target.value });
 
   return (
-    <Frame freelancer={freelancer}>
-      <div className="cw-label">Get in touch</div>
-      <h1 className="cw-h1" style={{ marginTop: 12 }}>
-        Tell {freelancer?.name?.split(" ")[0] ?? "them"} what you need.
-      </h1>
-      {freelancer?.positioning && (
-        <p style={{ margin: "14px 0 0", fontSize: 14.5, lineHeight: 1.6, color: "var(--dim)", maxWidth: "54ch" }}>
-          {freelancer.positioning}
-        </p>
+    <Door
+      wide
+      person={freelancer}
+      panel={{
+        lines: sent ? ["That’s with", `${first} now.`] : [`Tell ${first}`, "what you need."],
+        marks: ["You write", `${first} reads it`, "You hear back"],
+        at: sent ? 1 : 0,
+      }}
+    >
+      {sent ? (
+        <>
+          <h1 className="title">Sent</h1>
+          <p role="status">
+            Nothing is answered automatically. {first} reads it and writes back to your email. You
+            can close this page.
+          </p>
+        </>
+      ) : (
+        <>
+          <h1 className="title">Your project</h1>
+          <p>What the work is, roughly when, and a budget if you have one.</p>
+          <form onSubmit={submit}>
+            <div className="fields">
+              <div className="box">
+                <label htmlFor="intake-name">Your name</label>
+                <input
+                  id="intake-name"
+                  className="input"
+                  value={form.contact_name}
+                  onChange={set("contact_name")}
+                  placeholder="Priya Shah"
+                  maxLength={100}
+                  autoComplete="name"
+                  required
+                />
+              </div>
+              <div className="box">
+                <label htmlFor="intake-email">Your email</label>
+                <input
+                  id="intake-email"
+                  className="input"
+                  type="email"
+                  pattern="[^@\s]+@[^@\s]+\.[^@\s]+"
+                  value={form.contact_email}
+                  onChange={set("contact_email")}
+                  placeholder="priya@example.com"
+                  maxLength={254}
+                  autoComplete="email"
+                  required
+                />
+              </div>
+              <div className="box wide">
+                <label htmlFor="intake-message">What do you need?</label>
+                <textarea
+                  id="intake-message"
+                  className="input"
+                  value={form.message}
+                  onChange={set("message")}
+                  placeholder="We run a small design agency and our client invoicing is still in spreadsheets."
+                  minLength={20}
+                  maxLength={5000}
+                  required
+                />
+              </div>
+            </div>
+
+            {/* People never see or reach this; programs that fill every field do. */}
+            <div aria-hidden="true" className="honey">
+              <input
+                name="referral_code"
+                tabIndex={-1}
+                autoComplete="off"
+                value={referral}
+                onChange={(e) => setReferral(e.target.value)}
+              />
+            </div>
+
+            {siteKey && <Turnstile key={attempt} siteKey={siteKey} onToken={setToken} />}
+
+            {error && (
+              <p className="set-say bad" role="alert">
+                That didn&rsquo;t go through. {error}
+              </p>
+            )}
+            <div className="door-actions">
+              <button
+                className="btn yes"
+                disabled={stage === "sending" || (siteKey !== undefined && token === null)}
+              >
+                {stage === "sending" ? "Sending" : `Send to ${first}`}
+              </button>
+            </div>
+          </form>
+        </>
       )}
-
-      <form onSubmit={submit} style={{ marginTop: 28, display: "flex", flexDirection: "column", gap: 18 }}>
-        <label style={{ display: "block" }}>
-          <span style={{ fontSize: 13.5, fontWeight: 600 }}>Your name</span>
-          <input
-            className="cw-input"
-            style={{ marginTop: 8 }}
-            value={form.contact_name}
-            onChange={(e) => setForm({ ...form, contact_name: e.target.value })}
-            placeholder="Priya Shah"
-            maxLength={100}
-            autoComplete="name"
-            disabled={stage === "sending"}
-          />
-        </label>
-
-        <label style={{ display: "block" }}>
-          <span style={{ fontSize: 13.5, fontWeight: 600 }}>Your email</span>
-          <input
-            className="cw-input"
-            style={{ marginTop: 8 }}
-            type="email"
-            value={form.contact_email}
-            onChange={(e) => setForm({ ...form, contact_email: e.target.value })}
-            placeholder="priya@example.com"
-            maxLength={254}
-            autoComplete="email"
-            disabled={stage === "sending"}
-          />
-        </label>
-
-        <label style={{ display: "block" }}>
-          <span style={{ fontSize: 13.5, fontWeight: 600 }}>What do you need?</span>
-          <span style={{ display: "block", marginTop: 3, fontSize: 12, color: "var(--quiet)", lineHeight: 1.5 }}>
-            What the work is, roughly when, and a budget if you have one. Detail here means a
-            useful first reply instead of three rounds of questions.
-          </span>
-          <textarea
-            className="cw-input"
-            style={{ marginTop: 8, minHeight: 150, resize: "vertical" }}
-            value={form.message}
-            onChange={(e) => setForm({ ...form, message: e.target.value })}
-            placeholder="We run a small design agency and our client invoicing is still in spreadsheets. We'd like to move to Stripe with recurring retainer billing, ideally within a month. Budget is around $5k."
-            maxLength={5000}
-            disabled={stage === "sending"}
-          />
-        </label>
-
-        {/* People never see or reach this; programs that fill every field do. */}
-        <div aria-hidden="true" style={{ position: "absolute", left: -9999, width: 1, height: 1, overflow: "hidden" }}>
-          <input
-            name="referral_code"
-            tabIndex={-1}
-            autoComplete="off"
-            value={referral}
-            onChange={(e) => setReferral(e.target.value)}
-          />
-        </div>
-
-        {siteKey && <Turnstile key={attempt} siteKey={siteKey} onToken={setToken} />}
-
-        <div className="cw-row">
-          <button className="cw-btn cw-btn-primary" disabled={invalid || stage === "sending"}>
-            {stage === "sending" ? "Sending…" : "Send"}
-          </button>
-          {error && (
-            <span role="alert" style={{ fontSize: 13, color: "var(--bad)", flex: "1 1 100%" }}>
-              That didn&rsquo;t go through. {error}
-            </span>
-          )}
-        </div>
-      </form>
-    </Frame>
+      <div className="door-ends">
+        <span>Made with Clockwork</span>
+      </div>
+    </Door>
   );
 }
 
@@ -172,31 +168,4 @@ async function refusal(response: Response): Promise<string> {
   if (typeof body?.detail === "string") return body.detail;
   if (response.status === 422) return "Please check what you typed and try again.";
   return "Please try again in a moment.";
-}
-
-function Frame({
-  children,
-  freelancer,
-}: {
-  children: React.ReactNode;
-  freelancer: { name: string; title: string | null } | null;
-}) {
-  return (
-    <div style={{ width: "100%", maxWidth: 680, margin: "0 auto", padding: "40px 0" }}>
-      <div className="cw-row" style={{ gap: 10, marginBottom: 28 }}>
-        <Mark size={24} />
-        <div>
-          <div style={{ fontSize: 15, fontWeight: 600, letterSpacing: "-0.01em" }}>
-            {freelancer?.name ?? "Clockwork"}
-          </div>
-          {freelancer?.title && (
-            <div style={{ fontSize: 12.5, color: "var(--quiet)" }}>{freelancer.title}</div>
-          )}
-        </div>
-      </div>
-      <div className="cw-card cw-enter" style={{ padding: "clamp(22px, 4vw, 36px)" }}>
-        {children}
-      </div>
-    </div>
-  );
 }
