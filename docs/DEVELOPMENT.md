@@ -1,6 +1,6 @@
 # Developing Clockwork
 
-Setup, deployment and code layout. The product overview is in the [README](../README.md).
+Setup, deployment and code layout. The product overview is in the [README](../README.md), and how the parts work is in [design](design/hld.md).
 
 ## Running locally
 
@@ -101,7 +101,7 @@ An event carries the exception types, the stack and the request, run and job ids
 
 ### The ops page (optional)
 
-Queue, model and approval numbers across every workspace, at `/ops`. Set `OWNER_USER_ID` on the API to your own workspace's id (`select id from account`, or the account id in your intake link). Only that sign-in gets the page and its link; anyone else gets a 404.
+Queue, model and approval numbers across every workspace, at `/activity/operations`. Set `OWNER_USER_ID` on the API to your own workspace's id (`select id from account`, or the account id in your intake link). Only that sign-in gets the page and its link; anyone else gets a 404.
 
 ### Demo data
 
@@ -135,6 +135,9 @@ CI runs both, plus `ruff`, `mypy` (reported, not yet enforced) and the web typec
 - evidence verification and score caps
 - greetings
 - rate-limit and transient-error retry detection
+- the model gateway: what each provider's refusal means, which one is asked next, and the pre-filter before scoring
+- cleaning ids the model copies back with look-alike dashes
+- workflow counts and page-window arithmetic
 - sending from Gmail: one email however the worker dies, the daily cap, opting out, connecting and disconnecting
 - reading replies: each stored once, other mail left unopened, and emails that give the agent orders getting nothing done
 - the intake form: the limits, Turnstile, and spam costing at most one model call
@@ -163,9 +166,6 @@ python apps/agent/scripts/load/run.py reads --rates 10,20,40,80        # page re
 ```
 
 Each run starts from an empty database. Results and what limits them: `docs/perf/load.md` and `docs/capacity.md`.
-- the model gateway: what each provider's refusal means, which one is asked next, and the pre-filter before scoring
-- cleaning ids the model copies back with look-alike dashes
-- workflow counts and page-window arithmetic
 
 ## Page speed
 
@@ -185,7 +185,7 @@ Two Vercel projects from this repository. Each needs the other's URL, so order m
 
 Apply pending migrations (`python scripts/migrate.py`) before deploying code that uses them.
 
-The API's database blocks run as the `clockwork_user` role that `015_row_level_security.sql` creates, so that migration must be applied before the code that uses it. Code that opens a database block needs a scope: `db.as_user(user_id)` for one workspace, which row level security confines, or `db.as_service()` for the few places that span workspaces: the job queue's upkeep and lease, and deleting a workspace (docs/adr/0007-row-level-security.md). A block with neither raises `NoScope`.
+The API's database blocks run as the `clockwork_user` role that `015_row_level_security.sql` creates, so that migration must be applied before the code that uses it. Code that opens a database block needs a scope: `db.as_user(user_id)` for one workspace, which row level security confines, or `db.as_service()` for the few places that span workspaces or belong to none, such as the job queue's lease and the model allowances. `AS_SERVICE` in `tests/test_data_access.py` lists them, and a new one fails that test until it is added (docs/adr/0007-row-level-security.md). A block with neither raises `NoScope`.
 
 1. **Agent API.** New Project → import the repo → Root Directory `apps/agent`. Vercel detects FastAPI and loads `app.py`. Set `DATABASE_URL` (the **transaction** pooler string, port 6543), `SUPABASE_URL` and `GROQ_API_KEY` (plus `GEMINI_API_KEY` and `OPENROUTER_API_KEY` for fallback), deploy, and copy the URL.
 2. **Web app.** New Project → same repo → Root Directory `apps/web`. Set `NEXT_PUBLIC_API_URL` to the API's URL, plus `SUPABASE_URL` and `SUPABASE_ANON_KEY`, and deploy. The build fails if it is missing or points at localhost.
@@ -206,7 +206,7 @@ The API's database blocks run as the `clockwork_user` role that `015_row_level_s
 
 **Approving.** A yes is held for 10 seconds (`decisions.py`, `docs/adr/0021-hold-before-sending.md`): the card is `held` and a `carry_out` job is queued, and nothing else has changed, so undo only puts the card back. When the job runs, everything the approval changes is one transaction, including a letter in the `outbox` and the job that delivers it. If it fails, nothing was written and the card waits again with the reason on it. The approval is `approved` until the letter is delivered, then `executed`, or `failed` if delivery gives up; its job can then be retried from Activity. Only `executor.py` adds letters. To change what happens on a yes, change the executor, never the approve route.
 
-**Sending.** `letters.route` decides how a message goes, for the card and for the approval alike, and the approval fixes it on the letter: `gmail`, or `stub`, which only records it. `delivery.py` saves a Gmail draft, records its id and sends that draft, so an attempt after a crash can tell whether it went (`docs/adr/0014-gmail-send.md`). Only `gmail.py` talks to Google. Raise `retry.TryLater` for trouble that passes; with `free=True` the wait costs the job no attempt. In tests, `tests/fake_gmail.py` stands in for Google and can end the worker before or after any call.
+**Sending.** `letters.route` decides how a message goes, for the card and for the approval alike, and carrying the approval out fixes it on the letter: `gmail`, or `stub`, which only records it. `delivery.py` saves a Gmail draft, records its id and sends that draft, so an attempt after a crash can tell whether it went (`docs/adr/0014-gmail-send.md`). Only `gmail.py` talks to Google. Raise `retry.TryLater` for trouble that passes; with `free=True` the wait costs the job no attempt. In tests, `tests/fake_gmail.py` stands in for Google and can end the worker before or after any call.
 
 **Receiving.** `inbox.py` is the `check_mail` job: every 5 minutes for each connected mailbox (`mail_check_due` in `db/023`), it reads Gmail's history from a stored cursor, keeps the answers to letters sent from that account, and queues the agent. The hosted cron needs no change, since `job_work_waiting` counts a due mailbox. To try the runs against injected instructions: `python scripts/measure_inbox.py`, with `--real` for the free models (`docs/adr/0015-gmail-receive.md`).
 
@@ -228,7 +228,7 @@ The API's database blocks run as the `clockwork_user` role that `015_row_level_s
 
 A 403 or 429 is recorded as "couldn't check", not "gone". Hacker News postings are checked through its item API, which exposes `deleted` and `dead` flags. Scraping its web pages got 429 on 19 of 28 checks; the API brought that to 1 and the run from 201s to 41s on an 84-posting workspace.
 
-**Paging.** Opportunities, runs, threads and deals are paged server-side with `?limit=&offset=`. The total is returned in an `X-Total-Count` header, and header counts are counted in the database. Quotes and invoices are not paged, because the Money page compares every deal against every quote.
+**Paging.** Opportunities, runs, threads and deals are paged server-side with `?limit=&offset=`. The total is returned in an `X-Total-Count` header. Activity takes the same two and returns its counts in the body. Clients and Money come as one list, up to a limit.
 
 **Payment reminders.** Tone escalates by `invoice.chase_count`, which only increases when a reminder is approved. Marking an invoice paid cancels the pending reminder task, and a reminder approved but not yet delivered is withdrawn. An invoice has at most one reminder waiting or on its way, by a unique index. A scheduled payment check calls `chase_payment_for` directly rather than through the agent.
 
@@ -250,13 +250,17 @@ apps/agent/                FastAPI + the agent
     agent.py               run_agent(): a run from trigger to answer, for messages and scheduled tasks
     api.py                 HTTP routes
     audit.py               writes the run trace (agent_event)
+    clients.py             where each client stands, in a word
+    config.py              settings from the environment
+    context.py             the workspace and run a tool is working for
     auth.py                checks supabase access tokens
     logs.py                json lines, and an id for each request
     reporting.py           what an error sends to sentry
     ops.py                 the numbers on the owner's ops page
     delivery.py            delivers an approved letter from the outbox
     demo.py                the demo workspace's rows
-    clock.py               virtual clock; every time read goes through it
+    demo_limit.py          what the demos may ask of the models in a day
+    clock.py               virtual clock: the time as a workspace sees it
     decisions.py           a yes or a no, the hold, and undoing either
     db.py                  postgres pool and transactions
     gmail.py               google's oauth and the gmail calls
@@ -276,11 +280,16 @@ apps/agent/                FastAPI + the agent
     mail_text.py           what a received email says, without the quoted letter
     mailbox.py             connects a gmail account and keeps its token encrypted
     models.py              model per role, and pricing
+    overview.py            the numbers behind the frame's counts
+    payments.py            recording that a client paid, and undoing it
+    prefilter.py           which postings are worth a model call
     repo/                  all the SQL; user_id required
     requested.py           jobs a button queues
     retry.py               rate-limit retries
     runs.py                records button-started work as runs
     scheduler.py           what a due task does when its job runs
+    schemas.py             the shapes a model's structured answers must fit
+    search.py              one search across clients, quotes and runs
     today.py               what needs you, and what comes next
     steps.py               the run's saved transcript, and a tool's answer with its writes
     sources/               one adapter per job feed, plus link checking
@@ -288,6 +297,7 @@ apps/agent/                FastAPI + the agent
     worker.py              the job queue's worker: leases, retries, dead letter
   db/                      SQL migrations, applied in order
   scripts/                 migrations, demo data, measurements
+  evals/                   situations run against the real models, and their grading
   tests/                   unit tests; integration/ needs the local stack
 
 apps/web/                  Next.js 16 (App Router)
@@ -296,15 +306,18 @@ apps/web/                  Next.js 16 (App Router)
     privacy/, terms/       open to everyone; who runs the site is in lib/operator.ts
     onboarding/            setup: profile, read work, find, check, score
     today/                 what needs you and what comes next; [id] is one letter
-    opportunities/         leads ranked by fit, with evidence
+    leads/                 leads ranked by fit, with evidence; [id] is one lead
     approvals/             letters waiting, going out and decided; [id] is one letter
-    threads/               conversations; paste a client's reply
-    money/                 quotes and invoices
-    runs/                  run list and live Run Trace
-    workflows/             counts per stage
+    clients/               who you are talking to; [id] has the conversation, quotes and invoices
+    money/                 quotes and invoices; [id] is one of them
+    activity/              what the agent did, and jobs that gave up; [id] is one run, live
+      operations/          the owner's ops page
     settings/              profile, spend cap, intake link, gmail, opt-outs, account
     signin/                magic link and the demo
-    auth/                  magic-link callback, access token for the browser
+    auth/                  magic-link and gmail callbacks, access token for the browser
     intake/[account]/      public intake form
     stop/                  public opt-out page, linked from every email
+  src/components/          shell/ is the frame, letter/ an approval, client/, front/, door/
+  src/lib/                 the api client, sign-in, live updates, wording
+  src/proxy.ts             reads the session on every request, and guards the pages
 ```

@@ -1,6 +1,6 @@
 # adr-0014: sending approved letters from the freelancer's gmail, once
 
-status: accepted · date: 2026-12-22
+status: accepted; when the route is fixed was changed by adr-0021 · date: 2026-12-22
 
 ## context
 approving a message only recorded it: the freelancer copied it into their own mail. the outbox (adr-0009) was built for a real transport and left one thing open. a worker can die after the mail service accepts a letter and before that is recorded, and the job is then run again. an email cannot be rolled back, so the client gets it twice. dying at either of the two points after a direct send gave 2 emails (`docs/perf/gmail-send.md`).
@@ -10,7 +10,7 @@ approving a message only recorded it: the freelancer copied it into their own ma
 - **a draft first, then send the draft.** the letter is saved as a gmail draft, the draft's id is committed, and only then is that draft sent. gmail removes a draft when it sends it, so a later attempt can tell: the draft is there (not sent, send that one), or it is gone and the letter is among the sent messages (done).
 - **when nobody can say, a person is asked.** the draft gone and the letter not in sent means somebody removed one of them. the letter fails with "look in your sent folder", and only a person's retry writes a new draft.
 - **the lease is checked in the transaction that records the draft**, the last thing before sending.
-- **the card and the approval ask the same function** how a message will go (`letters.route`). transport, address and subject are fixed at approval. a letter approved for gmail is never quietly recorded instead: if gmail is disconnected in between, it fails and says so.
+- **the card and the approval ask the same function** how a message will go (`letters.route`). the yes checks that the letter can go. transport, address and subject are fixed ten seconds later, when the hold ends and the approval is carried out (at the approval itself, before adr-0021). from then on, a letter meant for gmail is never quietly recorded instead: if gmail is disconnected in between, it fails and says so.
 - **permissions: `gmail.compose` and `gmail.readonly`.** drafts need the first. the second is how a sent letter is found.
 - **the refresh token is encrypted** (fernet) with a key that is only in the api's environment, together with the workspace it belongs to. the sign-in's `state` is sealed the same way, holds the pkce verifier and lasts ten minutes, so there is no table of pending sign-ins.
 - **a daily cap of 20 a workspace**, counted over the last 24 hours under a lock on the mailbox. past it a letter waits without spending attempts. gmail's own "slow down" is waited out the same way.

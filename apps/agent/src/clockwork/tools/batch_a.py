@@ -1,5 +1,5 @@
 """The conversation tools: a message arrives -> deal created, scored, reply
-drafted -> appears in the Approval Inbox. All hit real Postgres; no mocked
+drafted -> appears in Approvals. All hit real Postgres; no mocked
 data.
 """
 

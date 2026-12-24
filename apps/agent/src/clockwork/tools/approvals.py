@@ -3,7 +3,7 @@
 An approval-gated tool never performs its side effect directly -- it writes
 an `approval` row and returns "queued". A separate executor (see
 `clockwork.executor`) performs the real side effect once a human clicks
-approve in the Approval Inbox. Get this right once, reuse everywhere.
+approve in Approvals. Get this right once, reuse everywhere.
 """
 
 from ..context import current_run_id, current_user_id

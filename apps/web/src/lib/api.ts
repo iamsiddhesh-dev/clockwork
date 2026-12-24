@@ -571,7 +571,7 @@ export type Summary = {
   daily_cap_usd: number;
   pending_tasks: number;
   next_task: { kind: string; due_at: string; reason: string | null } | null;
-  /** Whether this workspace runs the deployment, and may open /ops. */
+  /** Whether this workspace runs the deployment, and may open the ops page. */
   owner: boolean;
 };
 

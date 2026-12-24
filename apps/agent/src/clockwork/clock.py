@@ -1,13 +1,13 @@
-"""The virtual clock -- the only source of truth for 'now' anywhere in
-Clockwork.
+"""The virtual clock: what time it is for one workspace.
 
-Every time read in the entire codebase must go through `now()`. If even one
-module calls `datetime.now()` directly, the time-travel demo breaks silently
-and it will not be obvious under deadline pressure. CI/lint should grep for
-`datetime.now(` outside this file and fail the build.
+Whatever a workspace sees or schedules (due dates, check-ins, what is overdue)
+reads the time through `now()`. A module that calls `datetime.now()` for one of
+those breaks the demo's time travel, and nothing checks for it. Machinery that
+belongs to no workspace's calendar uses real time: leases, model allowances,
+the day's spend, waits Google asks for, the ops page.
 
-Offset is stored per-user in `app_setting.clock_offset_seconds` so the demo
-control ("Advance 5 days") only affects the demo workspace, never wall-clock
+The offset is stored per workspace in `app_setting.clock_offset_seconds`, so
+the demo's "Jump ahead" only affects the demo workspace, never wall-clock
 reality for anyone else.
 """
 
