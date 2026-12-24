@@ -65,7 +65,7 @@ stateDiagram-v2
     probing --> open: failed again
 ```
 
-three failures in a row open it, or a single timeout or unusable answer. each failed probe doubles the wait, up to 10 minutes.
+three failures in a row open it, or a single timeout, refused key or removed model. each failed probe doubles the wait, up to 10 minutes.
 
 while probing, one call is let through and the rest go elsewhere. because the row is shared, one copy finding a provider down spares all the others. a refusal for being over a limit closes the breaker: a provider that can say no is up.
 
