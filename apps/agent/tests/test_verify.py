@@ -7,6 +7,8 @@ is a failure mode seen on a real job board.
 
 import unittest
 
+import httpx
+
 from clockwork.sources.verify import (
     CLOSED_PATTERNS,
     HN_ITEM,
@@ -14,6 +16,7 @@ from clockwork.sources.verify import (
     is_site_root,
     retry_after_seconds,
     verify_hn_item,
+    verify_url,
 )
 
 
@@ -191,6 +194,24 @@ class TestHackerNews(unittest.TestCase):
         self.assertEqual(len(client.calls), 1)
         self.assertIn("hacker-news.firebaseio.com", client.calls[0])
         self.assertNotIn("news.ycombinator.com", client.calls[0])
+
+
+class TestVerifyUrl(unittest.TestCase):
+    """The link and the page behind it are whatever a poster wrote."""
+
+    def test_a_link_that_is_not_one_is_an_answer(self):
+        for url in ("https://[::1", "https://a.example:port/x", "http://" + "a" * 70 + ".example/",
+                    "https://exa\x00mple.com", "mailto:x@y.example", "nonsense"):
+            with self.subTest(url):
+                self.assertEqual(verify_url(url).status, "unreachable")
+
+    def test_a_page_in_a_charset_that_is_not_one_is_still_read(self):
+        for charset in ("undefined", "idna", "hex", "zlib", "utf-7"):
+            page = httpx.Response(200, content=b"This position has been filled.",
+                                  headers={"Content-Type": f"text/html; charset={charset}"})
+            with self.subTest(charset), httpx.Client(
+                    transport=httpx.MockTransport(lambda _, page=page: page)) as client:
+                self.assertEqual(verify_url("https://a.example/1", client=client).status, "closed")
 
 
 class TestRetryAfter(unittest.TestCase):

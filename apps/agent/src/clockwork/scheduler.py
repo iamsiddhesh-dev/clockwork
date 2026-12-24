@@ -139,6 +139,24 @@ def _run_task(task: dict) -> dict:
     if task["kind"] == "invoice_chase":
         return _run_payment_check(task)
 
+    if task["kind"] == "quote_chase":
+        # Answering a quote cancels its check-in, but not one already handed to
+        # a job, and that can wait hours for a model.
+        with connection() as conn:
+            status = quotes.status_of(conn, task["subject_id"], user_id=task["user_id"])
+        if status != "sent":
+            _finish(task)
+            return {
+                "task_id": task_id,
+                "kind": task["kind"],
+                "subject_type": task["subject_type"],
+                "subject_id": task["subject_id"],
+                "run_id": None,
+                "run_status": "skipped",
+                "outcome": f"The quote is {status}, so there is nothing to ask about."
+                if status else "The quote no longer exists.",
+            }
+
     # A check-in on a conversation whose last drafted reply is still waiting
     # for approval has nothing to add: the freelancer hasn't acted yet.
     # Letting the agent run drafted a fresh reply on every check-in, so a
@@ -155,7 +173,9 @@ def _run_task(task: dict) -> dict:
         if thread_id and _has_pending_reply(thread_id, task["user_id"]):
             with connection() as conn:
                 due = clock_now(task["user_id"], conn) + timedelta(days=RECHECK_DAYS)
-                tasks.defer(conn, task_id, user_id=task["user_id"], due_at=due)
+                tasks.defer(
+                    conn, task_id, user_id=task["user_id"], due_at=task["due_at"], until=due
+                )
             return {
                 "task_id": task_id,
                 "kind": task["kind"],

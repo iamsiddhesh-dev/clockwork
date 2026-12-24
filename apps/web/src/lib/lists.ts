@@ -83,10 +83,11 @@ const JOBS: Record<string, { name: string; job: string }> = {
   chase_invoice: { name: "A client", job: "Wrote a reminder" },
   payment_check: { name: "A client", job: "Checked for payment" },
   scheduled_run: { name: "A client", job: "Checked in" },
+  intake_message: { name: "Someone new", job: "Read a message" },
   run_agent: { name: "A client", job: "Read a message" },
   carry_out: { name: "A client", job: "Sent what you approved" },
   deliver_letter: { name: "A client", job: "Sent what you approved" },
-  check_mailbox: { name: "Gmail", job: "Looked for replies" },
+  check_mail: { name: "Gmail", job: "Looked for replies" },
 };
 
 export function jobName(kind: string | null): string {

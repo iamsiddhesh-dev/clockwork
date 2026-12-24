@@ -18,7 +18,6 @@ Routes:
   GET   /today                     -> what needs you, and what comes next
   GET   /summary                   -> what the frame shows: counts, the
                                        clock's marks, whose workspace it is
-  GET   /overview                  -> everything the dashboard renders
   GET   /clients                   -> everyone, and where each one stands
   GET   /clients/{id}              -> a client's page
   GET   /money                     -> what was quoted and what is owed
@@ -124,9 +123,11 @@ from datetime import datetime
 from typing import Any, Callable, Literal
 from uuid import UUID
 
+import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import clients as client_book
@@ -150,7 +151,6 @@ from .context import run_context
 from .db import Conn, as_user, close_pool, connection, transaction
 from .demo_limit import room_for_demo
 from .idempotency import REPLAYED, Once, once
-from .overview import overview as build_overview
 from .overview import summary as build_summary
 from .repo import (
     NotFound,
@@ -221,6 +221,29 @@ app.add_middleware(
 # Added last so it is outermost: every request gets an id and a line, the
 # refused ones too.
 app.add_middleware(logs.RequestLog)
+
+
+@app.exception_handler(RequestValidationError)
+async def refuse_a_malformed_request(_: Request, exc: RequestValidationError) -> JSONResponse:
+    """What is wrong and where, without FastAPI's copy of what was sent: that
+    can be a NaN, which JSON cannot carry back."""
+    detail = [{key: error[key] for key in ("type", "loc", "msg")} for error in exc.errors()]
+    return JSONResponse({"detail": detail}, 422)
+
+
+@app.exception_handler(psycopg.DataError)
+async def refuse_what_postgres_cannot_hold(_: Request, exc: psycopg.DataError) -> JSONResponse:
+    """An id that is not one is nobody's, so it is not found. A character text
+    cannot hold, or a number too large, was the caller's too. Anything else of
+    this kind is ours, and stays a 500."""
+    if isinstance(exc, psycopg.errors.InvalidTextRepresentation) and "type uuid" in str(exc):
+        return JSONResponse({"detail": "Not found"}, 404)
+    # The driver refuses a NUL itself, with no code from postgres.
+    if exc.sqlstate is None or isinstance(
+        exc, (psycopg.errors.UntranslatableCharacter, psycopg.errors.NumericValueOutOfRange)
+    ):
+        return JSONResponse({"detail": "That has something in it that can't be saved"}, 422)
+    raise exc
 
 
 # ── pagination ──────────────────────────────────────────────────────────
@@ -638,6 +661,10 @@ class ProfileBody(BaseModel):
     links: dict[str, Any] = {}
 
 
+#: A field that was not sent. Not a value it may have: sending null is refused.
+_NOT_SENT: Any = None
+
+
 class ProfilePatch(BaseModel):
     """Some of a profile: the settings page saves a field as it is left. What
     is not sent is not touched, and inside `rates` and `links` neither is a key
@@ -645,18 +672,18 @@ class ProfilePatch(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(None, min_length=1, pattern=r"\S")
+    name: str = Field(_NOT_SENT, min_length=1, pattern=r"\S")
     title: str | None = None
     email: str | None = None
-    skills: list[str] = None
+    skills: list[str] = _NOT_SENT
     years_experience: int | None = Field(None, ge=0, le=60)
     min_project_budget: float | None = Field(None, ge=0)
     availability_hours: int | None = Field(None, ge=1, le=168)
-    rates: dict[str, Any] = None
+    rates: dict[str, Any] = _NOT_SENT
     positioning: str | None = None
-    portfolio: list[dict[str, Any]] = None
+    portfolio: list[dict[str, Any]] = _NOT_SENT
     timezone: str | None = None
-    links: dict[str, Any] = None
+    links: dict[str, Any] = _NOT_SENT
 
     @field_validator("rates")
     @classmethod
@@ -961,12 +988,6 @@ def get_summary(
 def get_today(user_id: str = Depends(get_current_user_id)) -> dict:
     """What needs the freelancer, what is happening, and what is next."""
     return build_today(user_id)
-
-
-@app.get("/overview")
-def get_overview(user_id: str = Depends(get_current_user_id)) -> dict:
-    """Every number on the Overview screen, computed from real rows."""
-    return build_overview(user_id)
 
 
 # ── deals ───────────────────────────────────────────────────────────────
@@ -1309,8 +1330,17 @@ def get_activity(run_id: str, user_id: str = Depends(get_current_user_id)) -> di
     return found
 
 
+class LetterEdit(BaseModel):
+    """The words, and only those: who it goes to and what it does were decided
+    when it was drafted, and are what the card shows."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    body: str = Field(pattern=r"\S")
+
+
 class EditApprovalRequest(BaseModel):
-    payload: dict[str, Any]
+    payload: LetterEdit
 
 
 def _pending_approval(conn: Conn, approval_id: str, user_id: str) -> dict:
@@ -1332,13 +1362,11 @@ def edit_approval(
     once: Once = Depends(once),
     user_id: str = Depends(get_current_user_id),
 ) -> Response:
-    """Edit a pending approval's payload before deciding on it.
-    Only pending approvals can be edited;
-    merges into the existing payload rather than replacing it wholesale,
-    so callers can patch just e.g. {"body": "..."}."""
+    """Edit the words of a letter before deciding on it. Only one still
+    pending can be edited."""
     def act(conn: Conn) -> dict:
         _pending_approval(conn, approval_id, user_id)
-        approvals.merge_payload(conn, approval_id, user_id=user_id, changes=req.payload)
+        approvals.merge_payload(conn, approval_id, user_id=user_id, changes=req.payload.model_dump())
         return letters.with_delivery(approvals.card(conn, approval_id, user_id=user_id))
 
     return once.do(act)
@@ -1538,7 +1566,7 @@ ADVANCE_BUDGET_SECONDS = 240.0
 
 
 class ClockAdvanceRequest(BaseModel):
-    days: float
+    days: float = Field(gt=0, le=30, allow_inf_nan=False)
 
 
 @app.get("/clock")

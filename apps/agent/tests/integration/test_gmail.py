@@ -489,6 +489,29 @@ class CapTest(GmailTest):
         self.drain()
         self.assert_sent(card, run)
 
+    def test_a_letter_retried_after_failing_counts_while_it_is_sending(self):
+        self.cap(1)
+        failed, _ = self.approve()
+        with patch("clockwork.delivery._transmit", side_effect=ValueError("no")):
+            [report] = self.drain()
+        self.assertEqual(self.letter(failed)["status"], "failed")
+        self.approve()
+        self.db.execute("update job set run_after = now() + interval '1 hour' "
+                        "where user_id = %s and status = 'queued'", [self.me])
+        self.post(f"/jobs/{report['job_id']}/retry")
+        real = mailbox.open_mailbox
+
+        def while_it_is_sending(*a):
+            """Another worker takes the second letter now."""
+            with patch.object(mailbox, "open_mailbox", real):
+                self.hurry()
+                self.drain()
+            return real(*a)
+
+        with patch.object(mailbox, "open_mailbox", while_it_is_sending):
+            self.drain()
+        self.assertEqual(len(self.google.sent), 1)
+
 
 class OptOutTest(GmailTest):
     def setUp(self):

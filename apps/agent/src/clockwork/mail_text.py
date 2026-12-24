@@ -49,9 +49,11 @@ def _decode(data: str, part: dict) -> str:
     headers = {h["name"].lower(): h["value"] for h in part.get("headers") or []}
     named = _CHARSET.search(headers.get("content-type", ""))
     try:
-        return raw.decode(named[1] if named else "utf-8", errors="replace")
-    except LookupError:  # a charset python does not know
-        return raw.decode("utf-8", errors="replace")
+        text = raw.decode(named[1] if named else "utf-8", errors="replace")
+    except (LookupError, ValueError):  # a charset python does not know, or not one for text
+        text = raw.decode("utf-8", errors="replace")
+    # Some charsets can spell half a character, which nothing can store.
+    return text.encode("utf-8", errors="replace").decode()
 
 
 def without_quote(text: str) -> str:

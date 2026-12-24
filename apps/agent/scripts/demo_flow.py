@@ -80,7 +80,7 @@ def main() -> int:
         for name, path in [
             ("opportunities", "/opportunities"),
             ("approvals", "/approvals"),
-            ("overview", "/overview"),
+            ("today", "/today"),
             ("runs", "/runs"),
             ("threads", "/threads"),
         ]:

@@ -27,7 +27,7 @@ waits are for a burst, so they depend on how many were posted: compare them with
 
 ## page reads
 
-`/summary`, `/overview`, `/approvals` and `/threads` in turn, signed in, at a steady rate for 30 s. each figure is the median of three such runs.
+`/summary`, `/overview`, `/approvals` and `/threads` in turn, signed in, at a steady rate for 30 s. each figure is the median of three such runs. `/overview` was removed since, having no page left that read it, and the script reads `/today` in its place: a new run is not comparable with this one.
 
 | asked a second | served | p50 | p95 | api cores | db cores | api processor a request |
 |---|---|---|---|---|---|---|

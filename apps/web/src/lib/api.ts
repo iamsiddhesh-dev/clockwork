@@ -626,61 +626,6 @@ export type Ops = {
   window: { call_hours: number; lag_days: number; approval_days: number };
 };
 
-export type Workflow = {
-  key: string;
-  name: string;
-  blurb: string;
-  tools: string[];
-  state: string;
-  tone: "pending" | "done" | "idle";
-  waiting: number;
-  last_at: string | null;
-  /** What the lane actually produced -- opportunities, pitches, quotes,
-   *  reminders. Counted from domain rows, not from the event log. */
-  produced: number;
-  calls: number;
-  cost_usd: number;
-};
-
-export type Overview = {
-  summary: Summary;
-  metrics: {
-    opportunities_scored: number;
-    opportunities_strong: number;
-    opportunities_total: number;
-    pending_approvals: number;
-    quotes_out: number;
-    quotes_accepted: number;
-    outstanding_usd: number;
-    collected_usd: number;
-    overdue_count: number;
-    avg_days_to_paid: number | null;
-  };
-  runs: {
-    total: number;
-    success_rate: number | null;
-    last_at: string | null;
-    recent: AgentRun[];
-  };
-  workflows: Workflow[];
-  activity: {
-    id: string;
-    run_id: string;
-    kind: string;
-    tool: string | null;
-    text: string;
-    cost_usd: number | null;
-    at: string;
-  }[];
-  cost_series: { day: string; usd: number }[];
-  scheduled: {
-    kind: string;
-    subject_type: string;
-    due_at: string;
-    reason: string | null;
-  }[];
-};
-
 export type AgentRun = {
   id: string;
   user_id: string;

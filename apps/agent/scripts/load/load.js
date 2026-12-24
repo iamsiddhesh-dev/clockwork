@@ -10,7 +10,7 @@ import exec from 'k6/execution';
 
 const API = __ENV.API || 'http://api:8000';
 const FAKE = __ENV.FAKE || 'http://fake:9000';
-const PAGES = ['/summary', '/overview', '/approvals', '/threads'];
+const PAGES = ['/summary', '/today', '/approvals', '/threads'];
 
 const SCENARIOS = {
   reads: {

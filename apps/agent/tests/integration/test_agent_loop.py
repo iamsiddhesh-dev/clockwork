@@ -108,9 +108,6 @@ class ResumeTest(LoopTest):
             "model_call", "tool_call", "tool_result", "model_call", "tool_call", "tool_result",
             "tool_call", "tool_result", "model_call", "tool_call", "tool_result", "model_call",
         ])
-        shown = {(e["kind"], e["tool"]) for e in self.call("GET", "/overview").json()["activity"]}
-        self.assertIn(("tool_result", "draft_reply"), shown)
-        self.assertNotIn(("model_call", None), shown)
         ledger = self.rows("token_ledger", run_id=run)
         self.assertEqual([(r["role"], r["requests"], r["input_tokens"]) for r in ledger],
                          [("orchestrator", 1, 10)] * 4)

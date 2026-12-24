@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from . import web
 from .ledger import invoke_model
 from .llm.errors import ProvidersUnavailable
 from .models import Role
@@ -225,10 +226,10 @@ def fetch_site(url: str, client: httpx.Client) -> str | None:
         response = client.get(url)
         if response.status_code != 200:
             return None
-    except httpx.HTTPError:
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):  # whatever was typed
         return None
 
-    text = " ".join(strip_html(response.text).split())
+    text = " ".join(strip_html(web.text_of(response)).split())
     return f"WEBSITE ({url}):\n{text[:MAX_SITE_CHARS]}" if text.strip() else None
 
 
@@ -245,6 +246,7 @@ def gather(
     with httpx.Client(
         timeout=TIMEOUT_SECONDS,
         follow_redirects=True,
+        transport=web.PublicOnly(),
         headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json, text/html"},
     ) as client:
         username = github_username(github)
@@ -262,9 +264,9 @@ def gather(
                 out.skipped.append(f"GitHub @{username} could not be read")
 
         if website:
-            block = fetch_site(website, client)
-            if block:
-                out.blocks.append(block)
+            page = fetch_site(website, client)
+            if page:
+                out.blocks.append(page)
                 out.site_url = website if website.startswith(("http://", "https://")) else f"https://{website}"
                 out.read.append("your portfolio")
             else:

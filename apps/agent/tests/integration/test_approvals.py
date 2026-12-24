@@ -256,6 +256,19 @@ class DecideTest(DatabaseTest):
         self.assertEqual(late.status_code, 409)
         self.assertEqual(self.row("message", thread_id=thread)["body"], "Edited")
 
+    def test_only_the_words_of_a_letter_can_be_edited(self):
+        thread, deal = self.conversation(self.me)
+        payload = {"thread_id": thread, "deal_id": deal, "body": "Hello", "total": 100}
+        approval = self.approval(self.me, "send_quote", **payload)
+        for changes in (
+            {"total": 1}, {"thread_id": deal, "body": "x"}, {"note": "x"},
+            {"body": ""}, {"body": " \n"}, {"body": None}, {"body": ["x"]}, {},
+        ):
+            with self.subTest(changes):
+                res = self.call("PATCH", f"/approvals/{approval}", json={"payload": changes})
+                self.assertEqual(res.status_code, 422, res.text)
+        self.assertEqual(self.row("approval", id=approval)["payload"], payload)
+
 
 class TenancyTest(DatabaseTest):
     """One workspace cannot decide on, or write into, another's records."""
@@ -273,10 +286,8 @@ class TenancyTest(DatabaseTest):
         self.assertEqual(self.row("approval", id=approval)["status"], "pending")
 
     def test_a_payload_cannot_point_at_another_workspaces_thread(self):
-        mine, _ = self.conversation(self.me)
         theirs, _ = self.conversation(self.other)
-        approval = self.approval(self.me, "send_email", thread_id=mine, body="Hello")
-        self.call("PATCH", f"/approvals/{approval}", json={"payload": {"thread_id": theirs}})
+        approval = self.approval(self.me, "send_email", thread_id=theirs, body="Hello")
 
         res = self.say_yes(approval)
 

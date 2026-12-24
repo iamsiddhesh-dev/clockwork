@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from .. import web
 from ..clock import now as clock_now
 from ..db import connection
 from ..repo import opportunities
@@ -103,6 +104,7 @@ def _check_all(rows: list[dict]) -> list[tuple[dict, Verification]]:
     with httpx.Client(
         timeout=TIMEOUT_SECONDS,
         follow_redirects=True,
+        transport=web.PublicOnly(),
         headers={"User-Agent": USER_AGENT},
     ) as http:
 

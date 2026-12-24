@@ -56,11 +56,12 @@ def recipient(conn: Conn, letter_id: str, *, user_id: str) -> str | None:
 
 
 def begin_sending(conn: Conn, letter_id: str, *, user_id: str, sent_from: str) -> None:
-    """Counts towards the mailbox's day from here, before anything is sent."""
+    """Counts towards the mailbox's day from here, before anything is sent. One
+    that had failed is on its way again, and a failed one does not count."""
     one(
         conn,
         """
-        update outbox set sending_at = now(), sent_from = %(sent_from)s
+        update outbox set status = 'pending', sending_at = now(), sent_from = %(sent_from)s
         where id = %(id)s and user_id = %(user_id)s returning id
         """,
         {"id": letter_id, "user_id": user_id, "sent_from": sent_from},

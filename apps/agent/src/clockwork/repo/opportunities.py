@@ -242,12 +242,14 @@ def save_score(
     rationale: str | None,
     evidence: dict,
 ) -> None:
+    """Only a new lead becomes a scored one. What the person decided while the
+    model was reading stands."""
     one(
         conn,
         """
         update opportunity
         set fit_score = %(score)s, fit_rationale = %(rationale)s, fit_evidence = %(evidence)s,
-            status = 'scored', updated_at = now()
+            status = case when status = 'new' then 'scored' else status end, updated_at = now()
         where id = %(id)s and user_id = %(user_id)s returning id
         """,
         {

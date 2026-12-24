@@ -19,6 +19,9 @@ const MARGIN_MS = 60_000;
 
 let cached: Cached | null = null;
 let pending: Promise<string> | null = null;
+/** Counts the times the token was forgotten: one asked for before that must
+ *  not be kept when it arrives after. */
+let forgotten = 0;
 
 /** Thrown when there is no session: the caller should go to /signin. */
 export class SignedOut extends Error {
@@ -29,6 +32,7 @@ export class SignedOut extends Error {
 }
 
 async function fetchToken(): Promise<string> {
+  const asked = forgotten;
   const res = await fetch("/auth/token", { cache: "no-store" });
   if (res.status === 401) throw new SignedOut();
   if (!res.ok) throw new Error(`Couldn't check your sign-in (${res.status})`);
@@ -39,6 +43,7 @@ async function fetchToken(): Promise<string> {
     supabase_url: string;
     supabase_key: string;
   };
+  if (asked !== forgotten) throw new SignedOut();
   cached = {
     token: body.access_token,
     expiresAt: body.expires_at * 1000,
@@ -50,9 +55,12 @@ async function fetchToken(): Promise<string> {
 /** The current access token. Concurrent callers share one request. */
 export async function accessToken(): Promise<string> {
   if (cached && cached.expiresAt - MARGIN_MS > Date.now()) return cached.token;
-  pending ??= fetchToken().finally(() => {
-    pending = null;
-  });
+  if (!pending) {
+    const asking = fetchToken().finally(() => {
+      if (pending === asking) pending = null;
+    });
+    pending = asking;
+  }
   return pending;
 }
 
@@ -62,7 +70,20 @@ export async function liveChannel(): Promise<LiveChannel> {
   return cached.channel;
 }
 
-/** Forget the token held in memory, after signing out or a 401. */
-export function forgetToken() {
+function drop() {
+  forgotten += 1;
+  pending = null;
   cached = null;
+}
+
+// Every tab shares the one session, so when it changes hands in one, the
+// others must not go on calling as the last person.
+const tabs = typeof window === "undefined" ? null : new BroadcastChannel("cw-session");
+if (tabs) tabs.onmessage = drop;
+
+/** Forget the token held in memory, and any being fetched, here and in the
+ *  other tabs: after signing out or a 401. */
+export function forgetToken() {
+  drop();
+  tabs?.postMessage("forget");
 }

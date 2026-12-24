@@ -32,6 +32,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from .. import web
+
 # Deliberately generous. These are third-party servers being polite to,
 # and a slow response is not the same as a dead link.
 TIMEOUT_SECONDS = 12.0
@@ -239,6 +241,7 @@ def verify_url(url: str | None, *, client: httpx.Client | None = None) -> Verifi
     client = client or httpx.Client(
         timeout=TIMEOUT_SECONDS,
         follow_redirects=True,
+        transport=web.PublicOnly(),
         headers={"User-Agent": USER_AGENT},
     )
     try:
@@ -246,7 +249,8 @@ def verify_url(url: str | None, *, client: httpx.Client | None = None) -> Verifi
         if hn:
             return verify_hn_item(hn.group(1), client)
 
-        for attempt in (1, 2):
+        retried = False
+        while True:
             try:
                 # GET rather than HEAD: several boards answer HEAD with
                 # 405, and the body is needed for the closed check anyway.
@@ -257,8 +261,11 @@ def verify_url(url: str | None, *, client: httpx.Client | None = None) -> Verifi
             except httpx.HTTPError as exc:
                 return classify(original_url=url, final_url=None, http_status=None, body=None,
                                 error=type(exc).__name__.replace("Error", " error").strip().lower())
+            except (httpx.InvalidURL, ValueError):  # what a poster typed, or a redirect to it
+                return Verification("unreachable", "the link is not a web address")
 
-            if response.status_code == 429 and attempt == 1:
+            if response.status_code == 429 and not retried:
+                retried = True
                 time.sleep(retry_after_seconds(response.headers.get("retry-after")))
                 continue
 
@@ -266,7 +273,7 @@ def verify_url(url: str | None, *, client: httpx.Client | None = None) -> Verifi
                 original_url=url,
                 final_url=str(response.url),
                 http_status=response.status_code,
-                body=response.text,
+                body=web.text_of(response),
             )
     finally:
         if owned:

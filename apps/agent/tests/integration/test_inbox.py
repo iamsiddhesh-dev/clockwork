@@ -125,6 +125,27 @@ class ReceiveTest(InboxTest):
         self.assertEqual([m["body"] for m in self.received()], ["one", "two"])
         self.assertEqual(len(self.runs()), 1)
 
+    def test_an_email_google_cannot_look_up_does_not_stop_the_mailbox(self):
+        """Anyone can write an In-Reply-To. Google refuses to search for some."""
+        self.google.receive(
+            None, sender="Eve <eve@x.example>", headers={"In-Reply-To": "<" + "a" * 900 + "@x>"}
+        )
+        self.google.receive(self.on, body="Yes please")
+        self.google.next["GET /messages"] = refusal(400, "invalidArgument")
+        self.answered()
+        self.assertEqual([m["body"] for m in self.received()], ["Yes please"])
+
+    def test_a_message_that_lands_as_the_run_starts_is_not_missed(self):
+        """Found waiting, so it would see the message; begun before that was
+        saved, so it would not."""
+        run = self.post(f"/threads/{self.thread}/messages", json={"body": "one"}).json()["run_id"]
+        with as_user(self.me), transaction() as conn:
+            self.assertTrue(jobs.run_not_started(
+                conn, user_id=self.me, kind="run_agent", trigger_ref=self.thread))
+            self.assertIsNone(worker._lease_next(list(worker.KINDS), "early", self.me, None))
+        leased = worker._lease_next(list(worker.KINDS), "after", self.me, None)
+        self.assertEqual(leased["payload"]["run_id"], run)
+
     def test_two_checks_at_once_store_it_once(self):
         """Both pass the look before the write: the write itself must hold."""
         self.google.receive(self.on)
