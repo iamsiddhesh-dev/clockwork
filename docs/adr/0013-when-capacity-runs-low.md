@@ -3,7 +3,7 @@
 status: accepted · date: 2026-12-22
 
 ## context
-the gateway (adr-0011) knows what is left of each allowance and says how long until there is room. nothing used that beyond one job's retries. a job that found no model spent one of its five attempts each time, so an hour without capacity left three of four queued jobs dead. a scoring run that met a long wait finished as "succeeded" with nothing scored. and every caller was equal: with six requests left of a day, a scoring run took all six, and the reminder and pitch someone was waiting for got none (`docs/perf/degradation.md`).
+the gateway (adr-0011) knows what is left of each allowance and says how long until there is room. nothing used that beyond one job's retries. a job that found no model spent one of its five attempts each time, so an hour without capacity left three of four queued jobs dead. a scoring run that met a long wait finished as "succeeded" with nothing scored. and every caller was equal: with six requests left of a day, a scoring run took all six, and the reminder and pitch someone was waiting for got none (`docs/measurements.md`).
 
 ## decision
 - **who may spend the last of a day.** `llm_reserve` takes the share of each *day* limit the caller must leave: 30% for bulk scoring, 10% for a scheduled check-in, nothing for work a person asked for. the job's kind says which it is. minute limits are not held back.
@@ -31,5 +31,5 @@ the gateway (adr-0011) knows what is left of each allowance and says how long un
 - with groq's trickle refill, held-back scoring creeps forward a request at a time as the day allows.
 - a run can sit open for hours. its trace says why.
 - a scheduled payment check holds back like any check-in, so it can use the template while a button press would still get the model.
-- the plan of four priorities became three: approving sends a stored draft and makes no model call, so there was nothing to rank.
+- there are three priorities and not a fourth for approvals: approving sends a stored draft and makes no model call, so there was nothing to rank.
 - an answer is looked up before the model's room is checked, so a cached one is served even when every provider is spent.

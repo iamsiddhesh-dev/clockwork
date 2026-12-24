@@ -77,12 +77,6 @@ const ID_NOUNS: Record<string, string> = {
   task: "the check-in",
 };
 
-export const TASK_LABELS: Record<string, string> = {
-  follow_up: "Follow-up",
-  quote_chase: "Quote check-in",
-  invoice_chase: "Payment check",
-};
-
 // Hyphens included as the model sometimes writes them: plain, non-breaking
 // and figure dashes all show up in its output.
 const DASH = "[-\\u2010\\u2011\\u2012\\u2013]";

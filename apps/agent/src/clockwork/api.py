@@ -804,9 +804,8 @@ def opportunity_stats(user_id: str = Depends(get_current_user_id)) -> dict:
     """Totals for the whole workspace, not for whichever page is on
     screen.
 
-    The header on the Opportunities screen reads "84 sourced, 61 scored".
-    Once the list is paged, counting the rows in hand would turn that
-    into "20 sourced, 14 scored" -- a number that shrinks as you paginate
+    The list is paged, so counting the rows in hand would turn "84 sourced,
+    61 scored" into "20 sourced, 14 scored" -- a number that shrinks as you paginate
     is worse than no number. These are counted over everything, and
     `to_score` is what the score button has left to do.
     """
@@ -1460,7 +1459,7 @@ def intake(
     The message and the job that will read it are saved together, and the
     sender is answered at once, the same way whatever the message turns out
     to be. Whether the agent then manages is the freelancer's business: a run
-    that fails says so on their Runs screen, and the conversation is waiting
+    that fails says so on their Activity screen, and the conversation is waiting
     for them either way.
     """
     intake_guard.admit(request, workspace=user_id, token=req.turnstile_token)

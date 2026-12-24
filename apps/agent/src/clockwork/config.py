@@ -51,7 +51,7 @@ class Settings(BaseSettings):
     # lane is kept for jobs a person is waiting for. A job is mostly a wait on
     # a model, so two left the processor idle with work queued. Each lane holds
     # a database session to listen on, so 8 and the pool make 13
-    # (docs/perf/load.md). Not used where the worker is drained over http.
+    # (docs/measurements.md). Not used where the worker is drained over http.
     worker_lanes: int = 8
 
     # Shared secret for POST /internal/worker/drain, which pg_cron calls

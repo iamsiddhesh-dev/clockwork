@@ -260,18 +260,6 @@ def save_score(
     )
 
 
-def best_unpitched(conn: Conn, *, user_id: str, min_score: int, limit: int) -> list[dict]:
-    return conn.execute(
-        """
-        select id, fit_score from opportunity
-        where user_id = %s and status = 'scored' and fit_score >= %s
-          and fit_evidence->>'method' is distinct from 'keywords'
-        order by fit_score desc, id limit %s
-        """,
-        [user_id, min_score, limit],
-    ).fetchall()
-
-
 def links_to_check(conn: Conn, *, user_id: str, limit: int) -> list[dict]:
     """Never checked first, then the longest since."""
     return conn.execute(

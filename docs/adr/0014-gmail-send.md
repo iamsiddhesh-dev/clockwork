@@ -3,7 +3,7 @@
 status: accepted; when the route is fixed was changed by adr-0021 · date: 2026-12-22
 
 ## context
-approving a message only recorded it: the freelancer copied it into their own mail. the outbox (adr-0009) was built for a real transport and left one thing open. a worker can die after the mail service accepts a letter and before that is recorded, and the job is then run again. an email cannot be rolled back, so the client gets it twice. dying at either of the two points after a direct send gave 2 emails (`docs/perf/gmail-send.md`).
+approving a message only recorded it: the freelancer copied it into their own mail. the outbox (adr-0009) was built for a real transport and left one thing open. a worker can die after the mail service accepts a letter and before that is recorded, and the job is then run again. an email cannot be rolled back, so the client gets it twice. dying at either of the two points after a direct send gave 2 emails (`docs/measurements.md`).
 
 ## decision
 - **the freelancer's own gmail**, by google's oauth. mail comes from the address the client already knows, and it is free. the google app is a "personal" one: only the account that created it can connect, with no review and no weekly expiry. everyone else keeps the recorded send.

@@ -26,7 +26,7 @@ supabase's pooler runs in transaction mode: session settings do not survive from
 - our own function reading the claims instead of `auth.uid()`: no dependency on supabase's auth schema, but `auth.uid()` is what supabase's other features (realtime) use, and its local stand-in now reads the same claims.
 
 ## consequences
-- a read block costs two more round trips (begin and commit); a write transaction costs none, since it already had them. a typical signed-in route went from 2 to 4 (docs/perf/row-level-security.md).
+- a read block costs two more round trips (begin and commit); a write transaction costs none, since it already had them. a typical signed-in route went from 2 to 4.
 - the row level security tests send sql with no `where` as `clockwork_user` and check every table: a new table fails them until it has row level security, its policy and its grants.
 - foreign keys are checked past row level security: a row in one workspace may point at an id from another. the repo functions check ownership before linking; composite foreign keys would make the database check it too.
 - code that opens a block on a new thread must set a scope there: a new thread starts with none. sync fastapi dependencies run on a worker thread too, which is why the sign-in dependency is async.

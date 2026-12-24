@@ -28,8 +28,8 @@ the same rule excludes session settings, session advisory locks, temporary table
 - an ambient "current transaction": passing the connection shows which writes are atomic in the function signature.
 
 ## consequences
-- two data paths exist until the remaining queries move. the pool returns ids, numbers and timestamps in the rest client's types, and a test compares the two.
+- the pool returns ids, numbers and timestamps in the types the rest client used. the remaining queries moved over soon after, and the rest client is gone.
 - small writes cost more round trips than before (connection check, begin, commit).
 - a nested `connection()` inside `transaction()` takes a second connection and can exhaust the pool. helpers that read inside a transaction accept the connection.
-- the role still bypasses row level security. the required `user_id` is the only wall between workspaces until policies exist.
+- the required `user_id` was the only wall between workspaces until row level security was added (adr-0007).
 - `DATABASE_URL` is now required; the api does not start without it.

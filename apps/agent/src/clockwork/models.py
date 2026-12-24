@@ -105,7 +105,7 @@ REASONING_EFFORT = {
 }
 
 # Tokens to set aside for the reply when reserving capacity, from what each
-# role's replies have used (docs/perf/llm-fallback.md). A reply that uses more
+# role's replies have used. A reply that uses more
 # is still allowed; the difference is taken afterwards.
 EXPECTED_OUTPUT = {
     Role.ORCHESTRATOR: 300,

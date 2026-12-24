@@ -75,7 +75,7 @@ a page joins the private realtime channel `user:<id>`, and a policy on `realtime
 deleting an account removes its row, everything that hangs from it, and the auth user, in one transaction. a token still in a browser is refused from then on, because its workspace no longer exists.
 
 ## numbers
-from [docs/perf/row-level-security.md](../perf/row-level-security.md).
+from [measurements](../measurements.md#what-row-level-security-costs).
 
 - switching role adds two round trips to a read and none to a write that already had a transaction. on local postgres that is 2 to 3 ms a request.
 

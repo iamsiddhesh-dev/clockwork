@@ -9,8 +9,7 @@ start is replaced by a no-op, so the numbers are the queue's overhead alone:
 finding, claiming and closing tasks. Round trips are counted as wire.py
 describes.
 
-`--route /tasks/tick` measured the scheduler before the job queue (the
-"before" in docs/perf/jobs.md); the default is the worker's drain.
+`--route` names another entry point; the default is the worker's drain.
 """
 
 from __future__ import annotations

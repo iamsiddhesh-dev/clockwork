@@ -11,7 +11,7 @@ the api's row level security runs as a role of our own. `authenticated`, which s
 - triggers on `approval` and `agent_run` send a message on the workspace's private channel of supabase realtime, `user:<id>`, when a row is made or its status changes. it names the table and nothing else (`db/027`).
 - one policy on `realtime.messages` lets a signed-in user join their own channel.
 - the page reads what changed through the api, as before.
-- only the approvals and runs screens open the connection (and later today, the first screen, for the same reason as approvals). while one is up, the sidebar count listens on it too; on other pages the count stays on its 30-second poll.
+- only the today, approvals and activity screens open the connection. while one is up, the sidebar count listens on it too; on other pages the count stays on its 30-second poll.
 - polling stays: at the old pace without the connection, every minute with it, never while the tab is hidden.
 - the connection is opened two seconds after the page has loaded.
 - the preflight answer is kept for two hours.
@@ -20,7 +20,7 @@ the api's row level security runs as a role of our own. `authenticated`, which s
 - realtime's "postgres changes" on the two tables: needs a select policy and grant for `authenticated`, which would open those rows on the data api too, and would send every column to the browser.
 - the api holding a stream open (as `/runs/{id}/events` does): a function held open for as long as a tab is, on a plan that bills by it.
 - only a longer interval: fewer requests and a slower inbox.
-- the connection open on every page: the library is 16 kB more script, and with it two pages' largest paint came up to 0.25 s later (`docs/perf/pages.md`), for a sidebar count that a 30-second poll serves well enough.
+- the connection open on every page: the library is 16 kB more script, and with it two pages' largest paint came up to 0.25 s later, for a sidebar count that a 30-second poll serves well enough.
 - a client of our own over a websocket, to save the 16 kB: a protocol to keep up with, for two screens.
 - broadcasting the changed row: it would have to stay right about what a browser may see, and the api already does that.
 

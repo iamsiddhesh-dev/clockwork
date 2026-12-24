@@ -4,7 +4,7 @@ worked out 2026-12-23. **about 7 freelancers using it every day.** what runs out
 
 ## what a piece of work costs
 
-from the eval run of 2026-12-23 on the real free models (`docs/perf/evals.md`), and `docs/perf/llm-fallback.md` for scoring.
+from the eval run of 2026-12-23 on the real free models ([measurements](measurements.md#does-the-agent-do-the-right-thing)). scoring was measured on its own.
 
 | work | model requests | tokens |
 |---|---|---|
@@ -59,7 +59,7 @@ without the live connection a page falls back to 30 s and 5 s, at most 605,000 a
 
 **3. the database, after about a year.** 500 MB. a job added about 15 KB with the load test's short messages; real transcripts are about three times the tokens, so allow 40 KB. at 33 jobs a day that is 12,000 jobs in a year.
 
-**far off: processors.** from `docs/perf/load.md`, one api processor serves about 90 page reads a second and one worker processor about 7 jobs a second. vercel includes 4 processor hours a month. at the 9 ms a read measured here that is about 1.6 million reads, past the call limit above.
+**far off: processors.** from the [load test](measurements.md#how-much-it-takes), one api processor serves about 90 page reads a second and one worker processor about 7 jobs a second. vercel includes 4 processor hours a month. at the 9 ms a read measured here that is about 1.6 million reads, past the call limit above.
 
 ## what this rests on that was not measured
 

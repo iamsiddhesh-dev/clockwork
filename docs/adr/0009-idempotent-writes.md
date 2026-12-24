@@ -5,7 +5,7 @@ status: accepted · date: 2026-12-22
 ## context
 the web client never retried a write. a POST that times out may still have happened, and sending it again could approve something twice, so one dropped response left the person looking at an error for work that was done. "chase now" held its request open for the whole model call (14.3 s on a cold worker, 1.2 s of it the model). approving recorded the message as sent in the same breath as deciding, which leaves nowhere to put a real send: an email api call cannot be rolled back with the transaction around it.
 
-measured first: approving makes no model call. it is 18 to 22 round trips, all database, more than half of them the run record written outside the transaction (`docs/perf/idempotent-writes.md`).
+measured first: approving makes no model call. it is 18 to 22 round trips, all database, more than half of them the run record written outside the transaction.
 
 ## decision
 - **idempotency-key.** a write may carry the header. the key is claimed, the work done and the answer saved in one transaction (`clockwork/idempotency.py`). a repeat gets the saved answer with `Idempotency-Replayed: true`. keys are per workspace, kept 24 hours, and refused (422) for a different request. only successes are saved.
@@ -30,6 +30,6 @@ measured first: approving makes no model call. it is 18 to 22 round trips, all d
 - the client retries keyed writes on network errors and 502/503/504, as it already did reads.
 - a keyed write costs two more round trips. approve and reject still cost fewer than before, since the run is now written inside the transaction.
 - a duplicate in flight holds a pooled connection while it waits. the transactions are tens of milliseconds, so this is short; it would not be if a route did slow work inside `once`.
-- delivery is at least once. nothing is transmitted yet, so it cannot matter yet. a real transport must use the letter's id to recognise a repeat.
+- delivery is at least once, so a real transport has to recognise a repeat. adr-0014 does it for gmail.
 - the message shows on the conversation from the moment of approval. if delivery fails for good it is still there, and the approval says failed.
 - the hosted wake-up is one more api call per click, on top of the cron.

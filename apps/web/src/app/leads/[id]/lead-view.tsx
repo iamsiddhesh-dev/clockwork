@@ -179,7 +179,7 @@ export function LeadView({
               {SOURCES[source ?? ""] ?? "A job board"}
               {lead.posted_at && summary && (
                 <>
-                  , <When iso={lead.posted_at} now={summary.now} />
+                  , <When iso={lead.posted_at} now={summary.now} inline />
                 </>
               )}
               {LINK[lead.link_status] && `. ${lead.link_status === "live" ? "It was " : ""}${LINK[lead.link_status]}`}

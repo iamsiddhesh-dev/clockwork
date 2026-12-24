@@ -1,6 +1,6 @@
 # llm gateway
 
-every model call goes through one gateway. it picks a provider with room, counts what the call used, and says something useful when nobody can answer. code: `llm/`, `models.py`, `retry.py`, `db/019_*.sql`, `db/021_*.sql`. decisions: [adr-0002](../adr/0002-provider-fallback.md), [adr-0011](../adr/0011-llm-gateway.md), [adr-0013](../adr/0013-when-capacity-runs-low.md).
+every model call goes through one gateway. it picks a provider with room, counts what the call used, and says something useful when nobody can answer. code: `llm/`, `models.py`, `retry.py`, `db/019_*.sql`, `db/021_*.sql`. decisions: [adr-0011](../adr/0011-llm-gateway.md), [adr-0013](../adr/0013-when-capacity-runs-low.md).
 
 ## the problem
 the free tiers are small: groq gives 10 requests a minute and 100 a day for each model. on serverless many copies of the api run at once, and none of them knows what the others have used. asking and being refused wastes time, and the refusals can count too.
@@ -82,7 +82,7 @@ two more limits sit above the providers. past a daily spend ($5 by default) the 
 structured output is a forced call to a tool whose arguments are the schema. an answer that does not fit is sent back once with the error. identical calls are answered from a cache for 7 days, per workspace, as long as the model that answered is still in the chain.
 
 ## numbers
-from [docs/perf/llm-gateway.md](../perf/llm-gateway.md) and [docs/perf/degradation.md](../perf/degradation.md), against fake providers.
+from [measurements](../measurements.md#six-servers-one-free-allowance), against fake providers.
 
 - six processes sharing one allowance: calls refused by the provider went from 6 to 0.
 - a provider that keeps failing was called 6 times instead of 30.

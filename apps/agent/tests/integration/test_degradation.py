@@ -230,13 +230,11 @@ class KeywordScoreTest(AsyncTest):
         said = [s["rationale"] for s in self.steps(run) if s["kind"] == "decision"]
         self.assertTrue(said[-2].startswith("Scored 2 postings by keyword only, not AI-scored"))
 
-    def test_it_still_counts_as_unscored_and_is_never_auto_pitched(self):
+    def test_it_still_counts_as_unscored(self):
         self.score()
         with as_user(self.me), worker.connection() as conn:
             left = opportunities.unscored(conn, user_id=self.me, limit=10)
-            best = opportunities.best_unpitched(conn, user_id=self.me, min_score=0, limit=10)
         self.assertEqual({str(r["id"]) for r in left}, {self.one, self.all})
-        self.assertEqual(best, [])
         stats = self.call("GET", "/opportunities/stats").json()
         self.assertEqual(stats["to_score"], 2)
 

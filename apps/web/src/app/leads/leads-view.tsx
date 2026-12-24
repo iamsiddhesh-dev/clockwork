@@ -92,7 +92,7 @@ export function LeadsView({
               </>
             ) : looked && now ? (
               <>
-                Scored against your work. Last looked <When iso={looked} now={now} />.
+                Scored against your work. Last looked <When iso={looked} now={now} inline />.
               </>
             ) : (
               "Scored against your work."
