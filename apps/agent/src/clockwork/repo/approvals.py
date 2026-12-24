@@ -220,22 +220,26 @@ def mark_rejected(conn: Conn, approval_id: str, *, user_id: str) -> None:
     )
 
 
-def chase_jobs(conn: Conn, *, user_id: str, invoice_id: str) -> list[str]:
-    """The jobs waiting to carry out a held reminder on this invoice."""
-    rows = conn.execute(
+def live_chases(
+    conn: Conn, *, user_id: str, invoice_id: str, lock: bool = False
+) -> list[dict]:
+    """This invoice's reminders nobody has carried out yet, each with the job
+    holding it, if one is. With `lock`, their cards are held too."""
+    return conn.execute(
         """
-        select held_job from approval
-        where user_id = %s and action_type = 'send_payment_chase' and status = 'held'
-          and payload->>'invoice_id' = %s
-        """,
+        select id, held_job from approval
+        where user_id = %s and action_type = 'send_payment_chase'
+          and status in ('pending', 'held') and payload->>'invoice_id' = %s
+        order by created_at, id
+        """ + ("for update" if lock else ""),
         [user_id, invoice_id],
     ).fetchall()
-    return [str(row["held_job"]) for row in rows]
 
 
 def reject_pending_chases(conn: Conn, *, user_id: str, invoice_id: str) -> list[dict]:
     """Take back every payment reminder nobody has carried out yet. Returns
-    each with the job that was holding it, if one was."""
+    each with the job that was holding it, if one was. The caller has locked
+    those jobs."""
     return conn.execute(
         """
         with live as (

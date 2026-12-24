@@ -5,9 +5,8 @@ name: Keep Supabase awake
 # resolving, so the whole app (auth included) is simply gone. That already
 # happened once here after 11 quiet days.
 #
-# The risk this guards against is specifically judging: submissions land
-# days before anyone evaluates them, and a reviewer opening a dead demo
-# link has no way to know it worked yesterday. This pings the REST API
+# Someone opening a dead demo link has no way to know it worked yesterday.
+# This pings the REST API
 # often enough to keep the project counted as active.
 #
 # The anon key is safe to expose by design (it grants nothing on its own;
@@ -37,8 +36,8 @@ jobs:
 
           # Verified against the live project: this returns HTTP 401 with
           # Postgres error 42501, because the anon role has no grants (the
-          # frontend never talks to Supabase directly for app data -- it
-          # goes through FastAPI with the service role). That 42501 is a
+          # web app gets its data through the api, which connects to
+          # Postgres itself). That 42501 is a
           # *Postgres* error code, which is the point: it proves PostgREST
           # reached the database and the database answered. That is the
           # activity the pause timer watches, and it happens without the

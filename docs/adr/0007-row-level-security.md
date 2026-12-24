@@ -1,6 +1,6 @@
 # adr-0007: row level security on the api's own queries
 
-status: accepted · date: 2026-12-21
+status: accepted; corrected 2026-12-24 where `as_service` and realtime have changed since · date: 2026-12-21
 
 ## context
 the api connected as `postgres`, the owner of every table, and row level security does not apply to a table's owner. a workspace saw only its own rows because every function in `repo/` takes a `user_id` and puts it in the `where`. one forgotten `where` would have read every workspace, and nothing in the database would have stopped it.
@@ -13,7 +13,7 @@ supabase's pooler runs in transaction mode: session settings do not survive from
 - a role of our own, `clockwork_user`, with select, insert, update and delete on the workspace tables. every table gets one policy for it: `user_id = (select auth.uid())`, `id` on `account`. `clockwork_user` is a member of `authenticated` only so that it may call `auth.uid()`; no policy names `authenticated`.
 - `anon` and `authenticated` lose every privilege on our tables, and on tables made later by `postgres`.
 - `db.py` refuses a block with no scope. `as_user(id)` makes the block a transaction that starts, in one message, with `begin`, `set_config('role', 'clockwork_user', true)` and the token claims. the sign-in dependency binds the caller's id for the rest of the request; an agent run binds its workspace; the public intake form binds the workspace its link names.
-- `as_service()` keeps the owner's role, past row level security, for two functions only: the scheduler's search for due tasks in every workspace, and deleting a workspace with its `auth.users` row. a test fails if any other function uses it.
+- `as_service()` keeps the owner's role, past row level security, for work that spans workspaces or belongs to none. it began with two functions, the search for due tasks and deleting a workspace with its `auth.users` row, and is 12 now: the job queue's upkeep and lease, the model allowances, the limits on the intake form and the demo, and the ops page came later. `AS_SERVICE` in `tests/test_data_access.py` lists them, and the test fails if any other function uses it.
 - the per-request workspace check goes as one message (`db.run_alone`): begin, settings, the statement and commit, one round trip.
 - `task.idempotency_key` becomes unique per workspace (016). under row level security an upsert that collides with another workspace's key is refused outright, which tells the caller the other row exists.
 
@@ -30,4 +30,4 @@ supabase's pooler runs in transaction mode: session settings do not survive from
 - the row level security tests send sql with no `where` as `clockwork_user` and check every table: a new table fails them until it has row level security, its policy and its grants.
 - foreign keys are checked past row level security: a row in one workspace may point at an id from another. the repo functions check ownership before linking; composite foreign keys would make the database check it too.
 - code that opens a block on a new thread must set a scope there: a new thread starts with none. sync fastapi dependencies run on a worker thread too, which is why the sign-in dependency is async.
-- realtime, later, needs a select grant and a policy for `authenticated` on the tables it streams.
+- realtime was expected to need a select grant and a policy for `authenticated` on the tables it streams. it does not: it sends only a table's name, and the one policy is on `realtime.messages` (adr-0020).

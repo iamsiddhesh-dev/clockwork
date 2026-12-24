@@ -12,6 +12,8 @@ See docs/adr/0022-undo-paid.md.
 
 from datetime import datetime
 
+from psycopg import Rollback
+
 from . import decisions
 from .db import Conn
 from .repo import NotFound, approvals, deals, invoices, jobs, tasks
@@ -23,20 +25,13 @@ class Refused(Exception):
 
 def mark_paid(conn: Conn, invoice_id: str, *, user_id: str) -> dict:
     """The money arrived. Asked twice, it changes nothing the second time."""
-    # A held reminder has a job waiting to carry it out: held first, before
-    # its card.
-    for job_id in approvals.chase_jobs(conn, user_id=user_id, invoice_id=invoice_id):
-        jobs.lock(conn, job_id, user_id=user_id)
-    stopped = approvals.reject_pending_chases(conn, user_id=user_id, invoice_id=invoice_id)
-    invoice = invoices.lock(conn, invoice_id, user_id=user_id)
-    if invoice["status"] == "paid":
-        _call_off(conn, stopped, user_id)
-        return invoice
-    if invoice["status"] != "sent":
+    invoice = _lock_with_reminders(conn, invoice_id, user_id=user_id)
+    if invoice["status"] not in ("sent", "paid"):
         raise Refused(f"invoice is {invoice['status']!r}, not 'sent'")
-    # One saved while we waited for the invoice, by a job that was writing it.
-    stopped += approvals.reject_pending_chases(conn, user_id=user_id, invoice_id=invoice_id)
+    stopped = approvals.reject_pending_chases(conn, user_id=user_id, invoice_id=invoice_id)
     _call_off(conn, stopped, user_id)
+    if invoice["status"] == "paid":
+        return invoice
 
     deal = deals.get(conn, invoice["deal_id"], user_id=user_id)
     check = tasks.waiting(conn, user_id=user_id, kind="invoice_chase", subject_id=invoice_id)
@@ -49,6 +44,37 @@ def mark_paid(conn: Conn, invoice_id: str, *, user_id: str) -> dict:
     deals.set_stage(conn, invoice["deal_id"], user_id=user_id, stage="won")
     tasks.cancel_pending(conn, user_id=user_id, kind="invoice_chase", subject_id=invoice_id)
     return updated
+
+
+def _lock_with_reminders(conn: Conn, invoice_id: str, *, user_id: str) -> dict:
+    """The invoice, locked with each reminder still to be carried out and the
+    job holding it.
+
+    Which jobs those are is only known by looking, and a yes or a new reminder
+    can land between the look and the lock. Locking what turned up then would
+    be out of order, and could deadlock with the worker carrying it out. So
+    the locks are let go, by going back to a savepoint, and taken again.
+    Once the invoice is held nothing more can turn up: writing a reminder
+    takes that lock first.
+    """
+    while True:
+        with conn.transaction():
+            held = {
+                card["held_job"]
+                for card in approvals.live_chases(conn, user_id=user_id, invoice_id=invoice_id)
+                if card["held_job"]
+            }
+            for job_id in sorted(held):
+                jobs.lock(conn, job_id, user_id=user_id)
+            cards = approvals.live_chases(
+                conn, user_id=user_id, invoice_id=invoice_id, lock=True
+            )
+            if {card["held_job"] for card in cards if card["held_job"]} <= held:
+                invoice = invoices.lock(conn, invoice_id, user_id=user_id)
+                now = approvals.live_chases(conn, user_id=user_id, invoice_id=invoice_id)
+                if {card["id"] for card in now} <= {card["id"] for card in cards}:
+                    return invoice
+            raise Rollback()
 
 
 def _call_off(conn: Conn, stopped: list[dict], user_id: str) -> None:

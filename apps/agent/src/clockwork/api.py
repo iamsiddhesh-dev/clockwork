@@ -1,13 +1,15 @@
 """FastAPI app -- API + agent host.
 
 Routes:
-  GET   /runs                      -> list recent runs (Run Trace panel)
+  GET   /runs                      -> list recent runs
+  GET   /runs/{id}                 -> one run
   POST  /accounts                  -> create a workspace (onboarding step 1)
-  POST  /accounts/signin           -> find the workspace behind an email
+  POST  /demo                      -> fill an anonymous visitor's workspace
+                                       with the demo's rows
   GET   /accounts/me               -> which workspace this is, and its email
   DELETE /accounts/me              -> delete the workspace and everything in it
-  GET   /runs/{id}/events?account= -> SSE stream of agent_event rows
-  GET   /threads                   -> list threads (Threads view)
+  GET   /runs/{id}/events          -> SSE stream of agent_event rows
+  GET   /threads                   -> list threads
   GET   /threads/{id}              -> thread + messages + its deal
   PATCH /threads/{id}              -> set the contact's email address
   POST  /threads/{id}/read         -> read up to this message
@@ -17,18 +19,24 @@ Routes:
   GET   /summary                   -> what the frame shows: counts, the
                                        clock's marks, whose workspace it is
   GET   /overview                  -> everything the dashboard renders
+  GET   /clients                   -> everyone, and where each one stands
+  GET   /clients/{id}              -> a client's page
+  GET   /money                     -> what was quoted and what is owed
+  GET   /activity                  -> what the agent did, newest first
+  GET   /activity/{id}             -> one run, and who it was about
   GET   /deals                     -> list deals (pipeline table)
   POST  /deals/{id}/quote          -> 202 + a run: price the deal
-  GET   /quotes                    -> list quotes (Money screen)
+  GET   /quotes                    -> list quotes
   POST  /quotes/{id}/accepted      -> human records the client said yes
   POST  /quotes/{id}/declined      -> human records the client said no
   POST  /quotes/{id}/invoice       -> raise an invoice for an accepted quote
   GET   /invoices                  -> list invoices
   POST  /invoices/{id}/paid        -> human records payment received
+  POST  /invoices/{id}/paid/undo   -> it was marked paid by mistake
   POST  /invoices/{id}/chase       -> 202 + a run: draft the next reminder
-  GET   /approvals?status=pending  -> list approvals (the signature screen)
+  GET   /approvals?status=pending  -> list approvals
+  GET   /approvals/{id}            -> one letter, with what was said before it
   PATCH /approvals/{id}            -> edit a pending approval's payload
-                                       (the "e" in a/r/e)
   POST  /approvals/{id}/approve    -> 202 + a run: held 10 s, then carried
                                        out and delivered
   POST  /approvals/{id}/undo       -> take back a held yes, or a no
@@ -48,7 +56,16 @@ Routes:
   DELETE /suppressions/{id}        -> take one off
   GET   /stop/{id}/{letter}        -> public: whose letter an opt-out link is in
   POST  /stop/{id}/{letter}        -> public: its reader wants no more email
+  GET   /profile                   -> the freelancer's profile
+  PUT   /profile                   -> create or replace it
+  PATCH /profile                   -> save only what was sent
   POST  /profile/import            -> 202 + a run: read GitHub and a site
+  GET   /sources                   -> the job boards
+  GET   /opportunities             -> leads, best fit first
+  GET   /opportunities/stats       -> totals for the whole workspace
+  GET   /opportunities/{id}        -> one lead, and its pitch if there is one
+  POST  /opportunities/{id}/dismiss -> set a lead aside
+  POST  /opportunities/{id}/restore -> bring it back
   POST  /opportunities/sync        -> 202 + a run: fetch the job boards
   POST  /opportunities/verify      -> 202 + a run: check the links
   POST  /opportunities/score       -> 202 + a run: score leads for fit
@@ -61,12 +78,14 @@ Routes:
   POST  /jobs/{id}/retry           -> send a dead job back to the queue
   POST  /internal/worker/drain     -> run queued jobs and due tasks (Bearer
                                        CRON_SECRET; pg_cron calls it)
+  GET   /ops                       -> the owner's numbers across workspaces
   GET   /health
 
 An approved message goes out from the freelancer's Gmail if they connected
 one and the conversation has an address; otherwise it is recorded as sent and
-they send it themselves (see delivery.py). No email is read: a client's reply
-comes back in through POST /threads/{id}/messages or the public intake form.
+they send it themselves (see delivery.py). With Gmail connected, answers to
+those letters are read from it (see inbox.py). Any other client's words come in
+through POST /threads/{id}/messages or the public intake form.
 
 No route waits for a model or anyone else's server. One that needs either
 answers `202` with a run (`run_id`) that a job is carrying on: follow it on
@@ -84,16 +103,12 @@ Lists are paginated: `?limit=&offset=`, with the unfiltered total in
 an `X-Total-Count` response header rather than wrapped around the body,
 so the shape a caller parses does not change with the feature.
 
-Identity: every route above except /accounts, /accounts/signin, /intake,
-/internal/worker/drain (which takes the scheduler secret instead) and /health
-requires an `X-Clockwork-Account: <uuid>` header naming an existing
-workspace (see auth.py, which is explicit that this identifies rather
-than authenticates). Every route that touches one specific resource (a
+Identity: a route takes a Supabase access token as `Authorization: Bearer`, and
+the token's workspace must exist (see auth.py). POST /accounts and POST /demo,
+which make the workspace, need only the token. /intake, /stop and /health need
+none, and /internal/worker/drain takes the scheduler secret instead. Every route that touches one specific resource (a
 thread, an approval, a run) also checks that resource's own user_id
-matches the caller, so knowing one id never leaks another workspace. The
-SSE route is the one exception to the header rule: browser EventSource
-can't send custom headers, so it takes `?account=` as a query param
-instead, resolved the same way.
+matches the caller, so knowing one id never leaks another workspace.
 
 Background work runs as jobs (worker.py), not in this process: locally
 `python -m clockwork.worker` drains them as they are queued; on Vercel, where
@@ -1317,8 +1332,8 @@ def edit_approval(
     once: Once = Depends(once),
     user_id: str = Depends(get_current_user_id),
 ) -> Response:
-    """Edit a pending approval's payload before deciding on it -- the "e"
-    in the Approval Inbox's a/r/e. Only pending approvals can be edited;
+    """Edit a pending approval's payload before deciding on it.
+    Only pending approvals can be edited;
     merges into the existing payload rather than replacing it wholesale,
     so callers can patch just e.g. {"body": "..."}."""
     def act(conn: Conn) -> dict:

@@ -1,11 +1,16 @@
 """Recording what a client did, and drafting quotes and invoices."""
 
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import psycopg
+
+from clockwork.repo import approvals, invoices
 from clockwork.schemas import QuoteDraft, QuoteLineItem
-from tests.integration.base import DatabaseTest
+from tests.integration.base import LOCAL_DATABASE_URL, DatabaseTest
 
 BROKEN = RuntimeError("the database went away")
 LINES = [{"description": "Build", "amount": 1200.5}]
@@ -107,6 +112,48 @@ class InvoicePaidTest(DatabaseTest):
             self.assertIn(approved, (202, 409))
             self.assertEqual(self.row("invoice", id=invoice)["status"], "paid")
             self.assertEqual(self.row("task", id=task)["status"], "cancelled")
+
+    def test_a_yes_that_lands_while_it_is_being_marked_paid_does_not_deadlock(self):
+        # The yes commits just after the mark looked for held reminders, and a
+        # worker starts on it while the mark holds the reminder's card.
+        _, invoice, _, chase = self.overdue()
+        look, lock = approvals.live_chases, invoices.lock
+        yes, carried = [], []
+
+        with ThreadPoolExecutor(1) as pool:
+            def looked(*args, **kw):
+                found = look(*args, **kw)
+                if not yes:
+                    yes.append(self.post(f"/approvals/{chase}/approve").status_code)
+                return found
+
+            def locked(*args, **kw):
+                if not carried:
+                    carried.append(pool.submit(self.end_hold, chase))
+                    self.wait_for_a_blocked_query()
+                return lock(*args, **kw)
+
+            with patch("clockwork.payments.approvals.live_chases", looked), \
+                 patch("clockwork.payments.invoices.lock", locked), \
+                 self.assertNoLogs("clockwork.worker", "WARNING"):  # it may be the one refused
+                paid = self.post(f"/invoices/{invoice}/paid").status_code
+                carried[0].result(timeout=20)
+
+        self.assertEqual((yes, paid), ([202], 200))
+        self.assertEqual(self.row("approval", id=chase)["status"], "rejected")
+        self.assertEqual(self.rows("outbox", approval_id=chase), [])
+
+    def wait_for_a_blocked_query(self) -> None:
+        # Not self.db: the worker's side of the test may be the one waiting on it.
+        with psycopg.connect(LOCAL_DATABASE_URL, autocommit=True) as own:
+            for _ in range(100):
+                if own.execute(
+                    "select 1 from pg_stat_activity where wait_event_type = 'Lock' "
+                    "and datname = current_database()"
+                ).fetchone():
+                    return
+                time.sleep(0.05)
+        self.fail("the worker never met the mark")
 
 
 class DraftTest(DatabaseTest):
