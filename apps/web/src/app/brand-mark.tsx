@@ -1,14 +1,13 @@
-/**
- * The mark as plain, self-contained SVG, for the generated images (home-screen
- * icon, link preview), which are drawn outside the page and have none of its
- * CSS. White on the band's orange. Same drawing as components/shell/logo.tsx.
- */
-export function BrandMark({ size }: { size: number }) {
+import { DIAMOND, HANDS, INK, ORANGE, RING } from "@/lib/mark";
+
+/** The mark as self-contained SVG, for the generated images (icons, link
+ *  preview), which are drawn outside the page and have none of its CSS. */
+export function BrandMark({ size, ink = INK, diamond = ORANGE }: { size: number; ink?: string; diamond?: string }) {
   return (
     <svg width={size} height={size} viewBox="0 0 64 64">
-      <path d="M46.85 12.3A24.7 24.7 0 1 0 46.85 51.7" fill="none" stroke="#fff" strokeWidth="7.6" />
-      <path d="M31 17.5v14.5h11.5" fill="none" stroke="#fff" strokeWidth="6" />
-      <path d="M54 22.5l9.5 9.5-9.5 9.5-9.5-9.5z" fill="#fff" />
+      <path d={RING.d} fill="none" stroke={ink} strokeWidth={RING.width} />
+      <path d={HANDS.d} fill="none" stroke={ink} strokeWidth={HANDS.width} />
+      <path d={DIAMOND} fill={diamond} />
     </svg>
   );
 }

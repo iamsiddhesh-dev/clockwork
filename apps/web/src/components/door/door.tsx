@@ -23,6 +23,7 @@ export function Door({
   panel,
   person,
   wide,
+  branded,
 }: {
   children: React.ReactNode;
   /** Left out where nothing should push a choice. */
@@ -30,6 +31,8 @@ export function Door({
   /** Whose page a stranger is on. */
   person?: { name: string; title: string | null } | null;
   wide?: boolean;
+  /** Shows the logo on a page that has no panel. */
+  branded?: boolean;
 }) {
   const side = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -51,7 +54,7 @@ export function Door({
             </span>
           </div>
         ) : (
-          panel && (
+          (panel || branded) && (
             <span className="logo">
               <Mark />
               Clockwork

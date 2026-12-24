@@ -58,7 +58,7 @@ const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL
     ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
     : "http://localhost:3000";
 
-const TITLE = "Clockwork — the business half of freelancing, handled";
+const TITLE = "Clockwork — runs on your yes";
 const DESCRIPTION =
   "An autonomous agent for freelancers. It finds real work, scores it against your profile, drafts pitches and quotes, invoices, and chases payment — and nothing is sent until you approve it.";
 

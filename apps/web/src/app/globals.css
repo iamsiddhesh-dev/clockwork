@@ -155,8 +155,6 @@ button:disabled {
   }
 }
 
-/* The clock runs all the way round but for one gap, your move. With nothing
-   waiting the gap closes. */
 .logo {
   display: inline-flex;
   align-items: center;
@@ -167,25 +165,6 @@ button:disabled {
 .logo svg {
   overflow: visible;
   flex: none;
-}
-.logo-hand {
-  transform-origin: 32px 32px;
-  transition: transform 0.9s var(--spring);
-}
-.logo-gap {
-  stroke-dasharray: 1;
-  stroke-dashoffset: 1;
-  transition: stroke-dashoffset 0.7s var(--g);
-}
-.logo-move {
-  transform-origin: 54px 32px;
-  transition: transform 0.5s var(--spring);
-}
-.logo[data-whole="true"] .logo-gap {
-  stroke-dashoffset: 0;
-}
-.logo[data-whole="true"] .logo-move {
-  transform: scale(0) rotate(90deg);
 }
 
 /* ── controls ────────────────────────────────────────────────────── */
@@ -1597,6 +1576,19 @@ textarea.input {
   transform: translateX(100%);
 }
 
+/* ── nothing here ────────────────────────────────────────────────── */
+
+.lost {
+  padding-top: 40px;
+  border-top: 1px solid var(--line);
+}
+.lost p {
+  margin: 0 0 32px;
+  color: var(--or);
+  font: 400 clamp(96px, 22vw, 220px) / 0.9 var(--serif);
+  letter-spacing: -0.04em;
+}
+
 /* ── operations ──────────────────────────────────────────────────── */
 
 .ops .line {
@@ -1649,6 +1641,10 @@ textarea.input {
 }
 .door.solo .door-way {
   grid-template-rows: 1fr;
+}
+/* A dead link has no panel but keeps the logo, at the top. */
+.door.solo .door-way:has(> .logo) {
+  grid-template-rows: auto 1fr;
 }
 .door-enter {
   grid-row: -2;

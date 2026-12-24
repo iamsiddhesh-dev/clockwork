@@ -19,13 +19,13 @@ type Freelancer = {
 export default async function IntakePage(props: PageProps<"/intake/[account]">) {
   const { account } = await props.params;
 
-  const response = await fetch(`${apiBase()}/intake/${account}`, { cache: "no-store" }).catch(
-    () => null,
-  );
+  const response = await fetch(`${apiBase()}/intake/${account}`, { cache: "no-store" });
 
-  // A 404 means the link is wrong or the freelancer never set up. There is
-  // nobody to write to, and a form that goes nowhere would be worse.
-  if (!response || !response.ok) notFound();
+  // A 404 means the link is wrong or the freelancer never set up (422: not an
+  // id at all). There is nobody to write to, and a form that goes nowhere would
+  // be worse. Anything else is the api's trouble, not a wrong link.
+  if (response.status === 404 || response.status === 422) notFound();
+  if (!response.ok) throw new Error(`intake page: the API answered ${response.status}`);
 
   const freelancer = (await response.json()) as Freelancer;
   return (

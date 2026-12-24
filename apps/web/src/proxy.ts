@@ -66,6 +66,6 @@ export const config = {
     // gap while testing: a plain .txt file under public/ was getting
     // redirected instead of served. The link preview and the phone's icon
     // are made by routes with no extension, and read by nobody signed in.
-    "/((?!_next/static|_next/image|favicon.ico|opengraph-image|apple-icon|.*\.(?:svg|png|jpg|jpeg|gif|webp|ico|txt|pdf|woff2?|css|js|map)$).*)",
+    "/((?!_next/static|_next/image|favicon.ico|opengraph-image|apple-icon|icons/|manifest.webmanifest|.*\.(?:svg|png|jpg|jpeg|gif|webp|ico|txt|pdf|woff2?|css|js|map)$).*)",
   ],
 };
