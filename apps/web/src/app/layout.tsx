@@ -95,6 +95,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="en"
       // Changed before the first paint for someone who picked dark.
       data-theme="light"
+      // The front page scrolls smoothly to its parts; going to another page
+      // must not.
+      data-scroll-behavior="smooth"
       className={`${geist.variable} ${geistSerif.variable} ${geistSerifRest.variable} ${geistMono.variable}`}
       suppressHydrationWarning
     >

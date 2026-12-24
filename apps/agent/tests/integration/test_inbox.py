@@ -377,6 +377,17 @@ class WhoMayReadTest(InboxTest):
         with run_context(user_id=self.me, run_id=None):
             self.assertFalse(read_email(), "does not leak into other work")
 
+    def test_an_answer_pasted_in_counts_too(self):
+        """A pitch sent through a job board: neither Gmail nor the form was used."""
+        thread, _ = self.conversation(self.me)
+        self.db.execute("update thread set channel = 'outbound_pitch' where id = %s", [thread])
+        res = self.post(f"/threads/{thread}/messages", json={"body": "Can you start in May?"})
+        self.assertEqual(res.status_code, 202, res.text)
+        model = Seeing(says("Read it."))
+        with patch("clockwork.agent.get_model", return_value=model):
+            self.drain()
+        self.assertEqual(model.private, [True])
+
     def test_a_reminder_written_from_the_deal_counts_too(self):
         """It never reads the conversation, but the deal's words came from it."""
         self.google.receive(self.on)

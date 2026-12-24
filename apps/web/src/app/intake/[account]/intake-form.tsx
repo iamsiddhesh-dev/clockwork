@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { Door } from "@/components/door/door";
 import { API_URL } from "@/lib/api";
@@ -156,7 +157,10 @@ export function IntakeForm({
         </>
       )}
       <div className="door-ends">
-        <span>Made with Clockwork</span>
+        <span>
+          Made with Clockwork, which keeps what you send for {first}.{" "}
+          <Link href="/privacy">Privacy</Link>
+        </span>
       </div>
     </Door>
   );

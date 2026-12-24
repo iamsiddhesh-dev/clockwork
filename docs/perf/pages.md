@@ -99,3 +99,18 @@ two pages have no old one (median of 3, not in turns): a letter 3.5 s, 442 ms, 2
 - **one client** blocks longer and sends 71 kB more: the page now holds the letter, the whole conversation and its markdown.
 - **document time** roughly doubled on the pages that now read more on the server. all are near 100 ms or under, with the database on the same machine.
 
+## the front page
+date: 2026-12-24. same laptop, a production build, signed out, lighthouse 12 with its default mobile throttling, three runs. there was no page here before, so there is no "before".
+
+| page | first content s | largest paint s | tbt ms | score | js kB | server ms (median of 20) |
+|---|---|---|---|---|---|---|
+| `/` signed out | 0.9 (0.9 to 1.1) | 2.9 (2.9 to 3.0) | 599 (577 to 853) | 80 (75 to 80) | 177 | 5.6 |
+| `/privacy` | | | | | | 5.6 |
+| `/terms` | | | | | | 7.1 |
+| `/signin`, to compare | | | | | | 14.4 |
+
+- accessibility and seo score 100. layout shift 0. the document is 11 kB sent, styles 16 kB, fonts 49 kB, no pictures.
+- the largest paint is the headline. it waits for the styles and the first layout of the whole page, not for a download.
+- the motion runs at 58 frames a second in headless chrome at full speed. what is off screen is not drawn, and with reduced motion nothing moves by itself.
+- **not done: skipping the layout of what is below the fold** (`content-visibility`). it would shorten the first layout, and the bar's links would land in the wrong place while heights are still guesses. not measured.
+- not measured: vercel, a real phone, inp.

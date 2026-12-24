@@ -37,9 +37,12 @@ ROOT = Path(__file__).resolve().parents[4]
 WEB = ROOT / "apps" / "web"
 LIGHTHOUSE = "lighthouse@12"
 PAGES = [
+    "/",
     "/onboarding", "/today", "/today/{letter}", "/approvals", "/clients", "/clients/{thread}",
     "/leads", "/money", "/activity", "/settings", "/intake/{account}",
 ]
+#: Measured signed out: signed in, it is only a redirect.
+PUBLIC = {"/"}
 #: Publishes what the browser and the web server have to reach.
 PORTS = 'services:\n  api:\n    ports: ["8000:8000"]\n  fake:\n    ports: ["9000:9000"]\n'
 WEB_ENV = {
@@ -228,11 +231,14 @@ def main() -> None:
         print("| page | first byte ms | document ms | score | fcp s | lcp s | tbt ms | cls | js kB |")
         print("|---|---|---|---|---|---|---|---|---|", flush=True)
         for page in PAGES:
-            if args.only and not any(part in page for part in args.only):
+            if args.only and not any(
+                part == page or (part != "/" and part in page) for part in args.only
+            ):
                 continue
             path = page.format(thread=thread, letter=letter, account=seeded["user_id"])
             # setting up is only shown to a workspace that has no profile
-            cookie = session_cookie(empty if page == "/onboarding" else seeded)
+            cookie = "" if page in PUBLIC else session_cookie(
+                empty if page == "/onboarding" else seeded)
             headers.write_text(json.dumps({"Cookie": cookie}))
             server = server_times(path, cookie)
             runs = [lighthouse(path, headers, work / "report.json") for _ in range(args.runs)]

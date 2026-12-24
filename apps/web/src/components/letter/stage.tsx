@@ -9,7 +9,7 @@ const OF_LETTER: Record<string, number> = { send_quote: 2, send_invoice: 3, send
 
 /** How far the work with this client is: null when there is none yet, or it
  *  came to nothing. `action` is the letter waiting, or the latest thing owed. */
-function stageOf(deal: Deal | null, action: string | null, paid: boolean): number | null {
+function stageOf(deal: Pick<Deal, "stage"> | null, action: string | null, paid: boolean): number | null {
   if (!deal || deal.stage === "lost") return null;
   if (paid) return 4;
   return Math.max(OF_DEAL[deal.stage], OF_LETTER[action ?? ""] ?? 0);
@@ -21,7 +21,7 @@ export function Stage({
   paid,
   mark,
 }: {
-  deal: Deal | null;
+  deal: Pick<Deal, "stage"> | null;
   action: string | null;
   paid: boolean;
   mark: LineMark;

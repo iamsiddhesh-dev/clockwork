@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta name="supported-color-schemes" content="light dark">
+    <title>Your sign-in link</title>
+    <style>
+      @media (prefers-color-scheme: dark) {
+        .page { background: #0e0f12 !important; }
+        .ink { color: #f2f2f0 !important; }
+        .sub { color: #aeb1b8 !important; }
+        .foot { border-color: #25272c !important; }
+      }
+      @media (max-width: 520px) {
+        .pad { padding-left: 24px !important; padding-right: 24px !important; }
+      }
+    </style>
+  </head>
+  <body class="page" style="margin:0;padding:0;background:#ffffff;">
+    <div style="display:none;max-height:0;overflow:hidden;">Opens your workspace. It works once.</div>
+    <table class="page" role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;">
+      <tr>
+        <td class="pad" bgcolor="#d04800" style="padding:26px 48px 0;background:#d04800;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;margin:0 auto;">
+            <tr>
+              <td colspan="16" style="padding-bottom:22px;font:400 24px/28px Georgia,'Times New Roman',serif;letter-spacing:-0.5px;color:#ffffff;">Clockwork</td>
+            </tr>
+            <tr>
+              <td height="16" valign="bottom" style="padding:0;font-size:0;line-height:0;"><div style="width:1px;height:16px;background:#ffffff;">&nbsp;</div></td>
+              <td height="9" valign="bottom" style="padding:0;font-size:0;line-height:0;"><div style="width:1px;height:9px;background:#ffffff;">&nbsp;</div></td>
+              <td height="9" valign="bottom" style="padding:0;font-size:0;line-height:0;"><div style="width:1px;height:9px;background:#ffffff;">&nbsp;</div></td>
+              <td height="9" valign="bottom" style="padding:0;font-size:0;line-height:0;"><div style="width:1px;height:9px;background:#ffffff;">&nbsp;</div></td>
+              <td height="16" valign="bottom" style="padding:0;font-size:0;line-height:0;"><div style="width:1px;height:16px;background:#ffffff;">&nbsp;</div></td>
+              <td height="9" valign="bottom" style="padding:0;font-size:0;line-height:0;"><div style="width:1px;height:9px;background:#ffffff;">&nbsp;</div></td>
+              <td height="9" valign="bottom" style="padding:0;font-size:0;line-height:0;"><div style="width:1px;height:9px;background:#ffffff;">&nbsp;</div></td>
+              <td height="9" valign="bottom" style="padding:0;font-size:0;line-height:0;"><div style="width:1px;height:9px;background:#ffffff;">&nbsp;</div></td>
+              <td height="16" valign="bottom" style="padding:0;font-size:0;line-height:0;"><div style="width:1px;height:16px;background:#ffffff;">&nbsp;</div></td>
+              <td height="9" valign="bottom" style="padding:0;font-size:0;line-height:0;"><div style="width:1px;height:9px;background:#ffffff;">&nbsp;</div></td>
+              <td height="9" valign="bottom" style="padding:0;font-size:0;line-height:0;"><div style="width:1px;height:9px;background:#ffffff;">&nbsp;</div></td>
+              <td height="9" valign="bottom" style="padding:0;font-size:0;line-height:0;"><div style="width:1px;height:9px;background:#ffffff;">&nbsp;</div></td>
+              <td height="16" valign="bottom" style="padding:0;font-size:0;line-height:0;"><div style="width:1px;height:16px;background:#ffffff;">&nbsp;</div></td>
+              <td height="9" valign="bottom" style="padding:0;font-size:0;line-height:0;"><div style="width:1px;height:9px;background:#ffffff;">&nbsp;</div></td>
+              <td height="9" valign="bottom" style="padding:0;font-size:0;line-height:0;"><div style="width:1px;height:9px;background:#ffffff;">&nbsp;</div></td>
+              <td height="9" valign="bottom" style="padding:0;font-size:0;line-height:0;"><div style="width:1px;height:9px;background:#ffffff;">&nbsp;</div></td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+      <tr>
+        <td class="pad" style="padding:44px 48px 48px;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;margin:0 auto;">
+            <tr>
+              <td class="ink" style="font:400 36px/40px Georgia,'Times New Roman',serif;letter-spacing:-0.9px;color:#101114;">Your sign-in link</td>
+            </tr>
+            <tr>
+              <td class="sub" style="padding-top:12px;font:400 16px/25px Helvetica,Arial,sans-serif;color:#54575e;">Press the button to open your workspace. The link works once, and only for a short while.</td>
+            </tr>
+            <tr>
+              <td style="padding:28px 0 32px;">
+                <table role="presentation" cellpadding="0" cellspacing="0">
+                  <tr>
+                    <td bgcolor="#d04800" style="background:#d04800;">
+                      <a href="{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=email" style="display:inline-block;padding:15px 26px;font:500 16px/20px Helvetica,Arial,sans-serif;color:#ffffff;text-decoration:none;">Sign in</a>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+            <tr>
+              <td class="sub foot" style="padding-top:20px;border-top:1px solid #e7e7e9;font:400 14px/22px Helvetica,Arial,sans-serif;color:#54575e;">If you did not ask for this, ignore it. Nobody can sign in without the link.</td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>

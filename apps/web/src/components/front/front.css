@@ -1,0 +1,1576 @@
+/* ── the front page ──────────────────────────────────────────────────
+   It wears the app's own styles (globals.css): marks, buttons, letters, and
+   the whole app inside a window. Here is only what the app has no use for.
+   Every name starts with f-. One grid of twelve columns, one left edge. */
+
+.front {
+  --page: max(clamp(20px, 4.6vw, 64px), calc((100vw - 1312px) / 2));
+  /* the dark parts, the same in both looks */
+  --night: #101114;
+  --bar: 68px;
+}
+[data-theme="dark"] .front {
+  --night: #17191d;
+}
+html:has(.front) {
+  scroll-behavior: smooth;
+  scroll-padding-top: 68px;
+}
+.f-wrap {
+  position: relative;
+  padding-inline: var(--page);
+}
+.f-h1,
+.f-h2,
+.f-h3 {
+  margin: 0;
+  font-family: var(--serif);
+  font-weight: 400;
+}
+.f-h1 {
+  font-size: clamp(39px, min(6vw, 10.6vh), 86px);
+  line-height: 1;
+  letter-spacing: -0.034em;
+}
+.f-h2 {
+  font-size: clamp(35px, 4.05vw, 58px);
+  line-height: 1.03;
+  letter-spacing: -0.031em;
+}
+.f-h3 {
+  font-size: clamp(28px, 2.9vw, 40px);
+  line-height: 1.08;
+  letter-spacing: -0.026em;
+  text-wrap: balance;
+}
+.f-l {
+  display: block;
+  overflow: hidden;
+  padding-bottom: 0.18em;
+  margin-bottom: -0.18em;
+}
+.f-l b {
+  display: block;
+  font-weight: 400;
+}
+[data-rise="below"] .f-l b {
+  transform: translateY(118%);
+}
+[data-rise="in"] .f-l b {
+  transition: transform 0.9s var(--g);
+}
+[data-rise="in"] .f-l:nth-child(2) b {
+  transition-delay: 0.07s;
+}
+[data-rise="in"] .f-l:nth-child(3) b {
+  transition-delay: 0.14s;
+}
+.f-go {
+  display: flex;
+  gap: 10px;
+}
+.btn.f-big {
+  height: 50px;
+  padding: 0 22px;
+  font-size: 16px;
+}
+.btn[data-pressed="true"] {
+  scale: 0.96;
+}
+/* What went wrong with the demo, wherever it was pressed. */
+.f-wrong {
+  position: fixed;
+  z-index: 9;
+  left: 50%;
+  bottom: 28px;
+  translate: -50%;
+  width: max-content;
+  max-width: calc(100vw - 40px);
+  padding: 13px 18px;
+  background: #101114;
+  color: #fff;
+  font: 400 15px/24px var(--sans);
+  box-shadow: 0 0 0 1px #ffffff26;
+}
+.f-part {
+  padding-block: clamp(80px, 9.4vw, 136px);
+}
+.f-night {
+  background: var(--night);
+  color: #fff;
+}
+.f-head {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  column-gap: 24px;
+  align-items: end;
+  margin-bottom: clamp(36px, 4.2vw, 60px);
+}
+.f-head p {
+  max-width: 31em;
+  padding-bottom: 4px;
+  color: var(--sub);
+  font-size: 18px;
+  line-height: 28px;
+  text-wrap: pretty;
+}
+.f-night .f-head p {
+  color: #ffffffb3;
+}
+@keyframes f-come {
+  from {
+    opacity: 0;
+    transform: translateY(9px);
+  }
+}
+.f-came > * {
+  animation: f-come 0.42s var(--g) backwards;
+}
+.f-came > :nth-child(2) {
+  animation-delay: 45ms;
+}
+.f-came > :nth-child(3) {
+  animation-delay: 90ms;
+}
+
+/* ── the bar ─────────────────────────────────────────────────────── */
+
+.f-bar {
+  position: sticky;
+  top: 0;
+  z-index: 8;
+  height: var(--bar);
+  background: var(--bg);
+  box-shadow: 0 1px 0 transparent;
+  transition: box-shadow 0.3s;
+}
+.f-bar[data-past="true"] {
+  box-shadow: 0 1px 0 var(--line);
+}
+.f-bar .f-wrap {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  height: 100%;
+}
+.f-bar .logo {
+  justify-self: start;
+}
+.f-bar nav {
+  display: flex;
+  gap: 32px;
+  color: var(--sub);
+  font-size: 15.5px;
+}
+.f-bar nav a {
+  padding: 8px 0;
+  transition: color 0.18s;
+}
+.f-bar nav a:hover {
+  color: var(--ink);
+}
+.f-ways {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+}
+.f-bar .btn.quiet {
+  margin-right: -12px;
+}
+.f-bar form {
+  margin-left: 18px;
+  transition:
+    opacity 0.3s,
+    visibility 0.3s;
+}
+.f-bar[data-past="false"] form {
+  position: absolute;
+  opacity: 0;
+  visibility: hidden;
+}
+
+/* ── the movement ────────────────────────────────────────────────── */
+
+.f-hero {
+  height: max(calc(100svh - var(--bar)), 660px);
+  overflow: clip;
+}
+.f-hero > .f-wrap {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding-top: clamp(20px, 4.6vh, 52px);
+}
+.f-under {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 24px;
+  margin-top: clamp(14px, 2.4vh, 24px);
+}
+.f-under > p {
+  max-width: 35em;
+  color: var(--sub);
+  font-size: 18.5px;
+  line-height: 28px;
+}
+.f-works {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  margin-top: clamp(18px, 3.4vh, 40px);
+}
+.f-wheel {
+  position: absolute;
+  max-width: none;
+  overflow: visible;
+  will-change: transform;
+}
+.f-body {
+  fill: var(--bg);
+  stroke: var(--ink);
+  stroke-width: 1.25;
+  stroke-linejoin: round;
+}
+.f-ring {
+  fill: none;
+  stroke: var(--ink);
+  opacity: 0.55;
+}
+.f-jewel {
+  fill: var(--or);
+}
+.f-solid .f-body {
+  fill: var(--ink);
+  stroke: none;
+}
+.f-solid .f-ring {
+  stroke: var(--bg);
+  opacity: 0.42;
+}
+.f-solid .f-jewel {
+  fill: var(--bg);
+}
+.f-you .f-body {
+  fill: var(--or);
+  stroke: none;
+}
+.f-tick {
+  stroke: #fff;
+  opacity: 0.6;
+}
+.f-tick.f-five {
+  stroke-width: 1.6;
+  opacity: 1;
+}
+.f-hair {
+  position: absolute;
+  max-width: none;
+  overflow: visible;
+  pointer-events: none;
+}
+.f-hair path {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 1.3;
+  opacity: 0.72;
+}
+.f-works[data-waiting="true"] .f-hair {
+  animation: f-beat 1.15s infinite alternate ease-in-out;
+}
+@keyframes f-beat {
+  from {
+    transform: rotate(-13deg) scale(0.965);
+  }
+  to {
+    transform: rotate(13deg) scale(1.03);
+  }
+}
+.f-yes {
+  position: absolute;
+  translate: -50% -50%;
+  overflow: hidden;
+  border-radius: 50%;
+  background: #fff;
+  color: #101114;
+  font-family: var(--serif);
+  line-height: 1;
+  letter-spacing: -0.02em;
+  text-align: center;
+  text-indent: -99em;
+  scale: 0.36;
+  transition: scale 0.55s var(--g);
+}
+.f-works[data-waiting="true"] .f-yes {
+  text-indent: 0;
+  scale: 1;
+  transition: scale 0.6s var(--spring);
+}
+.f-works[data-waiting="true"] .f-yes:hover {
+  scale: 1.07;
+}
+.f-works[data-waiting="true"] .f-yes:active {
+  scale: 0.94;
+}
+.f-lead {
+  position: absolute;
+  width: 1px;
+  background: var(--line2);
+}
+.f-rail {
+  --apart: 20%;
+  position: relative;
+  flex: none;
+  height: 64px;
+  margin-top: 14px;
+  color: var(--faint);
+}
+.f-rail::before {
+  content: "";
+  position: absolute;
+  inset: 4px 0 auto;
+  height: 1px;
+  background: var(--line2);
+}
+.f-rail li {
+  position: absolute;
+  top: 0;
+  left: calc(50% + var(--i, 0) * var(--apart));
+  translate: -50%;
+  display: grid;
+  justify-items: center;
+  gap: 13px;
+  white-space: nowrap;
+  transition: color 0.3s;
+}
+.f-rail li[data-on="true"] {
+  color: var(--ink);
+}
+.f-rail .mark {
+  background: var(--bg);
+  outline: 6px solid var(--bg);
+}
+.f-rail .mark.done {
+  background: var(--ink);
+}
+.f-rail .mark.you {
+  background: var(--or);
+  outline: 0;
+}
+.f-rail .f-runner-way {
+  left: 0;
+  top: 4.5px;
+  translate: none;
+}
+.f-runner {
+  position: absolute;
+  left: -6.5px;
+  top: 0;
+  width: 13px;
+  height: 13px;
+  background: var(--or);
+  outline: 4px solid var(--bg);
+  will-change: transform;
+}
+.f-job {
+  flex: none;
+  display: grid;
+  grid-template-columns: 9px 176px minmax(0, 1fr) 116px 150px;
+  gap: 0 18px;
+  align-items: center;
+  height: 62px;
+  margin-bottom: clamp(10px, 2.4vh, 26px);
+  border-block: 1px solid var(--line);
+}
+.f-job > span {
+  overflow: hidden;
+}
+.f-job :is(b, strong) {
+  display: block;
+  overflow: hidden;
+  color: var(--sub);
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.f-job strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+.f-job > span:nth-of-type(n + 3) b {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.f-job > span:nth-of-type(4) .f-when {
+  color: var(--faint);
+}
+.f-job > span:nth-of-type(4) .f-when[data-on="true"] {
+  color: var(--or-ink);
+}
+.f-roll {
+  animation: f-roll 0.42s var(--g) backwards;
+}
+@keyframes f-roll {
+  from {
+    transform: translateY(105%);
+  }
+}
+
+/* ── one job, five letters ───────────────────────────────────────────
+   The second column starts on the same line in every part of the page. */
+
+.f-story {
+  display: grid;
+  grid-template-columns: calc((100% - 24px) * 5 / 12 + 23px) minmax(0, 1fr);
+  min-height: 640px;
+  border: 1px solid var(--line2);
+}
+.f-steps {
+  display: flex;
+  flex-direction: column;
+  padding: 14px 0;
+  border-right: 1px solid var(--line2);
+}
+.f-steps li {
+  position: relative;
+  flex: 1;
+  display: grid;
+  grid-template-columns: 9px minmax(0, 1fr) auto;
+  gap: 0 18px;
+  align-content: center;
+  align-items: center;
+  padding: 0 28px;
+  color: var(--faint);
+  transition: color 0.3s;
+}
+.f-steps li::before {
+  content: "";
+  position: absolute;
+  left: 32px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--line2);
+}
+.f-steps li:first-child::before {
+  top: 50%;
+}
+.f-steps li:last-child::before {
+  bottom: 50%;
+}
+.f-steps .mark {
+  outline: 7px solid var(--bg);
+}
+.f-steps .mark.next {
+  background: var(--bg);
+}
+.f-steps .mark:is(.you, .held) {
+  outline-width: 5px;
+}
+.f-steps strong {
+  font: 400 25px/30px var(--serif);
+  letter-spacing: -0.02em;
+}
+.f-steps small {
+  grid-column: 2/4;
+  max-height: 0;
+  overflow: hidden;
+  font-size: 15px;
+  line-height: 21px;
+  opacity: 0;
+  transition:
+    max-height 0.42s var(--g),
+    opacity 0.3s;
+}
+.f-steps [data-at="past"] {
+  color: var(--sub);
+}
+.f-steps [data-at="now"] {
+  color: var(--ink);
+}
+.f-steps [data-at="now"] small {
+  max-height: 44px;
+  color: var(--sub);
+  opacity: 1;
+}
+.f-ground {
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding: 48px 32px 64px;
+  overflow: clip;
+  background: #ffb27a;
+}
+.f-paint {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.f-pile {
+  position: relative;
+  width: min(580px, 100%);
+}
+.f-pile > i {
+  position: absolute;
+  inset: 0;
+  background: var(--bg);
+  box-shadow: 0 0 0 1px #d0480024;
+}
+.f-pile > i:nth-child(1) {
+  transform: translateY(24px) scaleX(0.93);
+  opacity: 0.55;
+}
+.f-pile > i:nth-child(2) {
+  transform: translateY(12px) scaleX(0.965);
+  opacity: 0.8;
+}
+.f-pile .letter {
+  position: relative;
+  border-color: transparent;
+  box-shadow: 0 34px 60px -30px #7a2c0099;
+}
+.f-pile .letter.f-leaving {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.front .letter-to h3 {
+  margin: 0;
+  font: 500 15px/24px var(--sans);
+  white-space: nowrap;
+}
+.f-pile .letter-text {
+  min-height: 322px;
+}
+.f-pile .letter-foot {
+  min-height: 71px;
+}
+.f-pile .letter-foot .end {
+  color: var(--faint);
+  font-size: 14.5px;
+}
+.f-sum {
+  padding: 34px 0 8px;
+  font: 400 84px/92px var(--serif);
+  letter-spacing: -0.04em;
+}
+
+/* ── the app in a window ─────────────────────────────────────────── */
+
+.f-win {
+  --x: 44px;
+  --rail: 244px;
+  position: relative;
+  height: 772px;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--ink);
+  /* What the app fixes to the screen, it fixes to this. */
+  transform: translateZ(0);
+}
+.f-scroll {
+  height: 100%;
+  overflow: hidden;
+}
+/* A page scrolled past must not get caught in it. */
+.f-scroll[data-live="true"] {
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.f-win .page {
+  max-width: none;
+  padding-bottom: 40px;
+}
+.f-win .page[data-still="true"] {
+  animation: none;
+}
+.f-win .title {
+  font-size: clamp(34px, 3.7vw, 46px);
+}
+.f-win .toasts {
+  right: var(--x);
+}
+.f-win .line[data-shown]::before {
+  opacity: 1;
+}
+
+/* ── the month ───────────────────────────────────────────────────── */
+
+.f-dates {
+  padding-bottom: clamp(64px, 7vw, 104px);
+}
+.f-month {
+  height: 208px;
+  background: var(--or);
+  color: #fff;
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+}
+.f-month:active {
+  cursor: grabbing;
+}
+.f-month:focus-visible {
+  outline-color: #fff;
+  outline-offset: -6px;
+}
+.f-month .f-wrap {
+  height: 100%;
+}
+.f-rule {
+  position: relative;
+  height: 100%;
+}
+.f-t {
+  position: absolute;
+  top: 120px;
+  width: 1px;
+  height: 14px;
+  background: #ffffff80;
+}
+.f-t.f-day {
+  height: 24px;
+  background: #ffffffd9;
+}
+.f-date {
+  position: absolute;
+  top: 160px;
+  translate: -50%;
+  font-size: 14px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.f-date.f-edge {
+  translate: 0;
+}
+.f-moment {
+  position: absolute;
+  top: 78px;
+  display: grid;
+  place-items: center;
+  width: 29px;
+  height: 29px;
+  margin-left: -14px;
+}
+.f-moment i {
+  width: 13px;
+  height: 13px;
+  box-shadow: inset 0 0 0 1.5px #fff;
+  transition:
+    rotate 0.5s var(--spring),
+    background 0.3s,
+    scale 0.3s;
+}
+.f-moment[data-at] i {
+  background: #fff;
+}
+.f-moment[data-at="now"] i {
+  rotate: 45deg;
+  scale: 0.92;
+}
+/* As wide as the ruler, so that a share of itself is a share of the month. */
+.f-now {
+  position: absolute;
+  left: 0;
+  top: 120px;
+  width: 100%;
+  pointer-events: none;
+  will-change: transform;
+}
+.f-now b {
+  display: block;
+  width: 3px;
+  height: 36px;
+  margin-left: -1px;
+  background: #fff;
+}
+.f-label {
+  position: absolute;
+  left: 0;
+  top: 38px;
+  font-size: 17px;
+  line-height: 24px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: transform 0.42s var(--g);
+}
+.f-label span {
+  display: block;
+  width: max-content;
+  animation: fade 0.3s;
+}
+.f-on-day {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  column-gap: 24px;
+  align-items: start;
+  min-height: 372px;
+  padding-top: clamp(36px, 4.2vw, 60px);
+}
+.f-on-day > div {
+  padding-right: 48px;
+}
+.f-date-of {
+  color: var(--faint);
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.f-on-day .f-h3 {
+  margin-top: 8px;
+}
+.f-tell {
+  max-width: 27em;
+  margin-top: 16px;
+  color: var(--sub);
+  font-size: 17px;
+  line-height: 27px;
+}
+.f-on-day .letter-text {
+  min-height: 150px;
+  animation: fade 0.42s;
+}
+.f-on-day .letter-foot {
+  position: static;
+  min-height: 57px;
+}
+
+/* ── nothing turns without you ───────────────────────────────────── */
+
+.f-yours {
+  padding-bottom: 0;
+  overflow: clip;
+}
+.f-yours .f-head {
+  margin-bottom: 0;
+}
+.f-gap {
+  position: relative;
+  height: min(calc(27vw + 80px), 520px);
+  overflow: clip;
+  border-bottom: 1px solid #ffffff4d;
+}
+.f-gap .f-body {
+  fill: var(--night);
+  stroke: #ffffffb3;
+}
+.f-gap .f-ring {
+  stroke: #fff;
+  opacity: 0.4;
+}
+.f-gap .f-solid .f-body {
+  fill: #fff;
+  stroke: none;
+}
+.f-gap .f-solid .f-ring {
+  stroke: var(--night);
+}
+.f-gap .f-solid .f-jewel {
+  fill: var(--night);
+}
+.f-gap .f-you .f-body {
+  fill: var(--or);
+  stroke: none;
+}
+.f-hub {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: #fff;
+  color: #101114;
+  font-family: var(--serif);
+  line-height: 1;
+  letter-spacing: -0.02em;
+  text-align: center;
+  transition: scale 0.4s var(--spring);
+  will-change: translate;
+}
+.f-hub:hover {
+  scale: 1.05;
+}
+.f-hub:active {
+  scale: 0.95;
+}
+.f-hub:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 5px;
+}
+.f-side {
+  position: absolute;
+  translate: -50%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font: 400 clamp(20px, 1.95vw, 28px)/34px var(--serif);
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  transition: color 0.4s;
+}
+.f-side span {
+  animation: f-come 0.42s var(--g) backwards;
+}
+.f-after span {
+  animation-delay: 70ms;
+}
+.f-side .mark.done {
+  background: #fff;
+}
+.f-side .mark.next {
+  box-shadow: inset 0 0 0 1.5px #ffffff80;
+}
+.f-after[data-on="false"] {
+  color: #ffffff8c;
+}
+.f-acts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: 24px;
+  align-items: start;
+}
+.f-acts button {
+  position: relative;
+  display: block;
+  padding: 30px 24px 68px 0;
+  color: #ffffff8c;
+  text-align: left;
+  transition: color 0.3s;
+}
+.f-acts button::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: -2px;
+  width: 100%;
+  height: 3px;
+  background: var(--or);
+  transform: scaleX(0);
+  transform-origin: 0;
+  transition: transform 0.6s var(--g);
+}
+.f-acts [aria-pressed="true"]::before {
+  transform: none;
+}
+.f-acts button:is(:hover, [aria-pressed="true"]) {
+  color: #fff;
+}
+.f-acts strong {
+  display: block;
+  font: 400 28px/34px var(--serif);
+  letter-spacing: -0.022em;
+}
+.f-acts span {
+  display: block;
+  max-width: 23em;
+  margin-top: 8px;
+  color: #ffffff8c;
+  font-size: 16px;
+  line-height: 25px;
+}
+.f-acts [aria-pressed="true"] span {
+  color: #ffffffc7;
+}
+
+/* ── questions ───────────────────────────────────────────────────── */
+
+.f-questions,
+.f-q {
+  border: solid var(--line2);
+  border-width: 1px 0 0;
+}
+.f-q:first-child {
+  border: 0;
+}
+.f-q:last-child {
+  border-bottom-width: 1px;
+}
+.f-ask {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  width: 100%;
+  min-height: 84px;
+  padding: 16px 0;
+  font: 400 clamp(23px, 2.05vw, 29px)/1.2 var(--serif);
+  letter-spacing: -0.022em;
+  text-align: left;
+}
+.f-ask b {
+  font-weight: 400;
+  text-wrap: balance;
+  transition: transform 0.45s var(--g);
+}
+.f-ask i {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin: 0 5px 0 auto;
+  box-shadow: inset 0 0 0 1.5px var(--faint);
+  transition:
+    rotate 0.5s var(--spring),
+    background 0.25s,
+    box-shadow 0.25s;
+}
+.f-ask:hover i {
+  box-shadow: inset 0 0 0 1.5px var(--or);
+  rotate: 45deg;
+}
+.f-q[data-open="false"] .f-ask:hover b {
+  transform: translateX(12px);
+}
+.f-q[data-open="true"] .f-ask i {
+  background: var(--or);
+  box-shadow: none;
+  rotate: 225deg;
+}
+.f-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition:
+    grid-template-rows 0.56s var(--g),
+    visibility 0s 0.56s;
+}
+.f-q[data-open="true"] .f-fold {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  transition: grid-template-rows 0.56s var(--g);
+}
+.f-fold > div {
+  min-height: 0;
+  overflow: hidden;
+}
+.f-answer {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  column-gap: 24px;
+  padding-bottom: 28px;
+}
+.f-answer > p {
+  max-width: 24em;
+  padding: 2px 32px 0 0;
+  color: var(--sub);
+  font-size: 19px;
+  line-height: 30px;
+}
+.f-try {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 304px;
+  padding: 24px;
+  overflow: clip;
+  background: #ffb27a;
+}
+.f-card {
+  position: relative;
+  width: min(500px, 100%);
+  background: var(--bg);
+  color: var(--ink);
+  box-shadow: 0 30px 54px -28px #7a2c0099;
+  opacity: 0;
+  transform: translateY(26px);
+  transition:
+    transform 0.6s var(--g),
+    opacity 0.3s;
+}
+.f-q[data-open="true"] .f-card {
+  opacity: 1;
+  transform: none;
+  transition-delay: 0.12s;
+}
+.f-fact {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 56px;
+  padding: 8px 22px;
+  border-top: 1px solid var(--line);
+}
+.f-fact:first-child {
+  border: 0;
+}
+.f-fact strong {
+  font-weight: 500;
+  white-space: nowrap;
+}
+.f-fact > span {
+  color: var(--sub);
+}
+.f-fact[data-off="true"] :is(strong, span) {
+  color: var(--faint);
+}
+.f-fact .f-end {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.f-fact .f-figure {
+  margin-left: auto;
+  color: var(--ink);
+  font: 400 34px/40px var(--serif);
+  letter-spacing: -0.03em;
+}
+.f-foot-of {
+  min-height: 68px;
+  background: var(--tint);
+}
+.f-stepper {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+}
+.f-stepper b {
+  min-width: 104px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.f-stepper .btn {
+  width: 40px;
+  padding: 0;
+  font-size: 19px;
+}
+.f-switch {
+  position: relative;
+  flex: none;
+  width: 52px;
+  height: 28px;
+  margin-left: auto;
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px var(--line2);
+  transition:
+    background 0.25s,
+    box-shadow 0.25s;
+}
+.f-switch::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  width: 12px;
+  height: 12px;
+  background: var(--faint);
+  transition:
+    transform 0.45s var(--g),
+    background 0.25s;
+}
+.f-switch[aria-checked="true"] {
+  background: var(--or);
+  box-shadow: none;
+}
+.f-switch[aria-checked="true"]::after {
+  background: #fff;
+  transform: translateX(24px) rotate(225deg);
+}
+.f-meter {
+  position: relative;
+  flex: 1;
+  height: 3px;
+  background: var(--line);
+}
+.f-meter::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--ink);
+  transform: scaleX(var(--v));
+  transform-origin: 0;
+  transition: transform 0.7s var(--g);
+}
+
+/* ── the last word ───────────────────────────────────────────────── */
+
+.f-last {
+  position: relative;
+  padding-block: clamp(84px, 10vw, 150px);
+  overflow: clip;
+  background: var(--or);
+  color: #fff;
+}
+.f-last .f-h1 {
+  font-size: clamp(39px, 5.4vw, 78px);
+}
+.f-last .f-wrap > p {
+  margin: 24px 0 30px;
+  font-size: 18.5px;
+  line-height: 28px;
+}
+.f-last :focus-visible {
+  outline-color: #fff;
+}
+.btn.f-white {
+  background: #fff;
+  color: #101114;
+  box-shadow: none;
+}
+.btn.f-white:hover {
+  background: #ffeadd;
+}
+.f-white i {
+  width: 8px;
+  height: 8px;
+  background: var(--or);
+  rotate: 45deg;
+  transition: rotate 0.4s var(--spring);
+}
+.f-white:hover i {
+  rotate: 180deg;
+}
+.btn.f-clear {
+  box-shadow: inset 0 0 0 1px #ffffff99;
+}
+.btn.f-clear:hover {
+  box-shadow: inset 0 0 0 1px #fff;
+}
+.f-turning {
+  position: absolute;
+  inset: 0;
+}
+.f-turning .f-body {
+  fill: var(--or);
+  stroke: #fff;
+  stroke-width: 1.4;
+}
+.f-turning .f-ring {
+  stroke: #fff;
+  opacity: 0.6;
+}
+.f-turning .f-jewel {
+  fill: #fff;
+}
+.f-turning .f-solid .f-body {
+  fill: #fff;
+  stroke: none;
+}
+.f-turning .f-solid .f-ring {
+  stroke: var(--or);
+}
+.f-turning .f-solid .f-jewel {
+  fill: var(--or);
+}
+
+/* ── the foot ────────────────────────────────────────────────────── */
+
+.f-foot {
+  padding-top: clamp(56px, 6vw, 88px);
+  overflow: clip;
+  background: var(--night);
+  color: #ffffffb8;
+  font-size: 16px;
+}
+.f-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) repeat(4, minmax(0, 2fr));
+  gap: 48px 24px;
+}
+.f-columns > p {
+  max-width: 11em;
+  margin-top: -4px;
+  color: #fff;
+  font: 400 28px/34px var(--serif);
+  letter-spacing: -0.022em;
+  text-wrap: balance;
+}
+.f-columns h2 {
+  margin-bottom: 8px;
+  color: #ffffff8c;
+  font: 400 15px/24px var(--sans);
+}
+.f-columns li :is(a, button) {
+  display: inline-block;
+  padding: 5px 0;
+  color: #fff;
+  line-height: 24px;
+}
+.f-columns li :is(a, button):hover {
+  color: #ff9152;
+}
+/* The name stands on the last line of the page, a little below it. */
+.f-namebox {
+  container-type: inline-size;
+  margin-top: clamp(64px, 8vw, 120px);
+}
+.f-name {
+  display: flex;
+  width: max-content;
+  height: 0.69em;
+  margin-left: -0.05em;
+  color: #fff;
+  font: 400 21.85cqw/1 var(--serif);
+  letter-spacing: -0.045em;
+  user-select: none;
+}
+.f-name b {
+  display: block;
+  height: 1.3em;
+  margin-top: -0.262em;
+  font-weight: 400;
+  line-height: 1.3em;
+}
+.f-name[data-rise="below"] b {
+  transform: translateY(80%);
+}
+.f-name:is([data-rise="in"], [data-rise="up"]) b {
+  transition: transform 0.7s var(--g);
+}
+.f-name[data-rise="in"] b {
+  transition-delay: calc(var(--i) * 40ms);
+}
+.f-name:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 8px;
+}
+
+/* ── privacy and terms ───────────────────────────────────────────────
+   The part's name on the left, its words on the right, on the same grid. */
+
+.f-legal {
+  padding-block: clamp(48px, 7vw, 104px) clamp(72px, 9vw, 136px);
+}
+.f-legal > * {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 14px 24px;
+  padding-block: clamp(30px, 3.4vw, 46px);
+  border-bottom: 1px solid var(--line);
+}
+.f-legal > header {
+  align-items: end;
+  padding-top: 0;
+}
+.f-legal > header p {
+  max-width: 30em;
+  padding-bottom: 4px;
+  color: var(--ink);
+  font-size: 19px;
+  line-height: 30px;
+}
+.f-legal h2 {
+  font: 400 clamp(24px, 2.05vw, 29px)/1.2 var(--serif);
+  letter-spacing: -0.022em;
+  text-wrap: balance;
+}
+.f-legal section > div {
+  max-width: 40em;
+  color: var(--sub);
+  font-size: 17px;
+  line-height: 28px;
+}
+.f-legal section > div > * + * {
+  margin-top: 14px;
+}
+.f-legal li {
+  position: relative;
+  padding-left: 24px;
+}
+.f-legal li + li {
+  margin-top: 10px;
+}
+.f-legal li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 10px;
+  width: 8px;
+  height: 8px;
+  background: var(--line2);
+}
+.f-legal strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+.f-legal section a {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--line2);
+  text-underline-offset: 3px;
+}
+.f-legal section a:hover {
+  text-decoration-color: currentColor;
+}
+.f-foot-short {
+  padding-block: 34px;
+}
+.f-foot-short .f-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+.f-foot-short nav {
+  display: flex;
+  gap: 24px;
+  color: #fff;
+}
+.f-foot-short a:hover {
+  color: #ff9152;
+}
+
+/* ── smaller windows and phones ──────────────────────────────────── */
+
+@media (max-width: 1100px) {
+  .f-head,
+  .f-legal > *,
+  .f-on-day {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 18px;
+  }
+  .f-head p {
+    max-width: 36em;
+  }
+  .f-on-day {
+    row-gap: 28px;
+  }
+  .f-on-day > div {
+    min-height: 170px;
+    padding-right: 0;
+  }
+  .f-story {
+    grid-template-columns: 240px minmax(0, 1fr);
+  }
+  .f-steps li {
+    padding: 0 18px;
+  }
+  .f-steps li::before {
+    left: 22px;
+  }
+  .f-columns {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .f-columns > p {
+    grid-column: 1/-1;
+    max-width: none;
+  }
+  .f-bar nav {
+    gap: 20px;
+  }
+  .f-turning {
+    opacity: 0.55;
+  }
+}
+
+@media (max-width: 820px) {
+  .f-bar nav {
+    display: none;
+  }
+  .f-bar .f-wrap {
+    grid-template-columns: 1fr auto;
+  }
+  .f-under {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .f-win {
+    --x: 20px;
+    --rail: 0px;
+    height: 660px;
+  }
+  .f-win .toasts {
+    inset: auto 12px 140px;
+  }
+  .f-win .f-fine {
+    display: none;
+  }
+  .f-story {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .f-steps {
+    flex-direction: row;
+    padding: 20px 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line2);
+  }
+  .f-steps li {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 12px;
+    padding: 0;
+    text-align: center;
+  }
+  .f-steps strong {
+    font: 400 13px/16px var(--sans);
+    letter-spacing: 0;
+  }
+  .f-steps li :is(span, small) {
+    display: none;
+  }
+  .f-steps li::before,
+  .f-steps li:first-child::before,
+  .f-steps li:last-child::before {
+    inset: 4px 0 auto;
+    width: auto;
+    height: 1px;
+  }
+  .f-steps li:first-child::before {
+    left: 50%;
+  }
+  .f-steps li:last-child::before {
+    right: 50%;
+  }
+}
+
+@media (max-width: 700px) {
+  .front {
+    --bar: 60px;
+  }
+  .f-bar[data-past="true"] .btn.quiet {
+    display: none;
+  }
+  .f-hero {
+    height: max(calc(100svh - var(--bar)), 640px);
+  }
+  .f-under > p,
+  .f-head p,
+  .f-last .f-wrap > p,
+  .f-tell {
+    font-size: 17px;
+    line-height: 26px;
+  }
+  .btn.f-big {
+    height: 48px;
+    padding: 0 18px;
+  }
+  .f-rail {
+    --apart: 40%;
+    height: 56px;
+    overflow: clip;
+    overflow-clip-margin: 20px;
+    font-size: 14px;
+  }
+  .f-job {
+    grid-template-columns: 9px minmax(0, 1fr) auto;
+    gap: 0 14px;
+    align-content: center;
+    height: 72px;
+  }
+  .f-job .mark {
+    grid-row: 1/3;
+  }
+  .f-job > span:nth-of-type(1) {
+    grid-area: 1/2;
+  }
+  .f-job > span:nth-of-type(2) {
+    grid-area: 2/2;
+  }
+  .f-job > span:nth-of-type(3) {
+    grid-area: 1/3;
+  }
+  .f-job > span:nth-of-type(4) {
+    grid-area: 2/3;
+  }
+  .f-ground {
+    padding: 26px 14px 50px;
+  }
+  .f-pile .letter-text {
+    min-height: 392px;
+  }
+  .f-pile .letter-foot {
+    position: static;
+  }
+  .f-pile .letter-foot .end {
+    display: none;
+  }
+  .f-month {
+    height: 188px;
+  }
+  .f-month .f-fine {
+    display: none;
+  }
+  .f-label {
+    font-size: 16px;
+  }
+  .f-gap {
+    height: calc(36vw + 100px);
+  }
+  .f-side {
+    translate: none;
+    align-items: flex-start;
+    gap: 10px;
+    width: 34%;
+    font-size: 18px;
+    line-height: 22px;
+    white-space: normal;
+  }
+  .f-side .mark {
+    margin-top: 7px;
+  }
+  /* Over the page's edges, not over the wheels' centres. */
+  .f-before {
+    left: 20px !important;
+  }
+  .f-after {
+    left: auto !important;
+    right: 20px;
+  }
+  .f-acts {
+    grid-template-columns: minmax(0, 1fr);
+    padding-bottom: 44px;
+  }
+  .f-acts button {
+    padding: 18px 0;
+    border-bottom: 1px solid #ffffff29;
+  }
+  .f-acts button:last-child {
+    border: 0;
+  }
+  .f-acts button::before {
+    top: -1px;
+  }
+  .f-acts strong {
+    font-size: 23px;
+    line-height: 30px;
+  }
+  .f-acts [aria-pressed="false"] span {
+    display: none;
+  }
+  .f-ask {
+    min-height: 70px;
+    font-size: 21px;
+  }
+  .f-answer {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 20px;
+  }
+  .f-answer > p {
+    padding: 0;
+    font-size: 17px;
+    line-height: 26px;
+  }
+  .f-try {
+    height: auto;
+    min-height: 252px;
+    padding: 26px 14px;
+  }
+  .f-fact {
+    gap: 11px;
+    padding: 8px 16px;
+  }
+  .f-columns {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .f-columns > p {
+    font-size: 25px;
+    line-height: 31px;
+  }
+  .f-last {
+    padding-bottom: 330px;
+  }
+  .f-turning {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:has(.front) {
+    scroll-behavior: auto;
+  }
+  .front *,
+  .front *::before,
+  .front *::after {
+    transition-delay: 0s !important;
+  }
+}

@@ -62,9 +62,9 @@ Open `http://localhost:3000` and sign in. A new sign-in goes to onboarding. Loca
 1. **Authentication → Sign In / Providers:** turn on **Allow anonymous sign-ins** (the demo button).
 2. **Authentication → URL Configuration:** Site URL `https://clockwork-live.vercel.app`. Redirect URLs `https://clockwork-live.vercel.app/auth/callback` and `http://localhost:3000/auth/callback`.
 3. **Authentication → Emails → SMTP Settings:** a custom sender. Supabase's built-in one only delivers to the project's team, two emails an hour. With Gmail: host `smtp.gmail.com`, port `465`, username and sender email both the Gmail address the app password was made for, password the 16-letter app password (needs 2-Step Verification on).
-4. **Authentication → Emails → Templates:** replace `{{ .ConfirmationURL }}` so links go straight to `/auth/callback` and work in any browser. The default link only works in the browser that asked for it.
-   - Confirm signup and Magic Link: `{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=email`
-   - Change Email Address: `{{ .RedirectTo }}?token_hash={{ .TokenHash }}&type=email_change`
+4. **Authentication → Emails → Templates:** paste the files in `docs/emails` over the default ones. Their links go straight to `/auth/callback` and work in any browser; the default link only works in the browser that asked for it.
+   - Confirm signup and Magic Link: `sign-in.html`, subject `Your Clockwork sign-in link`
+   - Change Email Address: `change-email.html`, subject `Confirm your email for Clockwork`
 
 ### Turnstile on the intake form (optional)
 
@@ -292,6 +292,8 @@ apps/agent/                FastAPI + the agent
 
 apps/web/                  Next.js 16 (App Router)
   src/app/
+    welcome/               the front page, shown at / to a signed-out visitor (docs/adr/0024)
+    privacy/, terms/       open to everyone; who runs the site is in lib/operator.ts
     onboarding/            setup: profile, read work, find, check, score
     today/                 what needs you and what comes next; [id] is one letter
     opportunities/         leads ranked by fit, with evidence
